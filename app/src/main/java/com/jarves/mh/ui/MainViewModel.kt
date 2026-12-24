@@ -11,6 +11,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import android.os.SystemClock
 import android.os.Build
 import android.os.StatFs
@@ -342,6 +343,7 @@ data class AppUiState(
         ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change."),
     ),
     val pendingAttachments: List<ChatAttachment> = emptyList(),
+    val pendingSharedPrompt: String? = null,
     val pendingApproval: ToolRequest? = null,
     val changes: List<ChangeItem> = emptyList(),
     val activity: List<ActivityItem> = emptyList(),
@@ -430,6 +432,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun plural(@PluralsRes id: Int, count: Int, vararg args: Any): String =
         AppStrings.context(getApplication()).resources.getQuantityString(id, count, *args)
     private data class FolderMetadata(val modifiedAtMillis: Long, val childCount: Int)
+    private data class StagedSharedFile(val file: File, val displayName: String, val mimeType: String)
+
+    private var stagedSharedFiles: List<StagedSharedFile> = emptyList()
 
     private val vault = ApiKeyVault(application)
     private val preferences = AppPreferences(application)
@@ -3238,6 +3243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         refreshProjectFiles()
+        flushStagedSharedFiles(project, activeChat.id)
         viewModelScope.launch {
             val pending = activeRuntime().loadPendingChanges(project.id)
             if (_state.value.activeProject?.id == project.id) _state.update { it.copy(changes = pending) }
@@ -4868,7 +4874,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun copyChatAttachment(project: Project, chatId: String, uri: Uri): ChatAttachment {
+    fun consumePendingSharedPrompt() {
+        _state.update { it.copy(pendingSharedPrompt = null) }
+    }
+
+    fun handleIncomingShare(uris: List<Uri>, sharedText: String?) {
+        val trimmedText = sharedText?.trim()?.takeIf { it.isNotBlank() }
+        if (uris.isEmpty() && trimmedText == null) return
+        viewModelScope.launch {
+            val (staged, errors) = withContext(Dispatchers.IO) {
+                val inbox = File(getApplication<Application>().cacheDir, "shared-inbox").apply { mkdirs() }.canonicalFile
+                val stagedList = mutableListOf<StagedSharedFile>()
+                val errorList = mutableListOf<String>()
+                uris.take(MAX_ATTACHMENTS_PER_MESSAGE).forEach { uri ->
+                    runCatching { stageSharedUri(inbox, uri) }
+                        .onSuccess(stagedList::add)
+                        .onFailure { errorList += (it.message ?: str(R.string.vm_attach_failed)) }
+                }
+                stagedList to errorList
+            }
+            if (staged.isNotEmpty()) {
+                stagedSharedFiles = stagedSharedFiles + staged
+            }
+            _state.update { state ->
+                val combinedPrompt = listOfNotNull(
+                    state.pendingSharedPrompt?.takeIf { it.isNotBlank() },
+                    trimmedText,
+                ).joinToString("\n").ifBlank { null }
+                state.copy(
+                    pendingSharedPrompt = combinedPrompt,
+                    toastMessage = errors.firstOrNull() ?: state.toastMessage,
+                )
+            }
+            val current = _state.value
+            val activeProject = current.activeProject
+            val activeChatId = current.activeChatId
+            if (activeProject != null && activeChatId != null && current.workspaceVisible) {
+                flushStagedSharedFiles(activeProject, activeChatId)
+            } else if (current.onboardingComplete && current.projects.isNotEmpty()) {
+                openProject(current.projects.first())
+            } else if (staged.isNotEmpty() || trimmedText != null) {
+                _state.update { it.copy(toastMessage = "Shared item ready — open a project to attach it.") }
+            }
+        }
+    }
+
+    private fun flushStagedSharedFiles(project: Project, chatId: String) {
+        val pending = stagedSharedFiles
+        if (pending.isEmpty()) return
+        stagedSharedFiles = emptyList()
+        val current = _state.value
+        val remaining = (MAX_ATTACHMENTS_PER_MESSAGE - current.pendingAttachments.size).coerceAtLeast(0)
+        if (remaining == 0) {
+            pending.forEach { it.file.delete() }
+            _state.update { it.copy(toastMessage = str(R.string.vm_max_attachments, MAX_ATTACHMENTS_PER_MESSAGE)) }
+            return
+        }
+        viewModelScope.launch {
+            val (added, errors) = withContext(Dispatchers.IO) {
+                val addedList = mutableListOf<ChatAttachment>()
+                val errorList = mutableListOf<String>()
+                pending.forEachIndexed { index, item ->
+                    if (index >= remaining) {
+                        item.file.delete()
+                    } else {
+                        runCatching {
+                            item.file.inputStream().buffered().use { input ->
+                                saveAttachmentStream(project, chatId, item.displayName, item.mimeType, input)
+                            }
+                        }.onSuccess { attachment ->
+                            item.file.delete()
+                            addedList += attachment
+                        }.onFailure { err ->
+                            item.file.delete()
+                            errorList += (err.message ?: str(R.string.vm_attach_failed))
+                        }
+                    }
+                }
+                addedList to errorList
+            }
+            _state.update { state ->
+                state.copy(
+                    pendingAttachments = state.pendingAttachments + added,
+                    toastMessage = errors.firstOrNull()
+                        ?: if (pending.size > remaining) plural(R.plurals.vm_more_files_can_be_added, remaining, remaining) else state.toastMessage,
+                )
+            }
+            if (added.isNotEmpty()) refreshProjectFiles()
+        }
+    }
+
+    private fun resolveUriMeta(uri: Uri): Triple<String, Long, String> {
         val resolver = getApplication<Application>().contentResolver
         var displayName = "attachment"
         var declaredSize = -1L
@@ -4879,6 +4975,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val mimeType = resolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+        if (!displayName.contains('.') && mimeType.startsWith("image/")) {
+            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)?.takeIf { it.isNotBlank() } ?: "png"
+            displayName = "$displayName.$ext"
+        }
         val extension = displayName.substringAfterLast('.', "").lowercase()
         val supportedTextExtensions = setOf(
             "txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "xml", "yaml", "yml", "log",
@@ -4891,6 +4991,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mimeType.endsWith("+json") || mimeType.endsWith("+xml") || extension in supportedTextExtensions
         require(supported) { str(R.string.vm_attachment_unsupported_type) }
         require(declaredSize <= MAX_ATTACHMENT_BYTES || declaredSize < 0) { str(R.string.vm_attachment_too_large, displayName) }
+        return Triple(displayName, declaredSize, mimeType)
+    }
+
+    private fun copyStreamLimited(
+        input: java.io.InputStream,
+        destination: File,
+        displayName: String,
+    ): Long {
+        var copied = 0L
+        try {
+            destination.outputStream().buffered().use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    copied += count
+                    require(copied <= MAX_ATTACHMENT_BYTES) { str(R.string.vm_attachment_too_large, displayName) }
+                    output.write(buffer, 0, count)
+                }
+            }
+        } catch (error: Throwable) {
+            destination.delete()
+            throw error
+        }
+        return copied
+    }
+
+    private fun stageSharedUri(inbox: File, uri: Uri): StagedSharedFile {
+        val (displayName, _, mimeType) = resolveUriMeta(uri)
+        val resolver = getApplication<Application>().contentResolver
+        val safeName = sanitizeAttachmentName(displayName)
+        val tempFile = File(inbox, "${UUID.randomUUID()}-$safeName")
+        resolver.openInputStream(uri)?.buffered()?.use { input ->
+            copyStreamLimited(input, tempFile, displayName)
+        } ?: error(str(R.string.vm_read_named_failed, displayName))
+        return StagedSharedFile(tempFile, displayName, mimeType)
+    }
+
+    private fun copyChatAttachment(project: Project, chatId: String, uri: Uri): ChatAttachment {
+        val (displayName, _, mimeType) = resolveUriMeta(uri)
+        val resolver = getApplication<Application>().contentResolver
+        return resolver.openInputStream(uri)?.buffered()?.use { input ->
+            saveAttachmentStream(project, chatId, displayName, mimeType, input)
+        } ?: error(str(R.string.vm_read_named_failed, displayName))
+    }
+
+    private fun saveAttachmentStream(
+        project: Project,
+        chatId: String,
+        displayName: String,
+        mimeType: String,
+        input: java.io.InputStream,
+    ): ChatAttachment {
         val safeName = sanitizeAttachmentName(displayName)
         val root = projectWorkspaceRoot(project).canonicalFile
         val folder = File(root, "attachments/$chatId").apply { mkdirs() }.canonicalFile
@@ -4900,24 +5053,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var destination = File(folder, safeName)
         var suffix = 2
         while (destination.exists()) destination = File(folder, "$stem-${suffix++}$safeExtension")
-        var copied = 0L
-        try {
-            resolver.openInputStream(uri)?.buffered()?.use { input ->
-                destination.outputStream().buffered().use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        copied += count
-                        require(copied <= MAX_ATTACHMENT_BYTES) { str(R.string.vm_attachment_too_large, displayName) }
-                        output.write(buffer, 0, count)
-                    }
-                }
-            } ?: error(str(R.string.vm_read_named_failed, displayName))
-        } catch (error: Throwable) {
-            destination.delete()
-            throw error
-        }
+        val copied = copyStreamLimited(input, destination, displayName)
         return ChatAttachment(
             displayName = displayName.take(120),
             relativePath = destination.relativeTo(root).invariantSeparatorsPath,

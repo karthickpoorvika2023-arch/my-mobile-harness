@@ -1,6 +1,8 @@
 package com.jarves.mh
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.content.ComponentCallbacks2
 import androidx.activity.ComponentActivity
@@ -18,6 +20,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.LayoutDirection.Ltr
 import androidx.compose.ui.unit.LayoutDirection.Rtl
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jarves.mh.ui.AppStrings
 import com.jarves.mh.ui.LocaleHelper
@@ -85,6 +88,36 @@ class MainActivity : ComponentActivity() {
                     PocketDevApp(vm)
                 }
             }
+        }
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val uris = linkedSetOf<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::add)
+        } else {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::addAll)
+        }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let(uris::add)
+            }
+        }
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        if (uris.isNotEmpty() || !sharedText.isNullOrBlank()) {
+            mainViewModel.handleIncomingShare(uris.toList(), sharedText)
         }
     }
 

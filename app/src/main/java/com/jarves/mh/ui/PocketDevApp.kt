@@ -74,9 +74,18 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -470,6 +479,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onExportProject = viewModel::exportActiveProject,
                 onReaTarget = viewModel::reaTarget,
                 onAddAttachments = viewModel::addChatAttachments,
+                onConsumeSharedPrompt = viewModel::consumePendingSharedPrompt,
                 onRemoveAttachment = viewModel::removePendingAttachment,
                 onOpenAttachment = viewModel::openChatAttachment,
                 onBuildAndRunAndroid = viewModel::buildAndRunAndroidApp,
@@ -4491,6 +4501,7 @@ private fun WorkspaceScreen(
     onExportProject: (Uri, ExportSelection) -> Unit,
     onReaTarget: (String) -> ReaTarget?,
     onAddAttachments: (List<Uri>) -> Unit,
+    onConsumeSharedPrompt: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
     onBuildAndRunAndroid: () -> Unit,
@@ -4846,6 +4857,9 @@ private fun WorkspaceScreen(
                     onAttach = {
                         attachmentLauncher.launch(arrayOf("image/*", "text/*", "application/json", "application/xml"))
                     },
+                    onAddAttachments = onAddAttachments,
+                    pendingSharedPrompt = state.pendingSharedPrompt,
+                    onConsumeSharedPrompt = onConsumeSharedPrompt,
                     onTakePhoto = {
                         runCatching {
                             val uri = createCameraPhotoUri(context)
@@ -6377,6 +6391,7 @@ private fun createCameraPhotoUri(context: Context): Uri {
     return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatTab(
     messages: List<ChatMessage>,
@@ -6393,6 +6408,9 @@ private fun ChatTab(
     agentKind: AgentKind,
     pendingAttachments: List<ChatAttachment>,
     onAttach: () -> Unit,
+    onAddAttachments: (List<Uri>) -> Unit = {},
+    pendingSharedPrompt: String? = null,
+    onConsumeSharedPrompt: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
     onRunInTerminal: (String) -> Unit,
@@ -6415,7 +6433,17 @@ private fun ChatTab(
         view.keepScreenOn = isRunning
         onDispose { view.keepScreenOn = false }
     }
-    var prompt by rememberSaveable { mutableStateOf("") }
+    val promptState = rememberTextFieldState()
+    LaunchedEffect(pendingSharedPrompt) {
+        val incoming = pendingSharedPrompt?.trim()
+        if (!incoming.isNullOrBlank()) {
+            val currentText = promptState.text.toString()
+            val merged = if (currentText.isBlank()) incoming else "$currentText\n$incoming"
+            promptState.setTextAndPlaceCursorAtEnd(merged)
+            onConsumeSharedPrompt()
+        }
+    }
+    val prompt = promptState.text.toString()
     val chatScope = rememberCoroutineScope()
     // True while the newest item (message, live panel, or approval card) is on screen.
     val readerAtBottom by remember {
@@ -6576,7 +6604,7 @@ private fun ChatTab(
                 if (skillQuery != null) {
                     ChatSkillPicker(skillProjectId, skillQuery, onChoose = { skill ->
                         onSelectSkill(skill)
-                        prompt = ""
+                        promptState.clearText()
                     })
                     Spacer(Modifier.height(8.dp))
                 }
@@ -6627,12 +6655,30 @@ private fun ChatTab(
                         }
 
                         BasicTextField(
-                            value = prompt,
-                            onValueChange = { prompt = it },
+                            state = promptState,
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(horizontal = 4.dp, vertical = 10.dp)
-                                .heightIn(min = 20.dp, max = 130.dp),
+                                .heightIn(min = 20.dp, max = 130.dp)
+                                .contentReceiver { transferableContent ->
+                                    if (!transferableContent.hasMediaType(MediaType.Image)) {
+                                        return@contentReceiver transferableContent
+                                    }
+                                    val pastedUris = mutableListOf<Uri>()
+                                    val remaining = transferableContent.consume { item ->
+                                        val uri = item.uri
+                                        if (uri != null) {
+                                            pastedUris.add(uri)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    if (pastedUris.isNotEmpty()) {
+                                        onAddAttachments(pastedUris)
+                                    }
+                                    remaining
+                                },
                             textStyle = TextStyle(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 15.sp,
@@ -6640,9 +6686,10 @@ private fun ChatTab(
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                            decorationBox = { innerTextField ->
+                            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
+                            decorator = { innerTextField ->
                                 Box(contentAlignment = Alignment.CenterStart) {
-                                    if (prompt.isEmpty()) {
+                                    if (promptState.text.isEmpty()) {
                                         Text(
                                             text = stringResource(R.string.chat_message_agent, stringResource(agentKind.titleRes())),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -6689,7 +6736,7 @@ private fun ChatTab(
                                         onClick = {
                                             if (canSend) {
                                                 onSend(prompt, selectedSkill)
-                                                prompt = ""
+                                                promptState.clearText()
                                                 onClearSkill()
                                             }
                                         },
