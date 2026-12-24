@@ -274,7 +274,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -493,6 +496,11 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onConsumeSharedPrompt = viewModel::consumePendingSharedPrompt,
                 onRemoveAttachment = viewModel::removePendingAttachment,
                 onOpenAttachment = viewModel::openChatAttachment,
+                onCropAttachment = viewModel::cropChatAttachment,
+                onSaveAttachmentCopy = viewModel::saveChatAttachmentCopy,
+                onToggleMessageSaved = viewModel::toggleMessageSaved,
+                onDeleteMessage = viewModel::deleteChatMessage,
+                onReloadMessage = viewModel::reloadChatMessage,
                 onBuildAndRunAndroid = viewModel::buildAndRunAndroidApp,
                 onAndroidAction = viewModel::performAndroidAction,
                 onRefreshAndroidDashboard = viewModel::refreshAndroidDashboard,
@@ -4516,6 +4524,11 @@ private fun WorkspaceScreen(
     onConsumeSharedPrompt: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
+    onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
+    onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
+    onToggleMessageSaved: (String) -> Unit = {},
+    onDeleteMessage: (String) -> Unit = {},
+    onReloadMessage: (String) -> Unit = {},
     onBuildAndRunAndroid: () -> Unit,
     onAndroidAction: (AndroidAction) -> Unit,
     onRefreshAndroidDashboard: () -> Unit,
@@ -4884,6 +4897,11 @@ private fun WorkspaceScreen(
                     },
                     onRemoveAttachment = onRemoveAttachment,
                     onOpenAttachment = onOpenAttachment,
+                    onCropAttachment = onCropAttachment,
+                    onSaveAttachmentCopy = onSaveAttachmentCopy,
+                    onToggleMessageSaved = onToggleMessageSaved,
+                    onDeleteMessage = onDeleteMessage,
+                    onReloadMessage = onReloadMessage,
                     project = state.activeProject,
                     onRunInTerminal = { command ->
                         selectedTab = WorkspaceTab.TERMINAL
@@ -6426,6 +6444,11 @@ private fun ChatTab(
     onConsumeSharedPrompt: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
+    onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
+    onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
+    onToggleMessageSaved: (String) -> Unit = {},
+    onDeleteMessage: (String) -> Unit = {},
+    onReloadMessage: (String) -> Unit = {},
     onRunInTerminal: (String) -> Unit,
     project: Project? = null,
     onTakePhoto: () -> Unit = {},
@@ -6459,11 +6482,38 @@ private fun ChatTab(
     }
     val prompt = promptState.text.toString()
     val chatScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var previewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    var previewIsPending by remember { mutableStateOf(false) }
+    var pendingSaveAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var deleteCandidate by remember { mutableStateOf<ChatMessage?>(null) }
+    val saveAttachmentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/*"),
+    ) { uri ->
+        val target = pendingSaveAttachment
+        pendingSaveAttachment = null
+        if (uri != null && target != null) {
+            onSaveAttachmentCopy(target, uri)
+        }
+    }
+    val openImagePreview: (ChatAttachment, Boolean) -> Unit = { attachment, isPending ->
+        previewAttachment = attachment
+        previewIsPending = isPending
+    }
     previewAttachment?.let { selectedAttachment ->
+        val fullPreviewBitmap = rememberAttachmentImage(
+            project = project,
+            attachment = selectedAttachment,
+            maxDimensionPx = 2048,
+            useCache = false,
+        )
         AttachmentImagePreviewDialog(
             attachment = selectedAttachment,
-            project = project,
+            previewBitmap = fullPreviewBitmap,
+            isPendingAttachment = previewIsPending,
+            canCrop = !readOnly && project != null,
             onDismiss = { previewAttachment = null },
             onOpenExternal = if (!readOnly) {
                 {
@@ -6471,7 +6521,73 @@ private fun ChatTab(
                     onOpenAttachment(selectedAttachment)
                 }
             } else null,
+            onSaveCopy = if (project != null) {
+                {
+                    pendingSaveAttachment = selectedAttachment
+                    saveAttachmentLauncher.launch(selectedAttachment.displayName)
+                }
+            } else null,
+            onApplyCrop = if (!readOnly && project != null) {
+                { cropRect, onDone ->
+                    onCropAttachment(selectedAttachment, cropRect, previewIsPending) { cropped ->
+                        onDone()
+                        if (cropped != null) {
+                            if (previewIsPending) {
+                                previewAttachment = cropped
+                            } else {
+                                previewAttachment = null
+                            }
+                        }
+                    }
+                }
+            } else null,
         )
+    }
+    timingMessage?.let { target ->
+        MessageTimingDialog(
+            message = target,
+            onDismiss = { timingMessage = null },
+        )
+    }
+    deleteCandidate?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            title = { Text(stringResource(R.string.chat_delete_title)) },
+            text = { Text(stringResource(R.string.chat_delete_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteMessage(target.id)
+                        deleteCandidate = null
+                    },
+                ) {
+                    Text(
+                        stringResource(R.string.action_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+    val copyMessageText: (ChatMessage) -> Unit = { target ->
+        val content = if (target.text.isNotBlank()) {
+            target.text
+        } else if (target.workItems.isNotEmpty()) {
+            target.workItems.joinToString("\n\n") { item ->
+                if (item.detail.isBlank()) item.title else "${item.title}\n${item.detail}"
+            }
+        } else {
+            target.attachments.joinToString("\n") { it.displayName }
+        }
+        if (content.isNotBlank()) {
+            clipboard.setText(AnnotatedString(content))
+            Toast.makeText(context, context.getString(R.string.chat_copied_toast), Toast.LENGTH_SHORT).show()
+        }
     }
     // True while the newest item (message, live panel, or approval card) is on screen.
     val readerAtBottom by remember {
@@ -6489,19 +6605,33 @@ private fun ChatTab(
             ) {
                 items(messages, key = { it.id }) { message ->
                     if (message.workItems.isNotEmpty()) {
-                        WorkBlockCard(message)
+                        WorkBlockCard(
+                            message = message,
+                            readOnly = readOnly,
+                            onCopy = { copyMessageText(message) },
+                            onReload = { onReloadMessage(message.id) },
+                            onShowTiming = { timingMessage = message },
+                            onToggleSave = { onToggleMessageSaved(message.id) },
+                            onDelete = { deleteCandidate = message },
+                        )
                     } else {
                         MessageBubble(
                             message = message,
                             project = project,
+                            readOnly = readOnly,
                             onRunInTerminal = onRunInTerminal,
                             onOpenAttachment = { attachment ->
                                 if (isImageAttachment(attachment) && project != null) {
-                                    previewAttachment = attachment
+                                    openImagePreview(attachment, false)
                                 } else {
                                     onOpenAttachment(attachment)
                                 }
                             },
+                            onCopy = { copyMessageText(message) },
+                            onReload = { onReloadMessage(message.id) },
+                            onShowTiming = { timingMessage = message },
+                            onToggleSave = { onToggleMessageSaved(message.id) },
+                            onDelete = { deleteCandidate = message },
                         )
                     }
                 }
@@ -6623,7 +6753,7 @@ private fun ChatTab(
                                 attachment = attachment,
                                 project = project,
                                 onOpen = if (isImageAttachment(attachment) && project != null) {
-                                    { previewAttachment = attachment }
+                                    { openImagePreview(attachment, true) }
                                 } else {
                                     null
                                 },
@@ -6864,7 +6994,15 @@ private fun LiveClaudeProcess(
 }
 
 @Composable
-private fun WorkBlockCard(message: ChatMessage) {
+private fun WorkBlockCard(
+    message: ChatMessage,
+    readOnly: Boolean = false,
+    onCopy: () -> Unit = {},
+    onReload: () -> Unit = {},
+    onShowTiming: () -> Unit = {},
+    onToggleSave: () -> Unit = {},
+    onDelete: () -> Unit = {},
+) {
     val seconds = (message.workedMillis / 1_000L).coerceAtLeast(1L)
     Column {
         ClaudeActivityDisclosure(
@@ -6879,6 +7017,16 @@ private fun WorkBlockCard(message: ChatMessage) {
                 fontSize = 11.sp,
             )
         }
+        MessageActionRow(
+            message = message,
+            alignEnd = false,
+            readOnly = readOnly,
+            onCopy = onCopy,
+            onReload = onReload,
+            onShowTiming = onShowTiming,
+            onToggleSave = onToggleSave,
+            onDelete = onDelete,
+        )
     }
 }
 
@@ -7248,36 +7396,47 @@ private fun formatDuration(totalSeconds: Long): String = when {
 private fun MessageBubble(
     message: ChatMessage,
     project: Project? = null,
+    readOnly: Boolean = false,
     onRunInTerminal: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
+    onCopy: () -> Unit = {},
+    onReload: () -> Unit = {},
+    onShowTiming: () -> Unit = {},
+    onToggleSave: () -> Unit = {},
+    onDelete: () -> Unit = {},
 ) {
     val displayedText = if (!message.fromUser && message.text == "Hi! Tell me what you want to build or change.") {
         stringResource(R.string.chat_welcome)
     } else {
         message.text
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromUser) Arrangement.End else Arrangement.Start) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (message.fromUser) Alignment.End else Alignment.Start,
+    ) {
         Surface(
             color = if (message.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(if (message.fromUser) .82f else .92f),
         ) {
             Column(Modifier.padding(top = 12.dp)) {
-                SelectionContainer {
-                    if (message.fromUser) {
-                        Text(
-                            text = message.text,
-                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
-                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    } else {
-                        MarkdownText(
-                            markdown = displayedText,
-                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            onRunCode = onRunInTerminal,
-                        )
+                if (displayedText.isNotBlank()) {
+                    SelectionContainer {
+                        if (message.fromUser) {
+                            Text(
+                                text = message.text,
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            MarkdownText(
+                                markdown = displayedText,
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                onRunCode = onRunInTerminal,
+                            )
+                        }
                     }
                 }
                 if (!message.fromUser && message.workedMillis > 0L) {
@@ -7306,7 +7465,196 @@ private fun MessageBubble(
                 Spacer(Modifier.height(4.dp))
             }
         }
+        MessageActionRow(
+            message = message,
+            alignEnd = message.fromUser,
+            readOnly = readOnly,
+            onCopy = onCopy,
+            onReload = onReload,
+            onShowTiming = onShowTiming,
+            onToggleSave = onToggleSave,
+            onDelete = onDelete,
+        )
     }
+}
+
+@Composable
+private fun MessageActionRow(
+    message: ChatMessage,
+    alignEnd: Boolean,
+    readOnly: Boolean,
+    onCopy: () -> Unit,
+    onReload: () -> Unit,
+    onShowTiming: () -> Unit,
+    onToggleSave: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    val disabledTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
+    val savedTint = MaterialTheme.colorScheme.primary
+    var justCopied by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(justCopied) {
+        if (justCopied) {
+            delay(1_400)
+            justCopied = false
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, start = 4.dp, end = 4.dp),
+        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = {
+                onCopy()
+                justCopied = true
+            },
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = if (justCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                contentDescription = stringResource(R.string.chat_action_copy),
+                modifier = Modifier.size(17.dp),
+                tint = if (justCopied) savedTint else muted,
+            )
+        }
+        IconButton(
+            onClick = onReload,
+            enabled = !readOnly,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = stringResource(R.string.chat_action_reload),
+                modifier = Modifier.size(18.dp),
+                tint = if (!readOnly) muted else disabledTint,
+            )
+        }
+        IconButton(
+            onClick = onShowTiming,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.History,
+                contentDescription = stringResource(R.string.chat_action_timing),
+                modifier = Modifier.size(18.dp),
+                tint = muted,
+            )
+        }
+        IconButton(
+            onClick = onToggleSave,
+            enabled = !readOnly,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = if (message.isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                contentDescription = stringResource(
+                    if (message.isSaved) R.string.chat_action_unsave else R.string.chat_action_save,
+                ),
+                modifier = Modifier.size(18.dp),
+                tint = when {
+                    readOnly -> disabledTint
+                    message.isSaved -> savedTint
+                    else -> muted
+                },
+            )
+        }
+        IconButton(
+            onClick = onDelete,
+            enabled = !readOnly,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Delete,
+                contentDescription = stringResource(R.string.action_delete),
+                modifier = Modifier.size(18.dp),
+                tint = if (!readOnly) muted else disabledTint,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessageTimingDialog(
+    message: ChatMessage,
+    onDismiss: () -> Unit,
+) {
+    val dateFormat = remember { SimpleDateFormat("MMM d, yyyy · h:mm:ss a", Locale.getDefault()) }
+    val formattedDate = remember(message.createdAt) {
+        dateFormat.format(Date(message.createdAt.toEpochMilli()))
+    }
+    val relativeText = remember(message.createdAt) {
+        val diffSeconds = ((System.currentTimeMillis() - message.createdAt.toEpochMilli()) / 1_000L).coerceAtLeast(0L)
+        when {
+            diffSeconds < 60 -> "Just now"
+            diffSeconds < 3_600 -> "${diffSeconds / 60}m ago"
+            diffSeconds < 86_400 -> "${diffSeconds / 3_600}h ago"
+            else -> "${diffSeconds / 86_400}d ago"
+        }
+    }
+    val wordCount = remember(message.text) {
+        message.text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.chat_timing_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (message.fromUser) stringResource(R.string.chat_timing_sender_user)
+                    else stringResource(R.string.chat_timing_sender_agent),
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = formattedDate,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+                Text(
+                    text = relativeText,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
+                if (message.workedMillis > 0L) {
+                    Text(
+                        text = stringResource(
+                            R.string.ws_worked_for,
+                            formatDuration((message.workedMillis / 1_000L).coerceAtLeast(1L)),
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                if (message.text.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.chat_timing_length, wordCount, message.text.length),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                }
+                if (message.attachments.isNotEmpty()) {
+                    Text(
+                        text = pluralStringResource(
+                            R.plurals.an_attachments,
+                            message.attachments.size,
+                            message.attachments.size,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    )
 }
 
 private val attachmentImageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
@@ -7379,7 +7727,7 @@ private fun rememberAttachmentImage(
         initialValue = null,
         key1 = project?.id,
         key2 = project?.rootPath,
-        key3 = "${attachment.relativePath}:$maxDimensionPx:$useCache",
+        key3 = "${attachment.relativePath}:${attachment.sizeBytes}:$maxDimensionPx:$useCache",
     ) {
         value = withContext(Dispatchers.IO) {
             val file = resolveAttachmentFile(context, project, attachment.relativePath) ?: return@withContext null
@@ -7387,96 +7735,6 @@ private fun rememberAttachmentImage(
         }
     }
     return imageBitmap
-}
-
-@Composable
-private fun AttachmentImagePreviewDialog(
-    attachment: ChatAttachment,
-    project: Project?,
-    onDismiss: () -> Unit,
-    onOpenExternal: (() -> Unit)?,
-) {
-    val previewBitmap = rememberAttachmentImage(
-        project = project,
-        attachment = attachment,
-        maxDimensionPx = 1600,
-        useCache = false,
-    )
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f)),
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = attachment.displayName,
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = formatFileSize(attachment.sizeBytes),
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 11.sp,
-                        )
-                    }
-                    if (onOpenExternal != null) {
-                        IconButton(onClick = onOpenExternal) {
-                            Icon(
-                                imageVector = Icons.Default.Launch,
-                                contentDescription = stringResource(R.string.ws_open),
-                                tint = Color.White,
-                            )
-                        }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.action_close),
-                            tint = Color.White,
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (previewBitmap != null) {
-                        Image(
-                            bitmap = previewBitmap,
-                            contentDescription = attachment.displayName,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Image,
-                            contentDescription = attachment.displayName,
-                            modifier = Modifier.size(48.dp),
-                            tint = Color.White.copy(alpha = 0.6f),
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

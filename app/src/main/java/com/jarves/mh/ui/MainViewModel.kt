@@ -6,6 +6,8 @@ import android.Manifest
 import android.content.Intent
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -4872,6 +4874,210 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.onFailure { error ->
             _state.update { it.copy(toastMessage = error.message ?: str(R.string.vm_no_app_for_attachment)) }
         }
+    }
+
+    fun cropChatAttachment(
+        attachment: ChatAttachment,
+        cropRect: NormalizedCropRect,
+        replacePending: Boolean,
+        onComplete: (ChatAttachment?) -> Unit = {},
+    ) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        val chatId = current.activeChatId ?: return
+        if (!replacePending && current.pendingAttachments.size >= MAX_ATTACHMENTS_PER_MESSAGE) {
+            _state.update { it.copy(toastMessage = str(R.string.vm_max_attachments, MAX_ATTACHMENTS_PER_MESSAGE)) }
+            onComplete(null)
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = projectWorkspaceRoot(project).canonicalFile
+                    val sourceFile = File(root, attachment.relativePath).canonicalFile
+                    require(sourceFile.isFile && sourceFile.toPath().startsWith(root.toPath())) {
+                        str(R.string.vm_attachment_unavailable)
+                    }
+                    val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(sourceFile)) { decoder, _, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                    val pixels = cropRect.toPixelBounds(decoded.width, decoded.height)
+                    val cropped = Bitmap.createBitmap(
+                        decoded,
+                        pixels.left,
+                        pixels.top,
+                        pixels.width,
+                        pixels.height,
+                    )
+                    val sourceExt = attachment.displayName.substringAfterLast('.', "").lowercase(java.util.Locale.US)
+                    val useJpeg = sourceExt in setOf("jpg", "jpeg") ||
+                        attachment.mimeType.equals("image/jpeg", ignoreCase = true)
+                    val ext = if (useJpeg) "jpg" else "png"
+                    val outMime = if (useJpeg) "image/jpeg" else "image/png"
+                    val format = if (useJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
+                    val quality = if (useJpeg) 92 else 100
+                    val baseName = attachment.displayName.substringBeforeLast('.', attachment.displayName)
+                        .removeSuffix("-crop")
+                        .ifBlank { "image" }
+                    val outName = "$baseName-crop.$ext"
+                    val buffer = java.io.ByteArrayOutputStream()
+                    try {
+                        cropped.compress(format, quality, buffer)
+                    } finally {
+                        if (cropped !== decoded) cropped.recycle()
+                        decoded.recycle()
+                    }
+                    val saved = buffer.toByteArray().inputStream().use { input ->
+                        saveAttachmentStream(project, chatId, outName, outMime, input)
+                    }
+                    if (replacePending) {
+                        val oldFile = File(root, attachment.relativePath).canonicalFile
+                        if (oldFile != File(root, saved.relativePath).canonicalFile &&
+                            oldFile.toPath().startsWith(root.toPath())
+                        ) {
+                            oldFile.delete()
+                        }
+                    }
+                    saved
+                }
+            }
+            result.onSuccess { croppedAttachment ->
+                _state.update { state ->
+                    val updatedPending = if (replacePending) {
+                        state.pendingAttachments.map { item ->
+                            if (item.id == attachment.id) croppedAttachment else item
+                        }
+                    } else {
+                        (state.pendingAttachments + croppedAttachment).take(MAX_ATTACHMENTS_PER_MESSAGE)
+                    }
+                    state.copy(
+                        pendingAttachments = updatedPending,
+                        toastMessage = str(
+                            if (replacePending) R.string.crop_replaced_toast else R.string.crop_attached_toast,
+                        ),
+                    )
+                }
+                refreshProjectFiles()
+                onComplete(croppedAttachment)
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(toastMessage = error.message ?: str(R.string.crop_failed_toast))
+                }
+                onComplete(null)
+            }
+        }
+    }
+
+    fun saveChatAttachmentCopy(attachment: ChatAttachment, destinationUri: Uri) {
+        val project = _state.value.activeProject ?: return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = projectWorkspaceRoot(project).canonicalFile
+                    val sourceFile = File(root, attachment.relativePath).canonicalFile
+                    require(sourceFile.isFile && sourceFile.toPath().startsWith(root.toPath())) {
+                        str(R.string.vm_attachment_unavailable)
+                    }
+                    val resolver = getApplication<Application>().contentResolver
+                    resolver.openOutputStream(destinationUri, "wt")?.buffered()?.use { output ->
+                        sourceFile.inputStream().buffered().use { input ->
+                            input.copyTo(output)
+                        }
+                    } ?: error(str(R.string.vm_attach_failed))
+                }
+            }
+            result.onSuccess {
+                _state.update { it.copy(toastMessage = str(R.string.crop_saved_toast)) }
+            }.onFailure { error ->
+                _state.update { it.copy(toastMessage = error.message ?: str(R.string.crop_failed_toast)) }
+            }
+        }
+    }
+
+    fun toggleMessageSaved(messageId: String) {
+        var nowSaved = false
+        _state.update { state ->
+            var changed = false
+            val updated = state.messages.map { message ->
+                if (message.id == messageId) {
+                    changed = true
+                    nowSaved = !message.isSaved
+                    message.copy(isSaved = nowSaved)
+                } else {
+                    message
+                }
+            }
+            if (!changed) state else state.copy(messages = updated)
+        }
+        persistMessages()
+        _state.update {
+            it.copy(
+                toastMessage = str(
+                    if (nowSaved) R.string.chat_message_saved else R.string.chat_message_unsaved,
+                ),
+            )
+        }
+    }
+
+    fun deleteChatMessage(messageId: String) {
+        var removed = false
+        _state.update { state ->
+            val updated = state.messages.filterNot { it.id == messageId }
+            removed = updated.size != state.messages.size
+            if (!removed) state else state.copy(messages = updated)
+        }
+        if (removed) {
+            persistMessages()
+            _state.update { it.copy(toastMessage = str(R.string.chat_message_deleted)) }
+        }
+    }
+
+    fun reloadChatMessage(messageId: String) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        val index = current.messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return
+        val target = current.messages[index]
+        val sourceUserMessage = if (target.fromUser) {
+            target
+        } else {
+            current.messages.take(index).lastOrNull { it.fromUser }
+        }
+        if (sourceUserMessage == null) {
+            _state.update { it.copy(toastMessage = str(R.string.chat_reload_unavailable)) }
+            return
+        }
+        if (current.isRunning || current.androidBuildRunning) {
+            _state.update { it.copy(toastMessage = str(R.string.chat_reload_wait_running)) }
+            return
+        }
+        if (current.projectTerminalRunning) {
+            _state.update { it.copy(toastMessage = str(R.string.an_wait_terminal_then_send)) }
+            return
+        }
+        if (current.agentKind == AgentKind.ANTIGRAVITY &&
+            current.antigravityAuth.status != AntigravityAuthStatus.SIGNED_IN
+        ) {
+            _state.update { it.copy(toastMessage = str(R.string.vm_antigravity_signin_before_task)) }
+            return
+        }
+        if (current.agentKind == AgentKind.DEEPSEEK_HARNESS && current.provider.kind == ProviderKind.CLAUDE) {
+            _state.update { it.copy(toastMessage = str(R.string.vm_dsh_claude_unsupported)) }
+            return
+        }
+        val root = projectWorkspaceRoot(project).canonicalFile
+        val existingAttachments = sourceUserMessage.attachments.filter { att ->
+            runCatching {
+                val f = File(root, att.relativePath).canonicalFile
+                f.isFile && f.toPath().startsWith(root.toPath())
+            }.getOrDefault(false)
+        }
+        val promptText = sourceUserMessage.text.trim()
+        if (promptText.isBlank() && existingAttachments.isEmpty()) {
+            _state.update { it.copy(toastMessage = str(R.string.chat_reload_unavailable)) }
+            return
+        }
+        startPrompt(project, promptText, existingAttachments, selectedSkill = null)
     }
 
     fun consumePendingSharedPrompt() {
