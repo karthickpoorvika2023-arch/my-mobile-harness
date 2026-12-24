@@ -5,9 +5,11 @@ import android.app.ActivityManager
 import android.content.Intent
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.ImageDecoder
 import android.os.Build
 import android.os.PowerManager
 import android.net.Uri
+import android.util.LruCache
 import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
@@ -34,6 +36,7 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -194,6 +197,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -201,7 +205,11 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -224,6 +232,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jarves.mh.model.ActivityItem
@@ -276,8 +286,10 @@ import com.jarves.mh.ui.theme.PocketBlue
 import com.jarves.mh.ui.theme.PocketGreen
 import com.jarves.mh.ui.theme.PocketOrange
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 
 import androidx.annotation.StringRes
@@ -4440,6 +4452,7 @@ private fun ReadOnlyProjectScreen(
                 onRemoveAttachment = {},
                 onOpenAttachment = {},
                 onRunInTerminal = {},
+                project = project,
                 readOnly = true,
                 readOnlyBlocked = state.isRunning || state.projectTerminalRunning,
                 onContinueHere = onContinueHere,
@@ -4871,6 +4884,7 @@ private fun WorkspaceScreen(
                     },
                     onRemoveAttachment = onRemoveAttachment,
                     onOpenAttachment = onOpenAttachment,
+                    project = state.activeProject,
                     onRunInTerminal = { command ->
                         selectedTab = WorkspaceTab.TERMINAL
                         onTerminalOpened()
@@ -6413,6 +6427,7 @@ private fun ChatTab(
     onRemoveAttachment: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
     onRunInTerminal: (String) -> Unit,
+    project: Project? = null,
     onTakePhoto: () -> Unit = {},
     selectedSkill: String? = null,
     skillProjectId: String? = null,
@@ -6444,6 +6459,20 @@ private fun ChatTab(
     }
     val prompt = promptState.text.toString()
     val chatScope = rememberCoroutineScope()
+    var previewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    previewAttachment?.let { selectedAttachment ->
+        AttachmentImagePreviewDialog(
+            attachment = selectedAttachment,
+            project = project,
+            onDismiss = { previewAttachment = null },
+            onOpenExternal = if (!readOnly) {
+                {
+                    previewAttachment = null
+                    onOpenAttachment(selectedAttachment)
+                }
+            } else null,
+        )
+    }
     // True while the newest item (message, live panel, or approval card) is on screen.
     val readerAtBottom by remember {
         derivedStateOf {
@@ -6462,7 +6491,18 @@ private fun ChatTab(
                     if (message.workItems.isNotEmpty()) {
                         WorkBlockCard(message)
                     } else {
-                        MessageBubble(message, onRunInTerminal, onOpenAttachment)
+                        MessageBubble(
+                            message = message,
+                            project = project,
+                            onRunInTerminal = onRunInTerminal,
+                            onOpenAttachment = { attachment ->
+                                if (isImageAttachment(attachment) && project != null) {
+                                    previewAttachment = attachment
+                                } else {
+                                    onOpenAttachment(attachment)
+                                }
+                            },
+                        )
                     }
                 }
                 if (liveProcess.isNotEmpty() || thinkingActive) {
@@ -6581,7 +6621,12 @@ private fun ChatTab(
                         pendingAttachments.forEach { attachment ->
                             AttachmentChip(
                                 attachment = attachment,
-                                onOpen = null,
+                                project = project,
+                                onOpen = if (isImageAttachment(attachment) && project != null) {
+                                    { previewAttachment = attachment }
+                                } else {
+                                    null
+                                },
                                 onRemove = { onRemoveAttachment(attachment.id) },
                             )
                         }
@@ -7200,7 +7245,12 @@ private fun formatDuration(totalSeconds: Long): String = when {
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, onRunInTerminal: (String) -> Unit, onOpenAttachment: (ChatAttachment) -> Unit) {
+private fun MessageBubble(
+    message: ChatMessage,
+    project: Project? = null,
+    onRunInTerminal: (String) -> Unit,
+    onOpenAttachment: (ChatAttachment) -> Unit,
+) {
     val displayedText = if (!message.fromUser && message.text == "Hi! Tell me what you want to build or change.") {
         stringResource(R.string.chat_welcome)
     } else {
@@ -7244,7 +7294,12 @@ private fun MessageBubble(message: ChatMessage, onRunInTerminal: (String) -> Uni
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         message.attachments.forEach { attachment ->
-                            AttachmentChip(attachment = attachment, onOpen = { onOpenAttachment(attachment) }, onRemove = null)
+                            AttachmentChip(
+                                attachment = attachment,
+                                project = project,
+                                onOpen = { onOpenAttachment(attachment) },
+                                onRemove = null,
+                            )
                         }
                     }
                 }
@@ -7254,14 +7309,279 @@ private fun MessageBubble(message: ChatMessage, onRunInTerminal: (String) -> Uni
     }
 }
 
+private val attachmentImageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
+
+private val attachmentPreviewCache = object : LruCache<String, ImageBitmap>(10 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        (value.width * value.height * 4).coerceAtLeast(1)
+}
+
+private fun isImageAttachment(attachment: ChatAttachment): Boolean {
+    if (attachment.mimeType.startsWith("image/", ignoreCase = true)) return true
+    val pathExt = attachment.relativePath.substringAfterLast('.', "").lowercase(Locale.US)
+    val nameExt = attachment.displayName.substringAfterLast('.', "").lowercase(Locale.US)
+    return pathExt in attachmentImageExtensions || nameExt in attachmentImageExtensions
+}
+
+private fun resolveAttachmentFile(context: Context, project: Project?, relativePath: String): File? {
+    val activeProject = project ?: return null
+    if (relativePath.isBlank()) return null
+    return runCatching {
+        val base = File(context.filesDir, "workspaces/${activeProject.id}").canonicalFile
+        val root = if (activeProject.rootPath.isBlank()) {
+            base
+        } else {
+            val selected = File(base, activeProject.rootPath).canonicalFile
+            if (!selected.toPath().startsWith(base.toPath())) return null
+            selected
+        }
+        val file = File(root, relativePath).canonicalFile
+        if (file.isFile && file.toPath().startsWith(root.toPath())) file else null
+    }.getOrNull()
+}
+
+private fun decodeAttachmentImage(file: File, maxDimensionPx: Int, useCache: Boolean): ImageBitmap? {
+    val cacheKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}:$maxDimensionPx"
+    if (useCache) {
+        attachmentPreviewCache.get(cacheKey)?.let { return it }
+    }
+    val bitmap = runCatching {
+        val source = ImageDecoder.createSource(file)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val srcWidth = info.size.width
+            val srcHeight = info.size.height
+            val longest = maxOf(srcWidth, srcHeight)
+            if (longest > maxDimensionPx && maxDimensionPx > 0) {
+                val scale = maxDimensionPx.toFloat() / longest.toFloat()
+                decoder.setTargetSize(
+                    (srcWidth * scale).toInt().coerceAtLeast(1),
+                    (srcHeight * scale).toInt().coerceAtLeast(1),
+                )
+            }
+        }.asImageBitmap()
+    }.getOrNull() ?: return null
+    if (useCache) {
+        attachmentPreviewCache.put(cacheKey, bitmap)
+    }
+    return bitmap
+}
+
+@Composable
+private fun rememberAttachmentImage(
+    project: Project?,
+    attachment: ChatAttachment,
+    maxDimensionPx: Int,
+    useCache: Boolean = true,
+): ImageBitmap? {
+    val context = LocalContext.current
+    val imageBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = project?.id,
+        key2 = project?.rootPath,
+        key3 = "${attachment.relativePath}:$maxDimensionPx:$useCache",
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val file = resolveAttachmentFile(context, project, attachment.relativePath) ?: return@withContext null
+            decodeAttachmentImage(file, maxDimensionPx, useCache)
+        }
+    }
+    return imageBitmap
+}
+
+@Composable
+private fun AttachmentImagePreviewDialog(
+    attachment: ChatAttachment,
+    project: Project?,
+    onDismiss: () -> Unit,
+    onOpenExternal: (() -> Unit)?,
+) {
+    val previewBitmap = rememberAttachmentImage(
+        project = project,
+        attachment = attachment,
+        maxDimensionPx = 1600,
+        useCache = false,
+    )
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f)),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = attachment.displayName,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = formatFileSize(attachment.sizeBytes),
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                        )
+                    }
+                    if (onOpenExternal != null) {
+                        IconButton(onClick = onOpenExternal) {
+                            Icon(
+                                imageVector = Icons.Default.Launch,
+                                contentDescription = stringResource(R.string.ws_open),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = Color.White,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = attachment.displayName,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Image,
+                            contentDescription = attachment.displayName,
+                            modifier = Modifier.size(48.dp),
+                            tint = Color.White.copy(alpha = 0.6f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun AttachmentChip(
     attachment: ChatAttachment,
+    project: Project? = null,
     onOpen: (() -> Unit)?,
     onRemove: (() -> Unit)?,
 ) {
+    val isImage = isImageAttachment(attachment)
+    val previewBitmap = if (isImage && project != null) {
+        rememberAttachmentImage(
+            project = project,
+            attachment = attachment,
+            maxDimensionPx = if (onRemove != null) 280 else 720,
+        )
+    } else {
+        null
+    }
+
+    if (isImage && previewBitmap != null) {
+        if (onRemove != null) {
+            Surface(
+                modifier = Modifier
+                    .size(72.dp)
+                    .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    Image(
+                        bitmap = previewBitmap,
+                        contentDescription = attachment.displayName,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(22.dp)
+                            .background(Color.Black.copy(alpha = 0.68f), CircleShape)
+                            .clickable(onClick = onRemove),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.ws_remove_attachment),
+                            modifier = Modifier.size(14.dp),
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Image(
+                    bitmap = previewBitmap,
+                    contentDescription = attachment.displayName,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 220.dp),
+                    contentScale = ContentScale.Crop,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = attachment.displayName,
+                        modifier = Modifier.weight(1f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = formatFileSize(attachment.sizeBytes),
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     val icon = when {
-        attachment.mimeType.startsWith("image/") -> Icons.Default.Image
+        isImage -> Icons.Default.Image
         else -> Icons.Default.Description
     }
     Surface(
