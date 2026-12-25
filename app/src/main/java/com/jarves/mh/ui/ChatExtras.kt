@@ -73,7 +73,7 @@ import com.jarves.mh.model.ChatMessage
 import java.io.File
 import java.util.Locale
 
-internal data class SavedMessageEntry(
+data class SavedMessageEntry(
     val chatId: String,
     val chatTitle: String,
     val message: ChatMessage,

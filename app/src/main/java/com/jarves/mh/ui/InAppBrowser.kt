@@ -266,7 +266,7 @@ internal class InAppBrowserController(initialUrl: String) {
 
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                progress = newProgress
+                this@InAppBrowserController.progress = newProgress
                 isLoading = newProgress in 1..99
             }
 
@@ -338,7 +338,7 @@ internal class InAppBrowserController(initialUrl: String) {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 isLoading = false
-                progress = 100
+                this@InAppBrowserController.progress = 100
                 if (!url.isNullOrBlank()) currentUrl = url
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
