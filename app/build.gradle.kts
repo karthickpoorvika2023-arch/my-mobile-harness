@@ -25,6 +25,9 @@ val uploadStorePath = providers.environmentVariable("MH_UPLOAD_STORE_FILE").orNu
 val uploadStorePassword = providers.environmentVariable("MH_UPLOAD_STORE_PASSWORD").orNull
 val uploadKeyAlias = providers.environmentVariable("MH_UPLOAD_KEY_ALIAS").orNull
 val uploadKeyPassword = providers.environmentVariable("MH_UPLOAD_KEY_PASSWORD").orNull
+val customDebugKeystore = providers.environmentVariable("MH_DEBUG_KEYSTORE_PATH").orNull
+    ?.takeIf(String::isNotBlank)
+    ?.let(::file)
 val hasUploadSigning = listOf(
     uploadStorePath,
     uploadStorePassword,
@@ -62,6 +65,14 @@ android {
     ndkVersion = providers.gradleProperty("mhNdkVersion").orNull ?: "28.2.13676358"
 
     signingConfigs {
+        if (customDebugKeystore != null && customDebugKeystore.isFile) {
+            getByName("debug") {
+                storeFile = customDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         if (hasUploadSigning) {
             create("upload") {
                 storeFile = rootProject.file(checkNotNull(uploadStorePath))

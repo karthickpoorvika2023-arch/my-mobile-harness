@@ -46,11 +46,12 @@ jobs:
             echo "ERROR: MH_DEBUG_KEYSTORE_BASE64 secret is missing. Refusing to build with a random debug key."
             exit 1
           fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$MH_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
-          echo "Restored persistent debug keystore:"
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E "Alias name:|fingerprint" || true
+          KEYSTORE_PATH="$RUNNER_TEMP/mh-custom-debug.jks"
+          printf '%s' "$MH_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "MH_DEBUG_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "Restored persistent debug keystore at $KEYSTORE_PATH:"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey | grep -E "Alias name:|fingerprint" || true
 
       - name: Run unit tests & build onlineDebug APK
         run: |
@@ -64,7 +65,14 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
           APK="$(ls app/build/outputs/apk/online/debug/*.apk | head -n 1)"
-          "$APKSIGNER" verify --print-certs "$APK"
+          CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK")"
+          echo "$CERT_OUT"
+          EXPECTED="9e32ef69ed872eb8361ca9b000e72dcb86b53ae0d47b5b74a7df0343321b1405"
+          if ! echo "$CERT_OUT" | grep -iq "$EXPECTED"; then
+            echo "ERROR: APK was NOT signed with the persistent MH Custom debug keystore!"
+            exit 1
+          fi
+          echo "Verified persistent signing certificate matches $EXPECTED"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
