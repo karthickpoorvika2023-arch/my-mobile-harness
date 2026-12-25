@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -13,7 +14,10 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +29,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,11 +38,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,12 +52,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,21 +66,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.jarves.mh.R
 import com.jarves.mh.ui.theme.PocketGreen
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.UUID
 
 internal const val DEFAULT_BROWSER_HOME_URL = "https://www.google.com"
+private const val BROWSER_PREFS_NAME = "in_app_browser_tabs"
+private const val KEY_TABS = "tabs_json"
+private const val KEY_ACTIVE_TAB_ID = "active_tab_id"
 
 /**
  * Provides a callback to open an HTTP(S) URL inside the in-app Browser tab
@@ -152,10 +169,6 @@ internal fun normalizeBrowserInput(
     return "https://www.google.com/search?q=$encoded"
 }
 
-/**
- * Strips WebView's "; wv" token from the system Chromium user agent so sites
- * render their standard mobile Chrome experience inside the app.
- */
 internal fun formatChromeLikeUserAgent(rawUserAgent: String): String =
     rawUserAgent
         .replace("; wv)", ")")
@@ -166,11 +179,21 @@ internal fun formatChromeLikeUserAgent(rawUserAgent: String): String =
 private fun isInAppAllowedScheme(scheme: String?): Boolean =
     scheme?.lowercase(Locale.US) in setOf("http", "https", "about", "data", "blob")
 
+private fun browserTabLabel(title: String, url: String): String {
+    if (title.isNotBlank()) return title
+    val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+    return host.removePrefix("www.").ifBlank { "New tab" }
+}
+
 @Stable
-internal class InAppBrowserController(initialUrl: String) {
-    var currentUrl by mutableStateOf(initialUrl)
+internal class PersistentBrowserTab(
+    val id: String,
+    initialUrl: String,
+    initialTitle: String = "",
+) {
+    var url by mutableStateOf(initialUrl)
         internal set
-    var pageTitle by mutableStateOf("")
+    var title by mutableStateOf(initialTitle)
         internal set
     var canGoBack by mutableStateOf(false)
         internal set
@@ -181,54 +204,146 @@ internal class InAppBrowserController(initialUrl: String) {
     var isLoading by mutableStateOf(false)
         internal set
 
-    private var webView: WebView? = null
-    private var pendingUrl: String? = null
-    private var externalBlockedMessage: String = ""
+    var webView: WebView? = null
+    private var loadedOnce = false
 
-    fun ensureWebView(context: Context): WebView {
+    @SuppressLint("SetJavaScriptEnabled")
+    fun ensureWebView(
+        context: Context,
+        externalBlockedMessage: String,
+        onStateChanged: () -> Unit,
+    ): WebView {
         webView?.let { existing ->
             (existing.parent as? ViewGroup)?.removeView(existing)
             return existing
         }
-        externalBlockedMessage = context.getString(R.string.ws_browser_external_blocked)
-        return createConfiguredWebView(context).also { created ->
-            webView = created
-            val target = pendingUrl ?: currentUrl
-            pendingUrl = null
-            created.loadUrl(target)
+        val appContext = context.applicationContext
+        val created = WebView(appContext).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                cacheMode = WebSettings.LOAD_DEFAULT
+                loadsImagesAutomatically = true
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                builtInZoomControls = true
+                displayZoomControls = false
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
+                userAgentString = formatChromeLikeUserAgent(userAgentString.orEmpty())
+            }
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    this@PersistentBrowserTab.progress = newProgress
+                    this@PersistentBrowserTab.isLoading = newProgress in 1..99
+                }
+
+                override fun onReceivedTitle(view: WebView?, receivedTitle: String?) {
+                    if (!receivedTitle.isNullOrBlank()) {
+                        this@PersistentBrowserTab.title = receivedTitle
+                        onStateChanged()
+                    }
+                }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?,
+                ): Boolean {
+                    val mainView = view ?: return false
+                    val hitUrl = mainView.hitTestResult.extra?.let(::sanitizeClickableUrl)
+                    if (hitUrl != null) {
+                        mainView.loadUrl(hitUrl)
+                        return false
+                    }
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val temp = WebView(mainView.context)
+                    temp.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            popupView: WebView?,
+                            request: WebResourceRequest?,
+                        ): Boolean {
+                            val targetUrl = request?.url?.toString()
+                            if (targetUrl != null) {
+                                handleNavigation(mainView, targetUrl, request.url?.scheme, externalBlockedMessage)
+                            }
+                            popupView?.destroy()
+                            return true
+                        }
+
+                        override fun onPageStarted(popupView: WebView?, pageUrl: String?, favicon: Bitmap?) {
+                            if (pageUrl != null && pageUrl != "about:blank") {
+                                mainView.loadUrl(pageUrl)
+                                popupView?.stopLoading()
+                                popupView?.destroy()
+                            }
+                        }
+                    }
+                    transport.webView = temp
+                    resultMsg.sendToTarget()
+                    return true
+                }
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean {
+                    val uri = request?.url ?: return true
+                    val hostView = view ?: return true
+                    return handleNavigation(hostView, uri.toString(), uri.scheme, externalBlockedMessage)
+                }
+
+                override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
+                    this@PersistentBrowserTab.isLoading = true
+                    if (!pageUrl.isNullOrBlank()) this@PersistentBrowserTab.url = pageUrl
+                    this@PersistentBrowserTab.canGoBack = view?.canGoBack() == true
+                    this@PersistentBrowserTab.canGoForward = view?.canGoForward() == true
+                    onStateChanged()
+                }
+
+                override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                    this@PersistentBrowserTab.isLoading = false
+                    this@PersistentBrowserTab.progress = 100
+                    if (!pageUrl.isNullOrBlank()) this@PersistentBrowserTab.url = pageUrl
+                    this@PersistentBrowserTab.canGoBack = view?.canGoBack() == true
+                    this@PersistentBrowserTab.canGoForward = view?.canGoForward() == true
+                    onStateChanged()
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, pageUrl: String?, isReload: Boolean) {
+                    if (!pageUrl.isNullOrBlank()) this@PersistentBrowserTab.url = pageUrl
+                    this@PersistentBrowserTab.canGoBack = view?.canGoBack() == true
+                    this@PersistentBrowserTab.canGoForward = view?.canGoForward() == true
+                    onStateChanged()
+                }
+            }
         }
-    }
-
-    fun openUrl(url: String) {
-        val target = normalizeBrowserInput(url)
-        currentUrl = target
-        val view = webView
-        if (view != null) {
-            pendingUrl = null
-            view.loadUrl(target)
-        } else {
-            pendingUrl = target
+        webView = created
+        if (!loadedOnce) {
+            loadedOnce = true
+            created.loadUrl(url)
         }
+        return created
     }
 
-    fun goBack(): Boolean {
-        val view = webView ?: return false
-        if (!view.canGoBack()) return false
-        view.goBack()
-        return true
-    }
-
-    fun goForward() {
-        webView?.takeIf { it.canGoForward() }?.goForward()
-    }
-
-    fun reloadOrStop() {
-        val view = webView ?: return
-        if (isLoading) view.stopLoading() else view.reload()
-    }
-
-    fun goHome() {
-        openUrl(DEFAULT_BROWSER_HOME_URL)
+    fun load(targetUrl: String) {
+        url = targetUrl
+        loadedOnce = true
+        webView?.loadUrl(targetUrl)
     }
 
     fun destroy() {
@@ -241,124 +356,16 @@ internal class InAppBrowserController(initialUrl: String) {
         webView = null
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun createConfiguredWebView(context: Context): WebView = WebView(context).apply {
-        layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        )
-        settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            loadWithOverviewMode = true
-            useWideViewPort = true
-            builtInZoomControls = true
-            displayZoomControls = false
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = true
-            userAgentString = formatChromeLikeUserAgent(userAgentString.orEmpty())
-        }
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-        webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                this@InAppBrowserController.progress = newProgress
-                isLoading = newProgress in 1..99
-            }
-
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) pageTitle = title
-            }
-
-            override fun onCreateWindow(
-                view: WebView?,
-                isDialog: Boolean,
-                isUserGesture: Boolean,
-                resultMsg: Message?,
-            ): Boolean {
-                val mainView = view ?: return false
-                val hitUrl = mainView.hitTestResult.extra?.let(::sanitizeClickableUrl)
-                if (hitUrl != null) {
-                    mainView.loadUrl(hitUrl)
-                    return false
-                }
-                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val temp = WebView(mainView.context)
-                temp.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        popupView: WebView?,
-                        request: WebResourceRequest?,
-                    ): Boolean {
-                        val url = request?.url?.toString()
-                        if (url != null) {
-                            handleNavigation(mainView, url, request.url?.scheme)
-                        }
-                        popupView?.destroy()
-                        return true
-                    }
-
-                    override fun onPageStarted(
-                        popupView: WebView?,
-                        url: String?,
-                        favicon: Bitmap?,
-                    ) {
-                        if (url != null && url != "about:blank") {
-                            mainView.loadUrl(url)
-                            popupView?.stopLoading()
-                            popupView?.destroy()
-                        }
-                    }
-                }
-                transport.webView = temp
-                resultMsg.sendToTarget()
-                return true
-            }
-        }
-
-        webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?,
-            ): Boolean {
-                val uri = request?.url ?: return true
-                val hostView = view ?: return true
-                return handleNavigation(hostView, uri.toString(), uri.scheme)
-            }
-
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                isLoading = true
-                if (!url.isNullOrBlank()) currentUrl = url
-                canGoBack = view?.canGoBack() == true
-                canGoForward = view?.canGoForward() == true
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                isLoading = false
-                this@InAppBrowserController.progress = 100
-                if (!url.isNullOrBlank()) currentUrl = url
-                canGoBack = view?.canGoBack() == true
-                canGoForward = view?.canGoForward() == true
-            }
-
-            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                if (!url.isNullOrBlank()) currentUrl = url
-                canGoBack = view?.canGoBack() == true
-                canGoForward = view?.canGoForward() == true
-            }
-        }
-    }
-
-    private fun handleNavigation(targetView: WebView, url: String, scheme: String?): Boolean {
-        if (isInAppAllowedScheme(scheme)) {
-            return false
-        }
+    private fun handleNavigation(
+        targetView: WebView,
+        targetUrl: String,
+        scheme: String?,
+        externalBlockedMessage: String,
+    ): Boolean {
+        if (isInAppAllowedScheme(scheme)) return false
         if (scheme.equals("intent", ignoreCase = true)) {
             val fallback = runCatching {
-                Intent.parseUri(url, Intent.URI_INTENT_SCHEME).getStringExtra("browser_fallback_url")
+                Intent.parseUri(targetUrl, Intent.URI_INTENT_SCHEME).getStringExtra("browser_fallback_url")
             }.getOrNull()?.let(::sanitizeClickableUrl)
             if (fallback != null) {
                 targetView.loadUrl(fallback)
@@ -372,22 +379,196 @@ internal class InAppBrowserController(initialUrl: String) {
     }
 }
 
-@Composable
-internal fun rememberInAppBrowserController(initialUrl: String): InAppBrowserController {
-    val controller = remember { InAppBrowserController(initialUrl) }
-    DisposableEffect(controller) {
-        onDispose { controller.destroy() }
+/**
+ * Process-scoped persistent browser controller. Tabs and their WebViews remain
+ * alive across workspace tab switches, project switches, and app backgrounding.
+ * A tab is ONLY closed when the user explicitly taps its close (×) button.
+ */
+@Stable
+internal class InAppBrowserController(private val appContext: Context) {
+    val tabs = mutableStateListOf<PersistentBrowserTab>()
+    var activeTabId by mutableStateOf("")
+        private set
+
+    val activeTab: PersistentBrowserTab?
+        get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+
+    val currentUrl: String
+        get() = activeTab?.url ?: DEFAULT_BROWSER_HOME_URL
+
+    val canGoBack: Boolean
+        get() = activeTab?.canGoBack == true
+
+    val canGoForward: Boolean
+        get() = activeTab?.canGoForward == true
+
+    val isLoading: Boolean
+        get() = activeTab?.isLoading == true
+
+    val progress: Int
+        get() = activeTab?.progress ?: 0
+
+    private val prefs = appContext.getSharedPreferences(BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
+    private val externalBlockedMessage = appContext.getString(R.string.ws_browser_external_blocked)
+
+    init {
+        restoreTabs()
+        if (tabs.isEmpty()) {
+            val first = PersistentBrowserTab(UUID.randomUUID().toString(), DEFAULT_BROWSER_HOME_URL)
+            tabs.add(first)
+            activeTabId = first.id
+        } else if (tabs.none { it.id == activeTabId }) {
+            activeTabId = tabs.first().id
+        }
     }
-    return controller
+
+    fun ensureActiveWebView(context: Context): WebView? {
+        val tab = activeTab ?: return null
+        return tab.ensureWebView(context, externalBlockedMessage, ::persistTabs)
+    }
+
+    fun openUrl(url: String) {
+        val target = normalizeBrowserInput(url)
+        val tab = activeTab ?: run {
+            openNewTab(target)
+            return
+        }
+        tab.load(target)
+        persistTabs()
+    }
+
+    fun openLinkInPersistentTab(url: String) {
+        val target = normalizeBrowserInput(url)
+        val existing = tabs.firstOrNull { it.url == target }
+        if (existing != null) {
+            activeTabId = existing.id
+            persistTabs()
+            return
+        }
+        // Reuse the initial idle Google home tab if untouched; otherwise add a new persistent tab.
+        val soleHomeTab = tabs.singleOrNull()?.takeIf {
+            it.url == DEFAULT_BROWSER_HOME_URL && !it.canGoBack
+        }
+        if (soleHomeTab != null) {
+            soleHomeTab.load(target)
+            activeTabId = soleHomeTab.id
+            persistTabs()
+            return
+        }
+        openNewTab(target)
+    }
+
+    fun openNewTab(url: String = DEFAULT_BROWSER_HOME_URL) {
+        val target = normalizeBrowserInput(url)
+        val tab = PersistentBrowserTab(UUID.randomUUID().toString(), target)
+        tabs.add(tab)
+        activeTabId = tab.id
+        persistTabs()
+    }
+
+    fun selectTab(tabId: String) {
+        if (tabs.any { it.id == tabId }) {
+            activeTabId = tabId
+            persistTabs()
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val index = tabs.indexOfFirst { it.id == tabId }
+        if (index < 0) return
+        val removed = tabs.removeAt(index)
+        removed.destroy()
+        if (tabs.isEmpty()) {
+            val replacement = PersistentBrowserTab(UUID.randomUUID().toString(), DEFAULT_BROWSER_HOME_URL)
+            tabs.add(replacement)
+            activeTabId = replacement.id
+        } else if (activeTabId == tabId) {
+            activeTabId = tabs[(index - 1).coerceAtLeast(0)].id
+        }
+        persistTabs()
+    }
+
+    fun goBack(): Boolean {
+        val view = activeTab?.webView ?: return false
+        if (!view.canGoBack()) return false
+        view.goBack()
+        return true
+    }
+
+    fun goForward() {
+        activeTab?.webView?.takeIf { it.canGoForward() }?.goForward()
+    }
+
+    fun reloadOrStop() {
+        val tab = activeTab ?: return
+        val view = tab.webView ?: return
+        if (tab.isLoading) view.stopLoading() else view.reload()
+    }
+
+    fun goHome() {
+        openUrl(DEFAULT_BROWSER_HOME_URL)
+    }
+
+    private fun restoreTabs() {
+        val raw = prefs.getString(KEY_TABS, null) ?: return
+        runCatching {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
+                val url = obj.optString("url").ifBlank { DEFAULT_BROWSER_HOME_URL }
+                val title = obj.optString("title")
+                tabs.add(PersistentBrowserTab(id, url, title))
+            }
+            activeTabId = prefs.getString(KEY_ACTIVE_TAB_ID, "").orEmpty()
+        }
+    }
+
+    private fun persistTabs() {
+        val array = JSONArray()
+        tabs.forEach { tab ->
+            array.put(
+                JSONObject()
+                    .put("id", tab.id)
+                    .put("url", tab.url)
+                    .put("title", tab.title),
+            )
+        }
+        prefs.edit()
+            .putString(KEY_TABS, array.toString())
+            .putString(KEY_ACTIVE_TAB_ID, activeTabId)
+            .apply()
+    }
+}
+
+private object InAppBrowserStore {
+    @Volatile
+    private var instance: InAppBrowserController? = null
+
+    fun get(context: Context): InAppBrowserController {
+        return instance ?: synchronized(this) {
+            instance ?: InAppBrowserController(context.applicationContext).also { instance = it }
+        }
+    }
+}
+
+@Composable
+internal fun rememberInAppBrowserController(initialUrl: String = DEFAULT_BROWSER_HOME_URL): InAppBrowserController {
+    val context = LocalContext.current
+    return remember(context.applicationContext) {
+        InAppBrowserStore.get(context.applicationContext)
+    }
 }
 
 @Composable
 internal fun InAppBrowserTab(controller: InAppBrowserController) {
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val activeTab = controller.activeTab
     var addressFocused by remember { mutableStateOf(false) }
-    var addressDraft by remember { mutableStateOf(controller.currentUrl) }
+    var addressDraft by remember(activeTab?.id) { mutableStateOf(controller.currentUrl) }
 
-    LaunchedEffect(controller.currentUrl, addressFocused) {
+    LaunchedEffect(controller.currentUrl, activeTab?.id, addressFocused) {
         if (!addressFocused) {
             addressDraft = controller.currentUrl
         }
@@ -406,10 +587,88 @@ internal fun InAppBrowserTab(controller: InAppBrowserController) {
             tonalElevation = 1.dp,
         ) {
             Column(Modifier.fillMaxWidth()) {
+                // Persistent browser tab strip — tabs stay open until the user taps ×
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    controller.tabs.forEach { tab ->
+                        val isSelected = tab.id == activeTab?.id
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
+                            border = if (isSelected) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                            } else null,
+                            modifier = Modifier.clickable { controller.selectTab(tab.id) },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .widthIn(min = 90.dp, max = 180.dp)
+                                    .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (tab.isLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.5.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Language,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(13.dp),
+                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = browserTabLabel(tab.title, tab.url),
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton(
+                                    onClick = { controller.closeTab(tab.id) },
+                                    modifier = Modifier.size(20.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.ws_browser_close_tab),
+                                        modifier = Modifier.size(13.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = { controller.openNewTab() },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = stringResource(R.string.ws_browser_new_tab),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                // Navigation + address bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -533,9 +792,15 @@ internal fun InAppBrowserTab(controller: InAppBrowserController) {
                 }
             }
         }
-        AndroidView(
-            factory = { context -> controller.ensureWebView(context) },
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (activeTab != null) {
+            androidx.compose.runtime.key(activeTab.id) {
+                AndroidView(
+                    factory = { ctx ->
+                        controller.ensureActiveWebView(ctx) ?: WebView(context.applicationContext)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
     }
 }

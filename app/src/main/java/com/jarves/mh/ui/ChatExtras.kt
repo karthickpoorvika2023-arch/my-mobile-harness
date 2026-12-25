@@ -75,6 +75,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import android.content.Intent
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1034,4 +1037,117 @@ internal fun AttachmentVideoPreviewDialog(
             }
         }
     }
+}
+
+@Composable
+internal fun ShareChatDialog(
+    currentProjectId: String?,
+    defaultNewProjectName: String,
+    projects: List<com.jarves.mh.model.Project>,
+    onDismiss: () -> Unit,
+    onShareToNewProject: (String, Boolean) -> Unit,
+    onShareToExistingProject: (String, Boolean) -> Unit,
+    onShareMessageTextExternally: () -> Unit,
+) {
+    var newProjectName by remember { mutableStateOf(defaultNewProjectName) }
+    val otherProjects = remember(projects, currentProjectId) {
+        projects.filter { it.id != currentProjectId }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(stringResource(R.string.chat_share_title)) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_share_new_project),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                OutlinedTextField(
+                    value = newProjectName,
+                    onValueChange = { newProjectName = it.take(60) },
+                    label = { Text(stringResource(R.string.chat_share_new_project_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        enabled = newProjectName.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            onShareToNewProject(newProjectName, false)
+                            onDismiss()
+                        },
+                    ) {
+                        Text(stringResource(R.string.chat_share_create_and_copy), maxLines = 1)
+                    }
+                    Button(
+                        enabled = newProjectName.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            onShareToNewProject(newProjectName, true)
+                            onDismiss()
+                        },
+                    ) {
+                        Text(stringResource(R.string.chat_share_create_and_open), maxLines = 1)
+                    }
+                }
+                if (otherProjects.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        text = stringResource(R.string.chat_share_existing_projects),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
+                        items(otherProjects, key = { it.id }) { proj ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onShareToExistingProject(proj.id, true)
+                                        onDismiss()
+                                    }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    text = proj.name,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider()
+                TextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        onShareMessageTextExternally()
+                        onDismiss()
+                    },
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.chat_share_message_text))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }

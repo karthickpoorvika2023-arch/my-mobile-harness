@@ -310,6 +310,7 @@ import androidx.compose.material.icons.filled.SmartToy
 import android.media.MediaMetadataRetriever
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.ExtendedFloatingActionButton
 
@@ -500,6 +501,9 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onExportProject = viewModel::exportActiveProject,
                 onReaTarget = viewModel::reaTarget,
                 onAddAttachments = viewModel::addChatAttachments,
+                onAddUploadedAttachments = viewModel::addUploadedChatAttachments,
+                onShareChatToNewProject = viewModel::shareChatToNewProject,
+                onShareChatToProject = viewModel::shareChatToProject,
                 onAddRecordedAudio = viewModel::addRecordedAudioAttachment,
                 onConsumeSharedPrompt = viewModel::consumePendingSharedPrompt,
                 onRemoveAttachment = viewModel::removePendingAttachment,
@@ -3946,7 +3950,8 @@ private fun ProjectsScreen(
                 items(projects, key = { it.id }) { project ->
                     ProjectCard(
                         project = project,
-                        taskRunning = state.isRunning && (state.runningProjectId ?: state.activeProject?.id) == project.id,
+                        taskRunning = project.id in state.runningProjectIds ||
+                            (state.isRunning && (state.runningProjectId ?: state.activeProject?.id) == project.id),
                         terminalRunning = state.projectTerminalRunning && state.activeProject?.id == project.id,
                         buildRunning = state.androidBuildRunning && state.activeProject?.id == project.id,
                         onOpen = { onOpen(project) },
@@ -4535,6 +4540,9 @@ private fun WorkspaceScreen(
     onExportProject: (Uri, ExportSelection) -> Unit,
     onReaTarget: (String) -> ReaTarget?,
     onAddAttachments: (List<Uri>) -> Unit,
+    onAddUploadedAttachments: (List<Uri>) -> Unit = onAddAttachments,
+    onShareChatToNewProject: (String, Boolean) -> Unit = { _, _ -> },
+    onShareChatToProject: (String, Boolean) -> Unit = { _, _ -> },
     onAddRecordedAudio: (File) -> Unit = {},
     onConsumeSharedPrompt: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -4570,16 +4578,23 @@ private fun WorkspaceScreen(
     onCleanAndroid: () -> Unit,
     onInstallAndroidTools: () -> Unit,
 ) {
-    val isRunningInActiveProject = state.isRunning &&
-        (state.runningProjectId == null || state.runningProjectId == state.activeProject?.id)
-    val isActiveChatRunning = isRunningInActiveProject &&
-        (state.runningChatId == null || state.runningChatId == state.activeChatId)
-    val backgroundRunningLabel = if (state.isRunning && !isActiveChatRunning) {
-        val runningProjectId = state.runningProjectId ?: state.activeProject?.id
-        if (runningProjectId != null && runningProjectId != state.activeProject?.id) {
-            state.projects.firstOrNull { it.id == runningProjectId }?.name ?: stringResource(R.string.ws_chat_running_bg)
+    val activeChatKey = state.activeProject?.id?.let { p -> state.activeChatId?.let { c -> "$p::$c" } }
+    val isRunningInActiveProject = state.activeProject?.id?.let { projectId ->
+        state.runningChatKeys.any { it.startsWith("$projectId::") }
+    } == true || (state.isRunning && (state.runningProjectId == null || state.runningProjectId == state.activeProject?.id))
+    val isActiveChatRunning = state.isRunning && (
+        (activeChatKey != null && activeChatKey in state.runningChatKeys) ||
+            ((state.runningProjectId == null || state.runningProjectId == state.activeProject?.id) &&
+                (state.runningChatId == null || state.runningChatId == state.activeChatId))
+        )
+    val otherRunningKey = state.runningChatKeys.firstOrNull { it != activeChatKey }
+    val backgroundRunningLabel = if (otherRunningKey != null) {
+        val otherProjectId = otherRunningKey.substringBefore("::")
+        val otherChatId = otherRunningKey.substringAfter("::")
+        if (otherProjectId != state.activeProject?.id) {
+            state.projects.firstOrNull { it.id == otherProjectId }?.name ?: stringResource(R.string.ws_chat_running_bg)
         } else {
-            state.projectChats.firstOrNull { it.id == state.runningChatId }?.title
+            state.projectChats.firstOrNull { it.id == otherChatId }?.title
         }
     } else {
         null
@@ -4590,18 +4605,14 @@ private fun WorkspaceScreen(
     // Leaving while a terminal command runs asks whether to stop it or keep it running.
     var confirmLeaveTerminal by rememberSaveable { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.CHAT) }
-    var savedBrowserUrl by rememberSaveable { mutableStateOf(DEFAULT_BROWSER_HOME_URL) }
-    val browserController = rememberInAppBrowserController(savedBrowserUrl)
-    LaunchedEffect(browserController.currentUrl) {
-        savedBrowserUrl = browserController.currentUrl
-    }
+    val browserController = rememberInAppBrowserController()
     val openInBrowser: (String) -> Unit = { url ->
         val safeUrl = sanitizeClickableUrl(url)
         if (safeUrl != null) {
             if (state.openedFile != null && !state.openedFile.dirty) {
                 onCloseFile()
             }
-            browserController.openUrl(safeUrl)
+            browserController.openLinkInPersistentTab(safeUrl)
             selectedTab = WorkspaceTab.BROWSER
         }
     }
@@ -4660,6 +4671,21 @@ private fun WorkspaceScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = onAddAttachments,
     )
+    val localUploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data ?: return@rememberLauncherForActivityResult
+        if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val picked = buildList<Uri> {
+            data.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i)?.uri?.let(::add)
+                }
+            }
+            data.data?.let { single -> if (single !in this) add(single) }
+        }
+        if (picked.isNotEmpty()) onAddUploadedAttachments(picked)
+    }
     var pendingUploadParent by rememberSaveable { mutableStateOf<String?>(null) }
     val uploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -4973,6 +4999,22 @@ private fun WorkspaceScreen(
                         onAttach = {
                             attachmentLauncher.launch(arrayOf("image/*", "video/*", "audio/*", "text/*", "application/json", "application/xml"))
                         },
+                        onUploadLocal = {
+                            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                type = "*/*"
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                            }
+                            runCatching {
+                                localUploadLauncher.launch(intent)
+                            }.onFailure {
+                                attachmentLauncher.launch(arrayOf("*/*"))
+                            }
+                        },
+                        allProjects = state.projects,
+                        onShareChatToNewProject = onShareChatToNewProject,
+                        onShareChatToProject = onShareChatToProject,
                         onAddAttachments = onAddAttachments,
                         onAddRecordedAudio = onAddRecordedAudio,
                         pendingSharedPrompt = state.pendingSharedPrompt,
@@ -6552,6 +6594,10 @@ private fun ChatTab(
     agentKind: AgentKind,
     pendingAttachments: List<ChatAttachment>,
     onAttach: () -> Unit,
+    onUploadLocal: () -> Unit = onAttach,
+    allProjects: List<Project> = emptyList(),
+    onShareChatToNewProject: (String, Boolean) -> Unit = { _, _ -> },
+    onShareChatToProject: (String, Boolean) -> Unit = { _, _ -> },
     onAddAttachments: (List<Uri>) -> Unit = {},
     onAddRecordedAudio: (File) -> Unit = {},
     pendingSharedPrompt: String? = null,
@@ -6606,6 +6652,7 @@ private fun ChatTab(
     var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteCandidate by remember { mutableStateOf<ChatMessage?>(null) }
     var saveFolderTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var shareTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     val voiceRecorder = remember(context) { ChatVoiceRecorder(context) }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableStateOf(0L) }
@@ -6727,6 +6774,36 @@ private fun ChatTab(
             onDismiss = { timingMessage = null },
         )
     }
+    shareTargetMessage?.let { target ->
+        ShareChatDialog(
+            currentProjectId = project?.id,
+            defaultNewProjectName = project?.name?.let { "$it Copy" } ?: "Shared Chat",
+            projects = allProjects,
+            onDismiss = { shareTargetMessage = null },
+            onShareToNewProject = onShareChatToNewProject,
+            onShareToExistingProject = onShareChatToProject,
+            onShareMessageTextExternally = {
+                val content = if (target.text.isNotBlank()) {
+                    target.text
+                } else if (target.workItems.isNotEmpty()) {
+                    target.workItems.joinToString("\n\n") { item ->
+                        if (item.detail.isBlank()) item.title else "${item.title}\n${item.detail}"
+                    }
+                } else {
+                    target.attachments.joinToString("\n") { it.displayName }
+                }
+                if (content.isNotBlank()) {
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, content)
+                    }
+                    runCatching {
+                        context.startActivity(Intent.createChooser(sendIntent, context.getString(R.string.chat_action_share)))
+                    }
+                }
+            },
+        )
+    }
     saveFolderTarget?.let { target ->
         val folderCounts = remember(savedMessagesInProject) {
             savedMessagesInProject.groupingBy { it.folderName }.eachCount()
@@ -6808,6 +6885,7 @@ private fun ChatTab(
                             onReload = { onReloadMessage(message.id) },
                             onShowTiming = { timingMessage = message },
                             onToggleSave = { saveFolderTarget = message },
+                            onShare = { shareTargetMessage = message },
                             onDelete = { deleteCandidate = message },
                         )
                     } else {
@@ -6834,6 +6912,7 @@ private fun ChatTab(
                             onReload = { onReloadMessage(message.id) },
                             onShowTiming = { timingMessage = message },
                             onToggleSave = { saveFolderTarget = message },
+                            onShare = { shareTargetMessage = message },
                             onDelete = { deleteCandidate = message },
                         )
                     }
@@ -7058,7 +7137,7 @@ private fun ChatTab(
                             IconButton(
                                 onClick = { attachMenuOpen = true },
                                 enabled = pendingAttachments.size < 5,
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(38.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.AttachFile,
@@ -7078,7 +7157,25 @@ private fun ChatTab(
                                     leadingIcon = { Icon(Icons.Default.AttachFile, null) },
                                     onClick = { attachMenuOpen = false; onAttach() },
                                 )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.chat_upload_local)) },
+                                    leadingIcon = { Icon(Icons.Default.UploadFile, null) },
+                                    onClick = { attachMenuOpen = false; onUploadLocal() },
+                                )
                             }
+                        }
+
+                        IconButton(
+                            onClick = onUploadLocal,
+                            enabled = pendingAttachments.size < 5,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.UploadFile,
+                                contentDescription = stringResource(R.string.chat_upload_local),
+                                modifier = Modifier.size(19.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
 
                         BasicTextField(
@@ -7269,6 +7366,7 @@ private fun WorkBlockCard(
     onReload: () -> Unit = {},
     onShowTiming: () -> Unit = {},
     onToggleSave: () -> Unit = {},
+    onShare: () -> Unit = {},
     onDelete: () -> Unit = {},
 ) {
     val seconds = (message.workedMillis / 1_000L).coerceAtLeast(1L)
@@ -7293,6 +7391,7 @@ private fun WorkBlockCard(
             onReload = onReload,
             onShowTiming = onShowTiming,
             onToggleSave = onToggleSave,
+            onShare = onShare,
             onDelete = onDelete,
         )
     }
@@ -7671,6 +7770,7 @@ private fun MessageBubble(
     onReload: () -> Unit = {},
     onShowTiming: () -> Unit = {},
     onToggleSave: () -> Unit = {},
+    onShare: () -> Unit = {},
     onDelete: () -> Unit = {},
 ) {
     val displayedText = if (!message.fromUser && message.text == "Hi! Tell me what you want to build or change.") {
@@ -7744,6 +7844,7 @@ private fun MessageBubble(
             onReload = onReload,
             onShowTiming = onShowTiming,
             onToggleSave = onToggleSave,
+            onShare = onShare,
             onDelete = onDelete,
         )
     }
@@ -7758,6 +7859,7 @@ private fun MessageActionRow(
     onReload: () -> Unit,
     onShowTiming: () -> Unit,
     onToggleSave: () -> Unit,
+    onShare: () -> Unit = {},
     onDelete: () -> Unit,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
@@ -7830,6 +7932,17 @@ private fun MessageActionRow(
                     message.isSaved -> savedTint
                     else -> muted
                 },
+            )
+        }
+        IconButton(
+            onClick = onShare,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = stringResource(R.string.chat_action_share),
+                modifier = Modifier.size(17.dp),
+                tint = muted,
             )
         }
         val savedFolderLabel = message.savedFolder

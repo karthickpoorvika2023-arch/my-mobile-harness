@@ -182,18 +182,23 @@ class AntigravityRuntimeBridge(
     private val conversationId: (String) -> String?,
     private val saveConversationId: (String, String) -> Unit,
 ) : RuntimeBridge {
+    private class ActiveRun(
+        val sessionId: String,
+        val projectId: String,
+        val projectSlug: String,
+        @Volatile var process: Process? = null,
+        @Volatile var userStopRequested: Boolean = false,
+        @Volatile var foregroundResultPosted: Boolean = false,
+        @Volatile var startedAtElapsedRealtime: Long = 0L,
+        @Volatile var lastForegroundProgressAt: Long = 0L,
+    )
+
     private val installer = RuntimeInstaller(context)
     private val checkpoints = WorkspaceCheckpoints(context.filesDir, context)
-    private val eventBus = MutableSharedFlow<RuntimeEvent>(extraBufferCapacity = 64)
+    private val eventBus = MutableSharedFlow<RuntimeEvent>(extraBufferCapacity = 128)
     override val events: Flow<RuntimeEvent> = eventBus
     private val finished = ConcurrentHashMap.newKeySet<String>()
-    @Volatile private var activeProcess: Process? = null
-    @Volatile private var activeSessionId: String? = null
-    @Volatile private var userStopRequested = false
-    @Volatile private var foregroundResultPosted = false
-    @Volatile private var activeProjectSlug = ""
-    @Volatile private var taskStartedAtElapsedRealtime = 0L
-    @Volatile private var lastForegroundProgressAt = 0L
+    private val activeRuns = ConcurrentHashMap<String, ActiveRun>()
 
     fun configureProjectRoot(projectId: String, rootPath: String) = checkpoints.configureProjectRoot(projectId, rootPath)
 
@@ -318,18 +323,43 @@ class AntigravityRuntimeBridge(
         conversationHistory: List<ChatMessage>,
         provider: ProviderProfile,
         selectedSkill: String?,
+    ): String = startSessionForChat(
+        sessionId = UUID.randomUUID().toString(),
+        projectId = projectId,
+        projectSlug = projectSlug,
+        projectKind = projectKind,
+        prompt = prompt,
+        conversationHistory = conversationHistory,
+        provider = provider,
+        selectedSkill = selectedSkill,
+        initialConversationId = conversationId(projectId),
+        onConversationId = { id -> saveConversationId(projectId, id) },
+    )
+
+    suspend fun startSessionForChat(
+        sessionId: String,
+        projectId: String,
+        projectSlug: String,
+        projectKind: ProjectKind,
+        prompt: String,
+        conversationHistory: List<ChatMessage>,
+        provider: ProviderProfile,
+        selectedSkill: String?,
+        initialConversationId: String?,
+        onConversationId: (String) -> Unit,
     ): String = withContext(Dispatchers.IO + NonCancellable) {
-        val sessionId = UUID.randomUUID().toString()
         val sessionStartedAtMillis = System.currentTimeMillis()
-        activeSessionId = sessionId
-        userStopRequested = false
-        foregroundResultPosted = false
-        activeProjectSlug = projectSlug
-        taskStartedAtElapsedRealtime = android.os.SystemClock.elapsedRealtime()
-        lastForegroundProgressAt = 0L
+        val run = ActiveRun(
+            sessionId = sessionId,
+            projectId = projectId,
+            projectSlug = projectSlug,
+            startedAtElapsedRealtime = android.os.SystemClock.elapsedRealtime(),
+        )
+        activeRuns[sessionId] = run
         finished.remove(sessionId)
         eventBus.emit(RuntimeEvent.SessionStarted(sessionId))
         if (!installer.isAgentInstalled(com.jarves.mh.model.AgentKind.ANTIGRAVITY)) {
+            activeRuns.remove(sessionId)
             emitFailure(sessionId, "Antigravity CLI is not installed. Open Settings → Coding agent to install it.")
             return@withContext sessionId
         }
@@ -337,11 +367,15 @@ class AntigravityRuntimeBridge(
         var skillSession: AgentSkillSession? = null
         runCatching {
             RuntimeTaskController.stopAction = {
-                userStopRequested = true
-                activeProcess?.destroy()
+                activeRuns.values.forEach { entry ->
+                    entry.userStopRequested = true
+                    entry.process?.destroy()
+                }
             }
-            startForegroundRuntime(projectSlug)
-            pushForegroundProgress(R.string.rt_bridge_starting, "Antigravity")
+            val runningCount = activeRuns.size
+            val fgLabel = if (runningCount > 1) "$runningCount projects" else projectSlug
+            startForegroundRuntime(fgLabel)
+            pushForegroundProgress(run, R.string.rt_bridge_starting, "Antigravity")
             val installed = installer.installedRuntime()
             val workspace = checkpoints.ensureWorkspace(projectId)
             checkpoints.createCheckpoint(projectId, workspace)
@@ -350,7 +384,7 @@ class AntigravityRuntimeBridge(
             skillSession = AgentSkillSession.prepare(context, installed, com.jarves.mh.model.AgentKind.ANTIGRAVITY,
                 projectId, workspace, guestWorkspace, selectedSkill)
             val selectedPrompt = skillSession?.prompt(prompt, selectedSkill) ?: prompt
-            val command = antigravityCommand(model(), effort(), conversationId(projectId))
+            val command = antigravityCommand(model(), effort(), initialConversationId)
             val process = installer.process(
                 installed.proot,
                 installed.rootfs,
@@ -361,8 +395,8 @@ class AntigravityRuntimeBridge(
                 extraBinds = skillSession?.binds.orEmpty(),
                 emulateHardLinks = false,
             )
-            activeProcess = process
-            if (userStopRequested) process.destroy()
+            run.process = process
+            if (run.userStopRequested) process.destroy()
             val request = JSONObject()
                 .put("event", "user")
                 .put("message", JSONObject().put("content", antigravityWorkspacePrompt(projectSlug, selectedPrompt)))
@@ -382,10 +416,10 @@ class AntigravityRuntimeBridge(
             var lastToolProgressAtMillis = 0L
             suspend fun handleLine(line: String) {
                 when (val event = AntigravityEventParser.parse(line)) {
-                    is AntigravityParsedEvent.Initialized -> saveConversationId(projectId, event.conversationId)
+                    is AntigravityParsedEvent.Initialized -> onConversationId(event.conversationId)
                     is AntigravityParsedEvent.Text -> {
                         assistantTextSeen = true
-                        pushForegroundProgress(R.string.rt_bridge_working, "Antigravity")
+                        pushForegroundProgress(run, R.string.rt_bridge_working, "Antigravity")
                         eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, event.value))
                     }
                     is AntigravityParsedEvent.ToolStarted -> {
@@ -394,17 +428,18 @@ class AntigravityRuntimeBridge(
                         activeToolStartedAtMillis = System.currentTimeMillis()
                         lastToolProgressAtMillis = activeToolStartedAtMillis
                         pushForegroundProgress(
+                            run,
                             AppStrings.get(context, R.string.rt_bridge_running_tool, event.name, event.detail),
                         )
                         eventBus.emit(RuntimeEvent.ToolStarted(sessionId, event.name, event.detail))
                     }
                     is AntigravityParsedEvent.ToolCompleted -> {
                         if (activeToolName == event.name) activeToolName = null
-                        pushForegroundProgress(R.string.rt_bridge_working, "Antigravity")
+                        pushForegroundProgress(run, R.string.rt_bridge_working, "Antigravity")
                         eventBus.emit(RuntimeEvent.ToolCompleted(sessionId, event.name, event.detail))
                     }
                     is AntigravityParsedEvent.Result -> {
-                        event.conversationId?.let { saveConversationId(projectId, it) }
+                        event.conversationId?.let(onConversationId)
                         if (event.status.equals("SUCCESS", ignoreCase = true)) {
                             if (!assistantTextSeen && !event.response.isNullOrBlank()) {
                                 assistantTextSeen = true
@@ -413,7 +448,7 @@ class AntigravityRuntimeBridge(
                             resultSeen = true
                         } else {
                             val error = event.error ?: event.status
-                            if (isStaleAntigravityConversation(error)) saveConversationId(projectId, "")
+                            if (isStaleAntigravityConversation(error)) onConversationId("")
                             throw AntigravitySessionException(friendlyError(error))
                         }
                     }
@@ -425,6 +460,7 @@ class AntigravityRuntimeBridge(
                 if (available <= 0) {
                     val now = System.currentTimeMillis()
                     pushForegroundProgress(
+                        run,
                         activeToolName?.let { name ->
                             AppStrings.get(context, R.string.rt_bridge_running_tool, name, activeToolDetail)
                         } ?: AppStrings.get(context, R.string.rt_bridge_working, "Antigravity"),
@@ -476,29 +512,34 @@ class AntigravityRuntimeBridge(
                 eventBus.emit(RuntimeEvent.FilesChanged(sessionId, checkpoints.buildChangeDetails(projectId, workspace, paths)))
             }
             emitCompleted(sessionId)
-            finishForegroundRuntime(true, projectSlug, AppStrings.get(context, R.string.rt_bridge_finished_in, "Antigravity", projectSlug))
+            activeRuns.remove(sessionId)
+            if (activeRuns.isEmpty()) {
+                finishForegroundRuntime(run, true, projectSlug, AppStrings.get(context, R.string.rt_bridge_finished_in, "Antigravity", projectSlug))
+            }
         }.onFailure {
             val diagnostic = recentAntigravityDiagnostic(sessionStartedAtMillis)
             // A conversation whose project agy no longer knows fails every
             // resume; forget it so the next message starts a new conversation.
             if (isStaleAntigravityConversation("${it.message.orEmpty()} $diagnostic")) {
-                saveConversationId(projectId, "")
+                onConversationId("")
             }
-            val message = if (userStopRequested) {
+            val message = if (run.userStopRequested) {
                 "Stopped by user"
             } else {
                 antigravityFriendlyError(it.message.orEmpty(), diagnostic)
             }
             emitFailure(sessionId, message)
-            if (userStopRequested) cancelForegroundRuntime()
-            else finishForegroundRuntime(false, projectSlug, message)
+            activeRuns.remove(sessionId)
+            if (activeRuns.isEmpty()) {
+                if (run.userStopRequested) cancelForegroundRuntime(run)
+                else finishForegroundRuntime(run, false, projectSlug, message)
+            }
         }
         skillSession?.close()
-        activeProcess = null
-        activeSessionId = null
-        activeProjectSlug = ""
-        taskStartedAtElapsedRealtime = 0L
-        RuntimeTaskController.stopAction = null
+        activeRuns.remove(sessionId)
+        if (activeRuns.isEmpty()) {
+            RuntimeTaskController.stopAction = null
+        }
         sessionId
     }
 
@@ -509,14 +550,15 @@ class AntigravityRuntimeBridge(
     }
 
     override suspend fun stopSession(sessionId: String) {
-        if (activeSessionId == sessionId) {
-            userStopRequested = true
-            activeProcess?.destroy()
-            emitFailure(sessionId, "Stopped by user")
-        }
+        val run = activeRuns[sessionId] ?: return
+        run.userStopRequested = true
+        run.process?.destroy()
+        emitFailure(sessionId, "Stopped by user")
     }
 
-    override suspend fun stopActiveSession() = activeSessionId?.let { stopSession(it) } ?: Unit
+    override suspend fun stopActiveSession() {
+        activeRuns.keys.toList().forEach { id -> stopSession(id) }
+    }
 
     override suspend fun undoLastChanges(projectId: String): Boolean = withContext(Dispatchers.IO) {
         val checkpoint = checkpoints.checkpointDir(projectId)
@@ -587,32 +629,34 @@ class AntigravityRuntimeBridge(
     }
 
     /** Keeps long, silent Antigravity turns visibly active in Android's foreground service. */
-    private fun pushForegroundProgress(@androidx.annotation.StringRes id: Int, vararg args: Any) {
-        pushForegroundProgress(AppStrings.get(context, id, *args))
+    private fun pushForegroundProgress(run: ActiveRun, @androidx.annotation.StringRes id: Int, vararg args: Any) {
+        pushForegroundProgress(run, AppStrings.get(context, id, *args))
     }
 
-    private fun pushForegroundProgress(detailRaw: String) {
-        if (activeSessionId == null) return
+    private fun pushForegroundProgress(run: ActiveRun, detailRaw: String) {
+        if (!activeRuns.containsKey(run.sessionId)) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastForegroundProgressAt < FOREGROUND_PROGRESS_MIN_INTERVAL_MS) return
-        lastForegroundProgressAt = now
+        if (now - run.lastForegroundProgressAt < FOREGROUND_PROGRESS_MIN_INTERVAL_MS) return
+        run.lastForegroundProgressAt = now
         val detail = detailRaw.replace(Regex("\\s+"), " ").trim().take(110)
-        val elapsed = (now - taskStartedAtElapsedRealtime).coerceAtLeast(0L) / 1_000L
+        val elapsed = (now - run.startedAtElapsedRealtime).coerceAtLeast(0L) / 1_000L
         val minutes = elapsed / 60L
         val seconds = elapsed % 60L
+        val activeCount = activeRuns.size
+        val label = if (activeCount > 1) "$activeCount projects · ${run.projectSlug}" else run.projectSlug
         runCatching {
             context.startService(
                 android.content.Intent(context, RuntimeExecutionService::class.java)
                     .setAction(RuntimeExecutionService.ACTION_PROGRESS)
-                    .putExtra(RuntimeExecutionService.EXTRA_PROJECT_NAME, activeProjectSlug)
-                    .putExtra(RuntimeExecutionService.EXTRA_DETAIL, "$detail · $minutes:${seconds.toString().padStart(2, '0')}"),
+                    .putExtra(RuntimeExecutionService.EXTRA_PROJECT_NAME, label)
+                    .putExtra(RuntimeExecutionService.EXTRA_DETAIL, "$label · $detail · $minutes:${seconds.toString().padStart(2, '0')}"),
             )
         }
     }
 
-    private fun finishForegroundRuntime(completed: Boolean, projectName: String, detail: String) {
-        if (foregroundResultPosted) return
-        foregroundResultPosted = true
+    private fun finishForegroundRuntime(run: ActiveRun, completed: Boolean, projectName: String, detail: String) {
+        if (run.foregroundResultPosted) return
+        run.foregroundResultPosted = true
         runCatching {
             context.startService(
                 android.content.Intent(context, RuntimeExecutionService::class.java)
@@ -623,9 +667,9 @@ class AntigravityRuntimeBridge(
         }.onFailure { context.stopService(android.content.Intent(context, RuntimeExecutionService::class.java)) }
     }
 
-    private fun cancelForegroundRuntime() {
-        if (foregroundResultPosted) return
-        foregroundResultPosted = true
+    private fun cancelForegroundRuntime(run: ActiveRun) {
+        if (run.foregroundResultPosted) return
+        run.foregroundResultPosted = true
         runCatching {
             context.startService(
                 android.content.Intent(context, RuntimeExecutionService::class.java)

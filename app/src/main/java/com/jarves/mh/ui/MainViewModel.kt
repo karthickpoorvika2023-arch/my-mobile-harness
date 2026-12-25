@@ -381,6 +381,8 @@ data class AppUiState(
     val isRunning: Boolean = false,
     val runningChatId: String? = null,
     val runningProjectId: String? = null,
+    val runningProjectIds: Set<String> = emptySet(),
+    val runningChatKeys: Set<String> = emptySet(),
     val savedFolders: List<String> = emptyList(),
     val savedMessagesInProject: List<SavedMessageEntry> = emptyList(),
     val queuedFollowUps: List<QueuedFollowUp> = emptyList(),
@@ -506,8 +508,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var githubAuthJob: kotlinx.coroutines.Job? = null
     @Volatile private var lastOpenedAntigravityAuthUrl: String? = null
     private var activeRuntimeRequest: RuntimeRetryRequest? = null
-    private var backgroundChatSnapshot: ChatRunSnapshot? = null
+    private val runningSessions = java.util.concurrent.ConcurrentHashMap<String, ChatRunSnapshot>()
+    private val sessionToKey = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val keyToSession = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val pendingFollowUps = java.util.ArrayDeque<QueuedFollowUp>()
+
+    private fun chatKey(projectId: String, chatId: String): String = "$projectId::$chatId"
+
+    private fun currentChatKey(state: AppUiState = _state.value): String? {
+        val projectId = state.activeProject?.id ?: return null
+        val chatId = state.activeChatId ?: return null
+        return chatKey(projectId, chatId)
+    }
+
+    private fun syncRunningIndicators() {
+        val keys = keyToSession.keys.toSet()
+        val projectIds = keys.mapTo(mutableSetOf()) { it.substringBefore("::") }
+        _state.update { it.copy(runningProjectIds = projectIds, runningChatKeys = keys) }
+    }
     @Volatile private var steeringToFollowUp: Boolean = false
     private val failedApiKeyIds = mutableSetOf<String>()
     private val folderMetadataCache = java.util.concurrent.ConcurrentHashMap<String, FolderMetadata>()
@@ -3184,27 +3202,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun isRunningInOtherChat(state: AppUiState): Boolean =
-        state.isRunning && (
-            (state.runningProjectId != null && state.runningProjectId != state.activeProject?.id) ||
-                (state.runningChatId != null && state.runningChatId != state.activeChatId)
-            )
+    private fun isRunningInOtherChat(state: AppUiState): Boolean {
+        val activeKey = currentChatKey(state) ?: return keyToSession.isNotEmpty()
+        return keyToSession.keys.any { it != activeKey }
+    }
 
-    private fun isRunningInActiveProject(state: AppUiState): Boolean =
-        state.isRunning && (state.runningProjectId == null || state.runningProjectId == state.activeProject?.id)
+    private fun isRunningInActiveProject(state: AppUiState): Boolean {
+        val projectId = state.activeProject?.id ?: return false
+        return keyToSession.keys.any { it.startsWith("$projectId::") } ||
+            (state.isRunning && (state.runningProjectId == null || state.runningProjectId == projectId))
+    }
 
     fun openBackgroundChat() {
         val current = _state.value
-        if (!current.isRunning) return
-        val runningProjectId = current.runningProjectId ?: current.activeProject?.id
-        val runningChatId = current.runningChatId
-        if (runningProjectId != null && runningProjectId != current.activeProject?.id) {
-            val targetProject = current.projects.firstOrNull { it.id == runningProjectId } ?: return
-            openProject(targetProject, preferredChatId = runningChatId)
-            return
-        }
-        if (runningChatId != null && runningChatId != current.activeChatId) {
-            switchChat(runningChatId)
+        val activeKey = currentChatKey(current)
+        val otherKey = keyToSession.keys.firstOrNull { it != activeKey }
+            ?: run {
+                val runningProjectId = current.runningProjectId
+                val runningChatId = current.runningChatId
+                if (runningProjectId != null && runningChatId != null && chatKey(runningProjectId, runningChatId) != activeKey) {
+                    chatKey(runningProjectId, runningChatId)
+                } else null
+            } ?: return
+        val targetProjectId = otherKey.substringBefore("::")
+        val targetChatId = otherKey.substringAfter("::")
+        if (targetProjectId != current.activeProject?.id) {
+            val targetProject = current.projects.firstOrNull { it.id == targetProjectId } ?: return
+            openProject(targetProject, preferredChatId = targetChatId)
+        } else if (targetChatId != current.activeChatId) {
+            switchChat(targetChatId)
         }
     }
 
@@ -3242,36 +3268,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        if (current.isRunning) {
-            snapshotRunningChat(current)?.let { snapshot ->
-                backgroundChatSnapshot = snapshot
-                persistBackgroundSnapshot(snapshot)
-            } ?: persistMessages()
-        } else {
-            persistMessages()
-            backgroundChatSnapshot = null
-        }
+        snapshotRunningChat(current)?.let { snapshot ->
+            val oldKey = chatKey(snapshot.projectId, snapshot.chatId)
+            runningSessions[oldKey] = snapshot
+            persistBackgroundSnapshot(snapshot)
+        } ?: persistMessages()
+
         configureBridgeRoots(project.id, project.rootPath)
         val terminal = loadProjectTerminal(project)
         val suggestedRoot = if (project.rootPath.isBlank()) detectNestedProjectRoot(project) else null
         val chats = preferences.loadProjectChats(project.id).ifEmpty {
             listOf(ProjectChat(title = str(R.string.vm_main_chat))).also { preferences.saveProjectChats(project.id, it) }
         }
-        val bgForProject = backgroundChatSnapshot?.takeIf { current.isRunning && it.projectId == project.id }
+        val runningKeyForProject = keyToSession.keys.firstOrNull { it.startsWith("${project.id}::") }
+        val runningChatIdForProject = runningKeyForProject?.substringAfter("::")
         val activeChat = when {
             preferredChatId != null -> chats.firstOrNull { it.id == preferredChatId } ?: chats.first()
-            bgForProject != null -> chats.firstOrNull { it.id == bgForProject.chatId } ?: chats.first()
+            runningChatIdForProject != null -> chats.firstOrNull { it.id == runningChatIdForProject } ?: chats.first()
             else -> chats.first()
         }
-        val resumingRun = bgForProject?.takeIf { it.chatId == activeChat.id }
-        if (resumingRun != null) {
-            backgroundChatSnapshot = null
-        }
+        val targetKey = chatKey(project.id, activeChat.id)
+        val resumingSessionId = keyToSession[targetKey]
+        val resumingRun = if (resumingSessionId != null) runningSessions.remove(targetKey) else null
         val saved = if (resumingRun != null) emptyList() else preferences.loadMessages(project.id, activeChat.id)
         val msgs = resumingRun?.messages ?: saved.ifEmpty {
             listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change."))
         }
         val androidBuild = loadAndroidBuildRecord(project.id)
+        val keysNow = keyToSession.keys.toSet()
+        val projectIdsNow = keysNow.mapTo(mutableSetOf()) { it.substringBefore("::") }
         _state.update {
             it.copy(
                 activeProject = project,
@@ -3283,6 +3308,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 projectChats = chats,
                 activeChatId = activeChat.id,
                 messages = msgs,
+                isRunning = resumingSessionId != null,
+                runningProjectId = if (resumingSessionId != null) project.id else null,
+                runningChatId = if (resumingSessionId != null) activeChat.id else null,
+                runningProjectIds = projectIdsNow,
+                runningChatKeys = keysNow,
                 liveProcess = resumingRun?.liveProcess ?: emptyList(),
                 liveThinking = resumingRun?.liveThinking ?: false,
                 activeThinkingBlockId = resumingRun?.activeThinkingBlockId,
@@ -3293,7 +3323,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentTaskRequest = resumingRun?.currentTaskRequest,
                 pendingApproval = resumingRun?.pendingApproval,
                 activity = resumingRun?.activity ?: it.activity,
-                activeSessionId = if (current.isRunning) resumingRun?.activeSessionId ?: it.activeSessionId else null,
+                activeSessionId = resumingSessionId,
                 changes = emptyList(),
                 workspaceFiles = emptyList(),
                 androidProjectDetected = false,
@@ -3337,12 +3367,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(workspaceGitStatus = emptyMap(), workspaceGitDiff = null) }
         val active = _state.value.activeProject
         persistMessages()
-        if (_state.value.isRunning || _state.value.projectTerminalRunning || _state.value.androidBuildRunning) {
+        if (current.isRunning || keyToSession.isNotEmpty() || current.projectTerminalRunning || current.androidBuildRunning) {
             _state.update {
                 it.copy(
                     workspaceVisible = false,
                     toastMessage = when {
-                        it.isRunning -> str(R.string.vm_task_continues_background)
+                        it.isRunning || keyToSession.isNotEmpty() -> str(R.string.vm_task_continues_background)
                         it.androidBuildRunning -> str(R.string.an_build_continues_background)
                         projectTerminalStopRequested -> null
                         else -> str(R.string.vm_terminal_continues_background)
@@ -3440,15 +3470,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(toastMessage = str(R.string.vm_stop_before_new_project)) }
             return
         }
-        if (current.isRunning) {
-            snapshotRunningChat(current)?.let { snapshot ->
-                backgroundChatSnapshot = snapshot
-                persistBackgroundSnapshot(snapshot)
-            } ?: persistMessages()
-        } else {
-            persistMessages()
-            backgroundChatSnapshot = null
-        }
+        snapshotRunningChat(current)?.let { snapshot ->
+            runningSessions[chatKey(snapshot.projectId, snapshot.chatId)] = snapshot
+            persistBackgroundSnapshot(snapshot)
+        } ?: persistMessages()
         val baseSlug = projectSlug(name)
         val usedSlugs = _state.value.projects.mapTo(mutableSetOf()) { it.slug }
         val slug = generateSequence(1) { it + 1 }
@@ -4299,7 +4324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         val project = current.activeProject ?: return
         snapshotRunningChat(current)?.let { snapshot ->
-            backgroundChatSnapshot = snapshot
+            runningSessions[chatKey(snapshot.projectId, snapshot.chatId)] = snapshot
             persistBackgroundSnapshot(snapshot)
         } ?: persistMessages()
         val chat = ProjectChat(title = str(R.string.vm_new_chat))
@@ -4310,6 +4335,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 projectChats = chats,
                 activeChatId = chat.id,
                 messages = listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")),
+                isRunning = false,
+                runningProjectId = null,
+                runningChatId = null,
+                activeSessionId = null,
                 liveProcess = emptyList(),
                 liveThinking = false,
                 activeThinkingBlockId = null,
@@ -4330,19 +4359,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (current.activeChatId == chatId) return
         val chat = current.projectChats.firstOrNull { it.id == chatId } ?: return
         snapshotRunningChat(current)?.let { snapshot ->
-            backgroundChatSnapshot = snapshot
+            runningSessions[chatKey(snapshot.projectId, snapshot.chatId)] = snapshot
             persistBackgroundSnapshot(snapshot)
         } ?: persistMessages()
 
-        val resumingRun = backgroundChatSnapshot?.takeIf {
-            current.isRunning && it.projectId == project.id && it.chatId == chat.id
-        }
-        if (resumingRun != null) {
-            backgroundChatSnapshot = null
+        val targetKey = chatKey(project.id, chat.id)
+        val resumingSessionId = keyToSession[targetKey]
+        val resumingRun = if (resumingSessionId != null) runningSessions.remove(targetKey) else null
+        if (resumingRun != null && resumingSessionId != null) {
             _state.update {
                 it.copy(
                     activeChatId = chat.id,
                     messages = resumingRun.messages,
+                    isRunning = true,
+                    runningProjectId = project.id,
+                    runningChatId = chat.id,
                     liveProcess = resumingRun.liveProcess,
                     liveThinking = resumingRun.liveThinking,
                     activeThinkingBlockId = resumingRun.activeThinkingBlockId,
@@ -4353,7 +4384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     currentTaskRequest = resumingRun.currentTaskRequest,
                     pendingApproval = resumingRun.pendingApproval,
                     activity = resumingRun.activity,
-                    activeSessionId = resumingRun.activeSessionId,
+                    activeSessionId = resumingSessionId,
                     pendingAttachments = emptyList(),
                 )
             }
@@ -4365,6 +4396,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 activeChatId = chat.id,
                 messages = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")) },
+                isRunning = false,
+                runningProjectId = null,
+                runningChatId = null,
+                activeSessionId = null,
                 liveProcess = emptyList(),
                 liveThinking = false,
                 activeThinkingBlockId = null,
@@ -5265,13 +5300,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshSavedMessagesInProject()
             return
         }
-        backgroundChatSnapshot?.takeIf { it.projectId == project.id && it.chatId == chatId }?.let { snapshot ->
-            backgroundChatSnapshot = snapshot.copy(
+        runningSessions[chatKey(project.id, chatId)]?.let { snapshot ->
+            val updated = snapshot.copy(
                 messages = snapshot.messages.map { message ->
                     if (message.id == messageId) message.copy(isSaved = false, savedFolder = null) else message
                 },
             )
-            persistBackgroundSnapshot(backgroundChatSnapshot!!)
+            runningSessions[chatKey(project.id, chatId)] = updated
+            persistBackgroundSnapshot(updated)
             _state.update { it.copy(toastMessage = str(R.string.chat_message_unsaved)) }
             refreshSavedMessagesInProject()
             return
@@ -5310,8 +5346,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistMessages()
         val project = current.activeProject ?: return
         val activeChatId = current.activeChatId
-        backgroundChatSnapshot?.takeIf { it.projectId == project.id }?.let { snapshot ->
-            backgroundChatSnapshot = snapshot.copy(
+        val projectBgIds = mutableSetOf<String>()
+        runningSessions.entries.filter { it.value.projectId == project.id }.forEach { (k, snapshot) ->
+            projectBgIds += snapshot.chatId
+            val updated = snapshot.copy(
                 messages = snapshot.messages.map { message ->
                     if (message.savedFolder.equals(folderName, ignoreCase = true)) {
                         message.copy(isSaved = false, savedFolder = null)
@@ -5320,10 +5358,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 },
             )
-            persistBackgroundSnapshot(backgroundChatSnapshot!!)
+            runningSessions[k] = updated
+            persistBackgroundSnapshot(updated)
         }
         val otherChats = current.projectChats.filter {
-            it.id != activeChatId && it.id != backgroundChatSnapshot?.chatId
+            it.id != activeChatId && it.id !in projectBgIds
         }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
@@ -5354,7 +5393,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val chats = current.projectChats
         val activeChatId = current.activeChatId
         val activeMessages = current.messages
-        val bgSnapshot = backgroundChatSnapshot?.takeIf { it.projectId == project.id }
+        val bgSnapshotsByChat = runningSessions.values
+            .filter { it.projectId == project.id }
+            .associateBy { it.chatId }
         val defaultFolder = str(R.string.saved_folder_default)
         viewModelScope.launch {
             val collected = withContext(Dispatchers.IO) {
@@ -5362,7 +5403,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 chats.forEach { chat ->
                     val messages = when {
                         chat.id == activeChatId -> activeMessages
-                        bgSnapshot != null && chat.id == bgSnapshot.chatId -> bgSnapshot.messages
+                        bgSnapshotsByChat.containsKey(chat.id) -> bgSnapshotsByChat.getValue(chat.id).messages
                         else -> preferences.loadMessages(project.id, chat.id)
                     }
                     messages.forEach { message ->
@@ -5551,7 +5592,148 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun resolveUriMeta(uri: Uri): Triple<String, Long, String> {
+    fun addUploadedChatAttachments(uris: List<Uri>) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        val chatId = current.activeChatId ?: return
+        if (uris.isEmpty()) return
+        val remaining = (MAX_ATTACHMENTS_PER_MESSAGE - current.pendingAttachments.size).coerceAtLeast(0)
+        if (remaining == 0) {
+            _state.update { it.copy(toastMessage = str(R.string.vm_max_attachments, MAX_ATTACHMENTS_PER_MESSAGE)) }
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val added = mutableListOf<ChatAttachment>()
+                val errors = mutableListOf<String>()
+                uris.take(remaining).forEach { uri ->
+                    runCatching { copyChatAttachment(project, chatId, uri, allowAnyMime = true) }
+                        .onSuccess(added::add)
+                        .onFailure { errors += (it.message ?: str(R.string.vm_attach_failed)) }
+                }
+                added to errors
+            }
+            val (added, errors) = result
+            _state.update { state ->
+                state.copy(
+                    pendingAttachments = state.pendingAttachments + added,
+                    toastMessage = errors.firstOrNull() ?: if (uris.size > remaining) {
+                        plural(R.plurals.vm_more_files_can_be_added, remaining, remaining)
+                    } else null,
+                )
+            }
+            if (added.isNotEmpty()) refreshProjectFiles()
+        }
+    }
+
+    fun shareChatToNewProject(newName: String, openAfter: Boolean = false) {
+        val current = _state.value
+        val sourceProject = current.activeProject ?: return
+        val sourceMessages = current.messages
+        val sourceChatTitle = current.projectChats.firstOrNull { it.id == current.activeChatId }?.title
+            ?: str(R.string.vm_main_chat)
+        val trimmedName = newName.trim().ifBlank { "${sourceProject.name} Copy" }
+        viewModelScope.launch {
+            val created = withContext(Dispatchers.IO) {
+                val baseSlug = projectSlug(trimmedName)
+                val usedSlugs = _state.value.projects.mapTo(mutableSetOf()) { it.slug }
+                val slug = generateSequence(1) { it + 1 }
+                    .map { number -> if (number == 1) baseSlug else "$baseSlug-$number" }
+                    .first { it !in usedSlugs }
+                val targetProject = Project(
+                    name = trimmedName,
+                    description = str(R.string.vm_starter_web_project),
+                    language = sourceProject.language,
+                    slug = slug,
+                )
+                File(getApplication<Application>().filesDir, "workspaces/${targetProject.id}").mkdirs()
+                val newChat = ProjectChat(title = sourceChatTitle)
+                val copiedMessages = copyMessagesAndAttachments(sourceProject, targetProject, newChat.id, sourceMessages)
+                preferences.saveProjectChats(targetProject.id, listOf(newChat))
+                preferences.saveMessages(targetProject.id, newChat.id, copiedMessages)
+                targetProject to newChat.id
+            }
+            val (targetProject, newChatId) = created
+            val updatedProjects = listOf(targetProject) + _state.value.projects
+            preferences.saveProjects(updatedProjects)
+            _state.update {
+                it.copy(
+                    projects = updatedProjects,
+                    toastMessage = str(R.string.chat_shared_to_project, targetProject.name),
+                )
+            }
+            if (openAfter) {
+                openProject(targetProject, preferredChatId = newChatId)
+            }
+        }
+    }
+
+    fun shareChatToProject(targetProjectId: String, openAfter: Boolean = false) {
+        val current = _state.value
+        val sourceProject = current.activeProject ?: return
+        val targetProject = current.projects.firstOrNull { it.id == targetProjectId } ?: return
+        val sourceMessages = current.messages
+        val sourceChatTitle = current.projectChats.firstOrNull { it.id == current.activeChatId }?.title
+            ?: str(R.string.vm_main_chat)
+        viewModelScope.launch {
+            val newChatId = withContext(Dispatchers.IO) {
+                val existingChats = preferences.loadProjectChats(targetProject.id)
+                val newChat = ProjectChat(title = sourceChatTitle)
+                val copiedMessages = copyMessagesAndAttachments(sourceProject, targetProject, newChat.id, sourceMessages)
+                val mergedChats = listOf(newChat) + existingChats
+                preferences.saveProjectChats(targetProject.id, mergedChats)
+                preferences.saveMessages(targetProject.id, newChat.id, copiedMessages)
+                newChat.id
+            }
+            touchProject(targetProject.id)
+            _state.update { state ->
+                state.copy(
+                    projectChats = if (state.activeProject?.id == targetProject.id) {
+                        preferences.loadProjectChats(targetProject.id)
+                    } else state.projectChats,
+                    toastMessage = str(R.string.chat_shared_to_project, targetProject.name),
+                )
+            }
+            if (openAfter) {
+                openProject(targetProject, preferredChatId = newChatId)
+            }
+        }
+    }
+
+    private fun copyMessagesAndAttachments(
+        sourceProject: Project,
+        targetProject: Project,
+        targetChatId: String,
+        sourceMessages: List<ChatMessage>,
+    ): List<ChatMessage> {
+        val sourceRoot = projectWorkspaceRoot(sourceProject).canonicalFile
+        val targetRoot = projectWorkspaceRoot(targetProject).canonicalFile
+        val targetAttachDir = File(targetRoot, "attachments/$targetChatId").apply { mkdirs() }.canonicalFile
+        return sourceMessages.map { message ->
+            if (message.attachments.isEmpty()) {
+                message.copy(id = UUID.randomUUID().toString())
+            } else {
+                val copiedAttachments = message.attachments.map { attachment ->
+                    val copiedRel = runCatching {
+                        val srcFile = File(sourceRoot, attachment.relativePath).canonicalFile
+                        if (!srcFile.isFile || !srcFile.toPath().startsWith(sourceRoot.toPath())) return@runCatching attachment.relativePath
+                        val safeName = sanitizeAttachmentName(srcFile.name)
+                        val stem = safeName.substringBeforeLast('.', safeName)
+                        val ext = safeName.substringAfterLast('.', "").let { if (it.isBlank()) "" else ".$it" }
+                        var dest = File(targetAttachDir, safeName)
+                        var suffix = 2
+                        while (dest.exists()) dest = File(targetAttachDir, "$stem-${suffix++}$ext")
+                        srcFile.copyTo(dest, overwrite = false)
+                        dest.relativeTo(targetRoot).invariantSeparatorsPath
+                    }.getOrDefault(attachment.relativePath)
+                    attachment.copy(id = UUID.randomUUID().toString(), relativePath = copiedRel)
+                }
+                message.copy(id = UUID.randomUUID().toString(), attachments = copiedAttachments)
+            }
+        }
+    }
+
+    private fun resolveUriMeta(uri: Uri, allowAnyMime: Boolean = false): Triple<String, Long, String> {
         val resolver = getApplication<Application>().contentResolver
         var displayName = "attachment"
         var declaredSize = -1L
@@ -5593,14 +5775,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "css", "scss", "sass", "less", "c", "cc", "cpp", "h", "hpp", "sh", "bash", "zsh",
             "gradle", "properties", "toml", "ini", "conf", "sql",
         )
-        val supported = mimeType.startsWith("image/") ||
+        val supported = allowAnyMime ||
+            mimeType.startsWith("image/") ||
             mimeType.startsWith("audio/") ||
             mimeType.startsWith("video/") ||
             mimeType.startsWith("text/") || mimeType == "application/json" || mimeType == "application/xml" ||
             mimeType.endsWith("+json") || mimeType.endsWith("+xml") || extension in supportedTextExtensions ||
             extension in videoMimeByExt
         require(supported) { str(R.string.vm_attachment_unsupported_type) }
-        val maxAllowedBytes = if (mimeType.startsWith("video/")) MAX_VIDEO_ATTACHMENT_BYTES else MAX_ATTACHMENT_BYTES
+        val maxAllowedBytes = when {
+            allowAnyMime || mimeType.startsWith("video/") -> MAX_VIDEO_ATTACHMENT_BYTES
+            else -> MAX_ATTACHMENT_BYTES
+        }
         require(mimeType.startsWith("audio/") || declaredSize <= maxAllowedBytes || declaredSize < 0) {
             str(R.string.vm_attachment_too_large, displayName)
         }
@@ -5652,8 +5838,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return StagedSharedFile(tempFile, displayName, mimeType)
     }
 
-    private fun copyChatAttachment(project: Project, chatId: String, uri: Uri): ChatAttachment {
-        val (displayName, _, mimeType) = resolveUriMeta(uri)
+    private fun copyChatAttachment(
+        project: Project,
+        chatId: String,
+        uri: Uri,
+        allowAnyMime: Boolean = false,
+    ): ChatAttachment {
+        val (displayName, _, mimeType) = resolveUriMeta(uri, allowAnyMime = allowAnyMime)
         val resolver = getApplication<Application>().contentResolver
         return resolver.openInputStream(uri)?.buffered()?.use { input ->
             saveAttachmentStream(
@@ -5663,7 +5854,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mimeType,
                 input,
                 unlimitedSize = mimeType.startsWith("audio/"),
-                maxBytes = if (mimeType.startsWith("video/")) MAX_VIDEO_ATTACHMENT_BYTES else MAX_ATTACHMENT_BYTES,
+                maxBytes = if (allowAnyMime || mimeType.startsWith("video/")) MAX_VIDEO_ATTACHMENT_BYTES else MAX_ATTACHMENT_BYTES,
             )
         } ?: error(str(R.string.vm_read_named_failed, displayName))
     }
@@ -5717,13 +5908,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val attachments = state.value.pendingAttachments
         if (prompt.isBlank() && attachments.isEmpty()) return
-        if (state.value.isRunning || state.value.androidBuildRunning) {
-            val activeChatId = state.value.activeChatId
-            val isDifferentChatRunning = state.value.isRunning && (
-                (state.value.runningProjectId != null && state.value.runningProjectId != project.id) ||
-                    (activeChatId != null && state.value.runningChatId != null && state.value.runningChatId != activeChatId)
-                )
-            if (isDifferentChatRunning) {
+        val activeChatId = state.value.activeChatId
+        val activeKey = activeChatId?.let { chatKey(project.id, it) }
+        val thisChatRunning = activeKey != null && keyToSession.containsKey(activeKey)
+        val otherChatRunning = keyToSession.keys.any { it != activeKey }
+        val isAntigravity = _state.value.agentKind == AgentKind.ANTIGRAVITY
+
+        // True per-project / per-chat concurrency for Antigravity:
+        // Only queue if THIS exact chat is already busy or a build is running.
+        // Never block, queue behind, or stop another running project!
+        if (state.value.androidBuildRunning || thisChatRunning || (!isAntigravity && otherChatRunning)) {
+            if (!isAntigravity && otherChatRunning && !thisChatRunning) {
                 val userMsg = ChatMessage(fromUser = true, text = prompt.trim(), attachments = attachments)
                 updateActiveChatTitle(prompt.trim().ifBlank { str(R.string.md_chat_title_attachments) })
                 _state.update { it.copy(messages = it.messages + userMsg) }
@@ -5795,16 +5990,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 toastMessage = str(R.string.an_steering_to_follow_up),
             )
         }
+        val targetKey = selected.chatId?.let { chatKey(selected.projectId, it) }
+        val targetSessionId = targetKey?.let { keyToSession[it] }
         when {
-            _state.value.isRunning -> {
+            targetSessionId != null -> {
                 steeringToFollowUp = true
-                viewModelScope.launch { activeRuntime().stopActiveSession() }
+                viewModelScope.launch { activeRuntime().stopSession(targetSessionId) }
             }
             _state.value.androidBuildRunning -> {
                 steeringToFollowUp = true
                 cancelAndroidBuild()
             }
-            else -> startNextFollowUp()
+            else -> startNextFollowUp(preferredKey = targetKey)
         }
     }
 
@@ -5822,19 +6019,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         targetChatId: String? = null,
         alreadyAddedToTranscript: Boolean = false,
     ) {
-        val effectiveChatId = targetChatId ?: _state.value.activeChatId
+        val effectiveChatId = targetChatId ?: _state.value.activeChatId ?: return
+        val runKey = chatKey(project.id, effectiveChatId)
+        val sessionId = UUID.randomUUID().toString()
+        val isAntigravity = _state.value.agentKind == AgentKind.ANTIGRAVITY
         val isTargetDifferent = (project.id != _state.value.activeProject?.id) ||
-            (effectiveChatId != null && _state.value.activeChatId != effectiveChatId)
-        if (effectiveChatId != null && isTargetDifferent) {
+            (_state.value.activeChatId != effectiveChatId)
+        val requestText = prompt.trim().ifBlank { "Please review the attached files." }
+        val runtimePrompt = if (attachments.isEmpty()) requestText else buildString {
+            appendLine(requestText)
+            appendLine()
+            appendLine("<attached_files>")
+            attachments.forEach { attachment ->
+                appendLine("- ${attachment.displayName}: ${projectGuestRoot(project)}/${attachment.relativePath} (${attachment.mimeType})")
+            }
+            appendLine("These files were explicitly attached by the user. Inspect them only as needed for the request.")
+            appendLine("</attached_files>")
+        }
+
+        val startedAt = System.currentTimeMillis()
+        if (isTargetDifferent) {
             val saved = preferences.loadMessages(project.id, effectiveChatId)
             val initialMsgs = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")) }
-            val requestText = prompt.trim().ifBlank { "Please review the attached files." }
             val messagesForRun = if (alreadyAddedToTranscript) {
                 initialMsgs
             } else {
                 initialMsgs + ChatMessage(fromUser = true, text = prompt.trim(), attachments = attachments)
             }
-            val startedAt = System.currentTimeMillis()
             val bgSnapshot = ChatRunSnapshot(
                 projectId = project.id,
                 chatId = effectiveChatId,
@@ -5848,59 +6059,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 workSegmentStartedAtMillis = startedAt,
                 currentTaskRequest = requestText,
                 pendingApproval = null,
-                activity = listOf(ActivityItem(str(R.string.vm_understanding_request), str(R.string.vm_preparing_safe_plan), false)) + _state.value.activity,
-                activeSessionId = null,
+                activity = listOf(ActivityItem(str(R.string.vm_understanding_request), str(R.string.vm_preparing_safe_plan), false)),
+                activeSessionId = sessionId,
             )
-            backgroundChatSnapshot = bgSnapshot
-            _state.update {
-                it.copy(
-                    isRunning = true,
-                    runningChatId = effectiveChatId,
-                    runningProjectId = project.id,
-                    activeSessionId = null,
-                )
-            }
+            sessionToKey[sessionId] = runKey
+            keyToSession[runKey] = sessionId
+            runningSessions[runKey] = bgSnapshot
+            syncRunningIndicators()
             persistBackgroundSnapshot(bgSnapshot)
-            val runtimePrompt = if (attachments.isEmpty()) requestText else buildString {
-                appendLine(requestText)
-                appendLine()
-                appendLine("<attached_files>")
-                attachments.forEach { attachment ->
-                    appendLine("- ${attachment.displayName}: ${projectGuestRoot(project)}/${attachment.relativePath} (${attachment.mimeType})")
-                }
-                appendLine("These files were explicitly attached by the user. Inspect them only as needed for the request.")
-                appendLine("</attached_files>")
-            }
-            failedApiKeyIds.clear()
-            activeRuntimeRequest = RuntimeRetryRequest(
-                runtime = activeRuntime(),
-                project = project,
-                prompt = runtimePrompt,
-                history = messagesForRun,
-                provider = state.value.provider,
-                selectedSkill = selectedSkill,
-            )
-            viewModelScope.launch {
-                activeRuntimeRequest?.let { request ->
-                    request.runtime.startSession(
-                        request.project.id,
-                        request.project.slug,
-                        request.project.kind,
-                        request.prompt,
-                        request.history,
-                        request.provider,
-                        request.selectedSkill,
+            val providerSnapshot = state.value.provider
+            if (isAntigravity) {
+                val savedConversationId = preferences.loadAgentConversation(AgentKind.ANTIGRAVITY, project.id, effectiveChatId)
+                viewModelScope.launch {
+                    antigravityRuntime.startSessionForChat(
+                        sessionId = sessionId,
+                        projectId = project.id,
+                        projectSlug = project.slug,
+                        projectKind = project.kind,
+                        prompt = runtimePrompt,
+                        conversationHistory = messagesForRun,
+                        provider = providerSnapshot,
+                        selectedSkill = selectedSkill,
+                        initialConversationId = savedConversationId,
+                        onConversationId = { id ->
+                            preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, project.id, effectiveChatId, id)
+                        },
                     )
+                }
+            } else {
+                failedApiKeyIds.clear()
+                activeRuntimeRequest = RuntimeRetryRequest(
+                    runtime = activeRuntime(),
+                    project = project,
+                    prompt = runtimePrompt,
+                    history = messagesForRun,
+                    provider = providerSnapshot,
+                    selectedSkill = selectedSkill,
+                )
+                viewModelScope.launch {
+                    activeRuntimeRequest?.let { request ->
+                        val actualSessionId = request.runtime.startSession(
+                            request.project.id,
+                            request.project.slug,
+                            request.project.kind,
+                            request.prompt,
+                            request.history,
+                            request.provider,
+                            request.selectedSkill,
+                        )
+                        if (actualSessionId != sessionId) {
+                            sessionToKey.remove(sessionId)
+                            sessionToKey[actualSessionId] = runKey
+                            keyToSession[runKey] = actualSessionId
+                            runningSessions[runKey]?.let { snap ->
+                                runningSessions[runKey] = snap.copy(activeSessionId = actualSessionId)
+                            }
+                        }
+                    }
                 }
             }
             return
         }
-        // requestText is sent to the agent, so it stays English; the chat title is user-facing.
-        val requestText = prompt.trim().ifBlank { "Please review the attached files." }
+
+        // Foreground launch in the currently open project/chat
         updateActiveChatTitle(prompt.trim().ifBlank { str(R.string.md_chat_title_attachments) })
-        backgroundChatSnapshot = null
+        runningSessions.remove(runKey)
+        sessionToKey[sessionId] = runKey
+        keyToSession[runKey] = sessionId
+        val keysNow = keyToSession.keys.toSet()
+        val projectIdsNow = keysNow.mapTo(mutableSetOf()) { it.substringBefore("::") }
         _state.update {
-            val startedAt = System.currentTimeMillis()
             val updatedMessages = if (alreadyAddedToTranscript) {
                 it.messages
             } else {
@@ -5912,6 +6140,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isRunning = true,
                 runningChatId = effectiveChatId,
                 runningProjectId = project.id,
+                runningProjectIds = projectIdsNow,
+                runningChatKeys = keysNow,
+                activeSessionId = sessionId,
                 activity = listOf(ActivityItem(str(R.string.vm_understanding_request), str(R.string.vm_preparing_safe_plan), false)) + it.activity,
                 liveProcess = listOf(ActivityItem("Think", requestPlanningSummary(requestText, it.agentKind), false)),
                 liveThinking = true,
@@ -5925,37 +6156,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         touchProject(project.id)
         persistMessages()
-        val history = state.value.messages // includes all messages up to now
-        val runtimePrompt = if (attachments.isEmpty()) requestText else buildString {
-            appendLine(requestText)
-            appendLine()
-            appendLine("<attached_files>")
-            attachments.forEach { attachment ->
-                appendLine("- ${attachment.displayName}: ${projectGuestRoot(project)}/${attachment.relativePath} (${attachment.mimeType})")
-            }
-            appendLine("These files were explicitly attached by the user. Inspect them only as needed for the request.")
-            appendLine("</attached_files>")
-        }
-        failedApiKeyIds.clear()
-        activeRuntimeRequest = RuntimeRetryRequest(
-            runtime = activeRuntime(),
-            project = project,
-            prompt = runtimePrompt,
-            history = history,
-            provider = state.value.provider,
-            selectedSkill = selectedSkill,
-        )
-        viewModelScope.launch {
-            activeRuntimeRequest?.let { request ->
-                request.runtime.startSession(
-                    request.project.id,
-                    request.project.slug,
-                    request.project.kind,
-                    request.prompt,
-                    request.history,
-                    request.provider,
-                    request.selectedSkill,
+        val history = state.value.messages
+        val providerSnapshot = state.value.provider
+        if (isAntigravity) {
+            val savedConversationId = preferences.loadAgentConversation(AgentKind.ANTIGRAVITY, project.id, effectiveChatId)
+            viewModelScope.launch {
+                antigravityRuntime.startSessionForChat(
+                    sessionId = sessionId,
+                    projectId = project.id,
+                    projectSlug = project.slug,
+                    projectKind = project.kind,
+                    prompt = runtimePrompt,
+                    conversationHistory = history,
+                    provider = providerSnapshot,
+                    selectedSkill = selectedSkill,
+                    initialConversationId = savedConversationId,
+                    onConversationId = { id ->
+                        preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, project.id, effectiveChatId, id)
+                    },
                 )
+            }
+        } else {
+            failedApiKeyIds.clear()
+            activeRuntimeRequest = RuntimeRetryRequest(
+                runtime = activeRuntime(),
+                project = project,
+                prompt = runtimePrompt,
+                history = history,
+                provider = providerSnapshot,
+                selectedSkill = selectedSkill,
+            )
+            viewModelScope.launch {
+                activeRuntimeRequest?.let { request ->
+                    val actualSessionId = request.runtime.startSession(
+                        request.project.id,
+                        request.project.slug,
+                        request.project.kind,
+                        request.prompt,
+                        request.history,
+                        request.provider,
+                        request.selectedSkill,
+                    )
+                    if (actualSessionId != sessionId) {
+                        sessionToKey.remove(sessionId)
+                        sessionToKey[actualSessionId] = runKey
+                        keyToSession[runKey] = actualSessionId
+                        if (currentChatKey() == runKey) {
+                            _state.update { it.copy(activeSessionId = actualSessionId) }
+                        } else {
+                            runningSessions[runKey]?.let { snap ->
+                                runningSessions[runKey] = snap.copy(activeSessionId = actualSessionId)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -5966,23 +6220,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopTask() {
-        if (!_state.value.isRunning) return
+        val activeKey = currentChatKey() ?: return
+        val sessionId = keyToSession[activeKey] ?: _state.value.activeSessionId ?: return
         steeringToFollowUp = false
-        pendingFollowUps.clear()
-        _state.update { it.copy(queuedFollowUps = emptyList()) }
-        viewModelScope.launch { activeRuntime().stopActiveSession() }
+        pendingFollowUps.removeAll { it.chatId != null && chatKey(it.projectId, it.chatId) == activeKey }
+        _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
+        viewModelScope.launch { activeRuntime().stopSession(sessionId) }
     }
 
-    private fun startNextFollowUp() {
-        val next = if (pendingFollowUps.isEmpty()) null else pendingFollowUps.removeFirst()
+    private fun startNextFollowUp(preferredKey: String? = null) {
+        val next = when {
+            pendingFollowUps.isEmpty() -> null
+            preferredKey != null -> {
+                val match = pendingFollowUps.firstOrNull {
+                    it.chatId != null && chatKey(it.projectId, it.chatId) == preferredKey
+                }
+                if (match != null) {
+                    pendingFollowUps.remove(match)
+                    match
+                } else null
+            }
+            else -> pendingFollowUps.removeFirst()
+        }
         if (next == null) {
-            _state.update { it.copy(queuedFollowUps = emptyList()) }
+            _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
             return
         }
         val project = _state.value.projects.firstOrNull { it.id == next.projectId }
             ?: _state.value.activeProject?.takeIf { it.id == next.projectId }
         if (project == null) {
-            startNextFollowUp()
+            startNextFollowUp(preferredKey)
             return
         }
         _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
@@ -6150,10 +6417,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onRuntimeEvent(event: RuntimeEvent) {
-        val terminalEventForActiveSession =
-            (event is RuntimeEvent.SessionCompleted || event is RuntimeEvent.SessionFailed) &&
-                _state.value.isRunning &&
-                (_state.value.activeSessionId == null || _state.value.activeSessionId == event.sessionId)
+        val isTerminal = event is RuntimeEvent.SessionCompleted || event is RuntimeEvent.SessionFailed
+        val eventKey = sessionToKey[event.sessionId]
+        val activeKey = currentChatKey(_state.value)
+
         if (event is RuntimeEvent.SessionFailed && _state.value.agentKind == AgentKind.ANTIGRAVITY &&
             event.reason == com.jarves.mh.runtime.ANTIGRAVITY_SIGN_IN_MESSAGE) {
             // Only a confirmed sign-in failure clears the saved account; quota or model
@@ -6161,11 +6428,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             antigravityAuthController.invalidateSession(event.reason)
         }
         if (event is RuntimeEvent.SessionFailed && retryWithNextApiKey(event)) return
-        val isBackgroundRun = isRunningInOtherChat(_state.value) && backgroundChatSnapshot != null
-        if (isBackgroundRun) {
-            val snapshot = backgroundChatSnapshot ?: return
+
+        // Strictly route background session events ONLY to their own project/chat snapshot!
+        if (eventKey != null && eventKey != activeKey) {
+            val snapshot = runningSessions[eventKey] ?: return
             val isSnapshotActiveProject = snapshot.projectId == _state.value.activeProject?.id
             val synthetic = _state.value.copy(
+                isRunning = true,
+                activeProject = _state.value.projects.firstOrNull { it.id == snapshot.projectId } ?: _state.value.activeProject,
+                activeChatId = snapshot.chatId,
                 messages = snapshot.messages,
                 liveProcess = snapshot.liveProcess,
                 liveThinking = snapshot.liveThinking,
@@ -6177,7 +6448,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentTaskRequest = snapshot.currentTaskRequest,
                 pendingApproval = snapshot.pendingApproval,
                 activity = snapshot.activity,
-                activeSessionId = snapshot.activeSessionId,
+                activeSessionId = event.sessionId,
             )
             val next = reduceRuntimeEvent(synthetic, event)
             val updatedSnapshot = ChatRunSnapshot(
@@ -6194,10 +6465,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentTaskRequest = next.currentTaskRequest,
                 pendingApproval = next.pendingApproval,
                 activity = next.activity,
-                activeSessionId = next.activeSessionId,
+                activeSessionId = if (isTerminal) null else event.sessionId,
             )
-            if (terminalEventForActiveSession) {
-                backgroundChatSnapshot = null
+            if (isTerminal) {
+                sessionToKey.remove(event.sessionId)
+                keyToSession.remove(eventKey, event.sessionId)
+                runningSessions.remove(eventKey)
                 persistBackgroundSnapshot(updatedSnapshot, includeLiveProcess = false)
                 val finishedChatTitle = if (isSnapshotActiveProject) {
                     _state.value.projectChats.firstOrNull { it.id == snapshot.chatId }?.title
@@ -6210,36 +6483,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val projectName = _state.value.projects.firstOrNull { it.id == snapshot.projectId }?.name
                     if (projectName.isNullOrBlank()) finishedChatTitle else "$projectName · $finishedChatTitle"
                 }
+                val keysNow = keyToSession.keys.toSet()
+                val projectIdsNow = keysNow.mapTo(mutableSetOf()) { it.substringBefore("::") }
                 _state.update {
                     it.copy(
-                        isRunning = false,
-                        runningChatId = null,
-                        runningProjectId = null,
-                        activeSessionId = null,
+                        runningProjectIds = projectIdsNow,
+                        runningChatKeys = keysNow,
                         changes = if (isSnapshotActiveProject) next.changes else it.changes,
-                        previewReady = if (isSnapshotActiveProject) next.previewReady else it.previewReady,
-                        previewUrl = if (isSnapshotActiveProject) next.previewUrl else it.previewUrl,
                         toastMessage = next.toastMessage ?: str(R.string.ws_bg_chat_finished, finishedLabel),
                     )
                 }
-                activeRuntimeRequest = null
-                failedApiKeyIds.clear()
-                steeringToFollowUp = false
-                if (pendingFollowUps.isNotEmpty()) {
+                if (pendingFollowUps.any { it.chatId != null && chatKey(it.projectId, it.chatId) == eventKey }) {
                     viewModelScope.launch {
                         delay(150)
-                        if (!_state.value.isRunning) startNextFollowUp()
+                        if (!keyToSession.containsKey(eventKey)) startNextFollowUp(preferredKey = eventKey)
                     }
                 }
             } else {
-                backgroundChatSnapshot = updatedSnapshot
-                _state.update {
-                    it.copy(
-                        activeSessionId = next.activeSessionId,
-                        changes = if (isSnapshotActiveProject) next.changes else it.changes,
-                        previewReady = if (isSnapshotActiveProject) next.previewReady else it.previewReady,
-                        previewUrl = if (isSnapshotActiveProject) next.previewUrl else it.previewUrl,
-                    )
+                runningSessions[eventKey] = updatedSnapshot
+                if (isSnapshotActiveProject) {
+                    _state.update { it.copy(changes = next.changes) }
                 }
                 persistBackgroundSnapshot(updatedSnapshot, includeLiveProcess = true)
             }
@@ -6250,15 +6513,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+
+        // Ignore stale events that do not belong to the active chat's session.
+        if (eventKey == null && _state.value.activeSessionId != null && _state.value.activeSessionId != event.sessionId) {
+            return
+        }
+
         _state.update { current -> reduceRuntimeEvent(current, event) }
-        if (terminalEventForActiveSession) {
+        if (isTerminal) {
+            val finishedKey = eventKey ?: activeKey
+            sessionToKey.remove(event.sessionId)
+            if (finishedKey != null) {
+                keyToSession.remove(finishedKey, event.sessionId)
+                runningSessions.remove(finishedKey)
+            }
+            syncRunningIndicators()
             activeRuntimeRequest = null
             failedApiKeyIds.clear()
             steeringToFollowUp = false
-            if (pendingFollowUps.isNotEmpty()) {
+            if (finishedKey != null && pendingFollowUps.any {
+                    it.chatId != null && chatKey(it.projectId, it.chatId) == finishedKey
+                }
+            ) {
                 viewModelScope.launch {
                     delay(150)
-                    if (!_state.value.isRunning) startNextFollowUp()
+                    if (!keyToSession.containsKey(finishedKey)) startNextFollowUp(preferredKey = finishedKey)
                 }
             }
         }
@@ -6269,9 +6548,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshProjectFiles()
         }
-        // Save every visible reasoning/tool transition, not only assistant text and
-        // final results. If Android kills the process, the last displayed timeline
-        // is restored as an interrupted work block rather than disappearing.
         persistMessages(includeLiveProcess = true)
     }
 
