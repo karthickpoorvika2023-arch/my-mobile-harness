@@ -38,10 +38,33 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Restore persistent debug keystore
+        env:
+          MH_DEBUG_KEYSTORE_BASE64: ${{ secrets.MH_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$MH_DEBUG_KEYSTORE_BASE64" ]; then
+            echo "ERROR: MH_DEBUG_KEYSTORE_BASE64 secret is missing. Refusing to build with a random debug key."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$MH_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          echo "Restored persistent debug keystore:"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E "Alias name:|fingerprint" || true
+
       - name: Run unit tests & build onlineDebug APK
         run: |
           chmod +x gradlew
-          ./gradlew testOnlineDebugUnitTest --tests "com.jarves.mh.ui.ImageCropMathTest" --tests "com.jarves.mh.ui.InAppBrowserUrlTest" --tests "com.jarves.mh.ui.ChatExtrasTest" assembleOnlineDebug --no-daemon --stacktrace
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
+          echo "Building onlineDebug APK with versionCode=$VERSION_CODE"
+          ./gradlew testOnlineDebugUnitTest --tests "com.jarves.mh.ui.ImageCropMathTest" --tests "com.jarves.mh.ui.InAppBrowserUrlTest" --tests "com.jarves.mh.ui.ChatExtrasTest" assembleOnlineDebug -PappVersionCode="$VERSION_CODE" --no-daemon --stacktrace
+
+      - name: Verify APK signing certificate
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
+          APK="$(ls app/build/outputs/apk/online/debug/*.apk | head -n 1)"
+          "$APKSIGNER" verify --print-certs "$APK"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
