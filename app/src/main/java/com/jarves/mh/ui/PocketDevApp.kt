@@ -486,6 +486,11 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onKeepFileChange = viewModel::keepFileChange,
                 onCreateChat = viewModel::createChat,
                 onSwitchChat = viewModel::switchChat,
+                onPinChatToFolder = viewModel::pinChatToFolder,
+                onUnpinChat = viewModel::unpinChat,
+                onCreatePinFolder = viewModel::createPinnedChatFolder,
+                onRenamePinFolder = viewModel::renamePinnedChatFolder,
+                onDeletePinFolder = viewModel::deletePinnedChatFolder,
                 onOpenBackgroundChat = viewModel::openBackgroundChat,
                 onTerminalRun = viewModel::requestProjectTerminalCommand,
                 onTerminalInput = viewModel::sendProjectTerminalInput,
@@ -4525,6 +4530,11 @@ private fun WorkspaceScreen(
     onKeepFileChange: (String) -> Unit,
     onCreateChat: () -> Unit,
     onSwitchChat: (String) -> Unit,
+    onPinChatToFolder: (String, String?) -> Unit = { _, _ -> },
+    onUnpinChat: (String) -> Unit = {},
+    onCreatePinFolder: (String) -> Unit = {},
+    onRenamePinFolder: (String, String) -> Unit = { _, _ -> },
+    onDeletePinFolder: (String) -> Unit = {},
     onOpenBackgroundChat: () -> Unit = {},
     onTerminalRun: (String) -> Unit,
     onTerminalInput: (String) -> Unit,
@@ -4857,11 +4867,23 @@ private fun WorkspaceScreen(
     }
 
     if (showChats) {
+        val activeProjId = state.activeProject?.id
+        val runningIdsInProject = remember(state.runningChatKeys, activeProjId) {
+            if (activeProjId == null) emptySet()
+            else state.runningChatKeys.filter { it.startsWith("$activeProjId::") }.map { it.substringAfter("::") }.toSet()
+        }
         ProjectChatsSheet(
             chats = state.projectChats,
             activeChatId = state.activeChatId,
             switchingEnabled = true,
             runningChatId = if (isRunningInActiveProject) state.runningChatId else null,
+            runningChatIds = runningIdsInProject,
+            pinnedFolders = state.pinnedChatFolders,
+            onPinChatToFolder = onPinChatToFolder,
+            onUnpinChat = onUnpinChat,
+            onCreatePinFolder = onCreatePinFolder,
+            onRenamePinFolder = onRenamePinFolder,
+            onDeletePinFolder = onDeletePinFolder,
             onDismiss = { showChats = false },
             onCreate = {
                 onCreateChat()
@@ -5109,26 +5131,23 @@ private fun WorkspaceScreen(
                         onCommitAndPush(message)
                     },
                 )
-                WorkspaceTab.TERMINAL -> TerminalScreen(
-                    lines = state.projectTerminalLines,
-                    isRunning = state.projectTerminalRunning,
-                    onRun = onTerminalRun,
-                    onInput = onTerminalInput,
-                    onInterrupt = onTerminalInterrupt,
-                    onClear = onTerminalClear,
-                    onToggleTheme = {},
+                WorkspaceTab.TERMINAL -> IdeCodeTerminalTab(
+                    project = state.activeProject,
+                    files = state.workspaceFiles,
+                    onRefreshFiles = onRefreshFiles,
+                    terminalLines = state.projectTerminalLines,
+                    terminalRunning = state.projectTerminalRunning,
+                    terminalLiveOutput = state.projectTerminalLiveOutput,
+                    terminalCwd = state.projectTerminalCwd,
+                    terminalCommand = state.projectTerminalCommand,
+                    terminalDraft = state.projectTerminalDraft,
                     themeMode = state.themeMode,
-                    title = stringResource(R.string.workspace_project_terminal),
-                    subtitle = "${state.projectTerminalCwd} · Ubuntu PRoot",
-                    liveOutput = state.projectTerminalLiveOutput,
-                    currentCommand = state.projectTerminalCommand,
-                    commandDraft = state.projectTerminalDraft,
-                    onCommandDraftConsumed = onTerminalDraftConsumed,
-                    promptPath = state.projectTerminalCwd,
-                    onStop = onTerminalStop,
-                    showThemeAction = false,
-                    showQuickCommands = false,
-                    compactHeader = true,
+                    onTerminalRun = onTerminalRun,
+                    onTerminalInput = onTerminalInput,
+                    onTerminalInterrupt = onTerminalInterrupt,
+                    onTerminalStop = onTerminalStop,
+                    onTerminalClear = onTerminalClear,
+                    onTerminalDraftConsumed = onTerminalDraftConsumed,
                 )
                 WorkspaceTab.CHANGES -> ChangesTab(
                     state.changes,

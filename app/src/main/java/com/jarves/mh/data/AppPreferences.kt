@@ -452,6 +452,8 @@ class AppPreferences(private val context: Context) {
                 put("title", chat.title)
                 put("createdAtMillis", chat.createdAtMillis)
                 put("updatedAtMillis", chat.updatedAtMillis)
+                put("isPinned", chat.isPinned)
+                if (!chat.pinFolder.isNullOrBlank()) put("pinFolder", chat.pinFolder)
             })
         }
         File(projectDir, "index.json").writeText(arr.toString())
@@ -471,6 +473,8 @@ class AppPreferences(private val context: Context) {
                             title = obj.optString("title", "Chat"),
                             createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
                             updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis()),
+                            isPinned = obj.optBoolean("isPinned", false),
+                            pinFolder = obj.optString("pinFolder").takeIf(String::isNotBlank),
                         )
                     }.getOrNull()
                 }.sortedByDescending { it.updatedAtMillis }
@@ -646,6 +650,22 @@ class AppPreferences(private val context: Context) {
         val arr = JSONArray()
         folders.map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }.forEach(arr::put)
         preferences.edit().putString("saved_message_folders", arr.toString()).apply()
+    }
+
+    fun loadPinnedChatFolders(): List<String> {
+        val raw = preferences.getString("pinned_chat_folders", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { index ->
+                arr.optString(index).trim().takeIf(String::isNotBlank)
+            }.distinctBy { it.lowercase() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePinnedChatFolders(folders: List<String>) {
+        val arr = JSONArray()
+        folders.map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }.forEach(arr::put)
+        preferences.edit().putString("pinned_chat_folders", arr.toString()).apply()
     }
 
     private fun String.toChatTitle(): String {

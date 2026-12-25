@@ -384,6 +384,7 @@ data class AppUiState(
     val runningProjectIds: Set<String> = emptySet(),
     val runningChatKeys: Set<String> = emptySet(),
     val savedFolders: List<String> = emptyList(),
+    val pinnedChatFolders: List<String> = emptyList(),
     val savedMessagesInProject: List<SavedMessageEntry> = emptyList(),
     val queuedFollowUps: List<QueuedFollowUp> = emptyList(),
     val activeSessionId: String? = null,
@@ -576,6 +577,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             languageCode = preferences.languageCode,
             projects = preferences.loadProjects(),
             savedFolders = preferences.loadSavedFolders(),
+            pinnedChatFolders = preferences.loadPinnedChatFolders(),
             githubAuthStatus = GitHubAuthStatus.DISCONNECTED,
             githubLogin = preferences.githubLogin.takeIf(String::isNotBlank),
             selectedDevStacks = preferences.selectedDevStacks.mapNotNull { name ->
@@ -5256,6 +5258,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updated = mergeSavedFolders(_state.value.savedFolders, normalized)
         preferences.saveSavedFolders(updated)
         _state.update { it.copy(savedFolders = updated) }
+    }
+
+    fun createPinnedChatFolder(name: String) {
+        val normalized = normalizeSavedFolderName(name) ?: return
+        val updated = mergeSavedFolders(_state.value.pinnedChatFolders, normalized)
+        preferences.savePinnedChatFolders(updated)
+        _state.update { it.copy(pinnedChatFolders = updated) }
+    }
+
+    fun pinChatToFolder(chatId: String, folderName: String?) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        val normalized = folderName?.let(::normalizeSavedFolderName)
+        val updatedFolders = if (normalized != null) {
+            mergeSavedFolders(current.pinnedChatFolders, normalized)
+        } else {
+            current.pinnedChatFolders
+        }
+        val canonicalFolder = normalized?.let { target ->
+            updatedFolders.firstOrNull { it.equals(target, ignoreCase = true) } ?: target
+        }
+        if (normalized != null) preferences.savePinnedChatFolders(updatedFolders)
+        val updatedChats = current.projectChats.map { chat ->
+            if (chat.id == chatId) chat.copy(isPinned = true, pinFolder = canonicalFolder) else chat
+        }
+        preferences.saveProjectChats(project.id, updatedChats)
+        _state.update { it.copy(projectChats = updatedChats, pinnedChatFolders = updatedFolders) }
+    }
+
+    fun unpinChat(chatId: String) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        val updatedChats = current.projectChats.map { chat ->
+            if (chat.id == chatId) chat.copy(isPinned = false, pinFolder = null) else chat
+        }
+        preferences.saveProjectChats(project.id, updatedChats)
+        _state.update { it.copy(projectChats = updatedChats) }
+    }
+
+    fun renamePinnedChatFolder(oldName: String, newName: String) {
+        val current = _state.value
+        val normalized = normalizeSavedFolderName(newName) ?: return
+        if (current.pinnedChatFolders.any { it.equals(normalized, ignoreCase = true) && !it.equals(oldName, ignoreCase = true) }) {
+            return
+        }
+        val updatedFolders = current.pinnedChatFolders.map {
+            if (it.equals(oldName, ignoreCase = true)) normalized else it
+        }.let { list ->
+            if (list.none { it.equals(normalized, ignoreCase = true) }) list + normalized else list
+        }
+        preferences.savePinnedChatFolders(updatedFolders)
+        val updatedActiveChats = current.projectChats.map { chat ->
+            if (chat.pinFolder.equals(oldName, ignoreCase = true)) chat.copy(pinFolder = normalized) else chat
+        }
+        current.activeProject?.let { preferences.saveProjectChats(it.id, updatedActiveChats) }
+        _state.update { it.copy(pinnedChatFolders = updatedFolders, projectChats = updatedActiveChats) }
+        viewModelScope.launch(Dispatchers.IO) {
+            current.projects.filter { it.id != current.activeProject?.id }.forEach { project ->
+                val chats = preferences.loadProjectChats(project.id)
+                if (chats.any { it.pinFolder.equals(oldName, ignoreCase = true) }) {
+                    preferences.saveProjectChats(
+                        project.id,
+                        chats.map { if (it.pinFolder.equals(oldName, ignoreCase = true)) it.copy(pinFolder = normalized) else it },
+                    )
+                }
+            }
+        }
+    }
+
+    fun deletePinnedChatFolder(folderName: String) {
+        val current = _state.value
+        val remaining = current.pinnedChatFolders.filterNot { it.equals(folderName, ignoreCase = true) }
+        preferences.savePinnedChatFolders(remaining)
+        val updatedActiveChats = current.projectChats.map { chat ->
+            if (chat.pinFolder.equals(folderName, ignoreCase = true)) chat.copy(pinFolder = null) else chat
+        }
+        current.activeProject?.let { preferences.saveProjectChats(it.id, updatedActiveChats) }
+        _state.update { it.copy(pinnedChatFolders = remaining, projectChats = updatedActiveChats) }
+        viewModelScope.launch(Dispatchers.IO) {
+            current.projects.filter { it.id != current.activeProject?.id }.forEach { project ->
+                val chats = preferences.loadProjectChats(project.id)
+                if (chats.any { it.pinFolder.equals(folderName, ignoreCase = true) }) {
+                    preferences.saveProjectChats(
+                        project.id,
+                        chats.map { if (it.pinFolder.equals(folderName, ignoreCase = true)) it.copy(pinFolder = null) else it },
+                    )
+                }
+            }
+        }
     }
 
     fun saveMessageToFolder(messageId: String, folderName: String) {
