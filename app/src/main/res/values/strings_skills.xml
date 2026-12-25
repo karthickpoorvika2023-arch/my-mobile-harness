@@ -40,4 +40,17 @@
     <string name="skills_agent_test_pending">Connection verified when the agent starts</string>
     <string name="skills_catalog_link">Browse more on skills.sh</string>
     <string name="skills_catalog_failed">Could not load more skills.</string>
+    <string name="skills_folder_all">All</string>
+    <string name="skills_folder_unfiled">Unfiled</string>
+    <string name="skills_folder_new">New folder</string>
+    <string name="skills_folder_name_label">Folder name</string>
+    <string name="skills_folder_rename">Rename folder</string>
+    <string name="skills_folder_delete">Delete folder</string>
+    <string name="skills_folder_delete_confirm">Remove folder “%1$s”? Skills inside will stay installed and move to Unfiled.</string>
+    <string name="skills_folder_move">Move to folder</string>
+    <string name="skills_folder_create_and_move">Create &amp; move</string>
+    <string name="skills_folder_empty">No skills in this folder yet.</string>
+    <string name="skills_folder_badge">Folder: %1$s</string>
+    <string name="skills_folder_save">Save</string>
+    <string name="skills_folder_manage_hint">Tap a folder or skill menu to rename or organize folders.</string>
 </resources>

@@ -1,8 +1,35 @@
 package com.jarves.mh.ui
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
+import android.widget.MediaController
+import android.widget.Toast
+import android.widget.VideoView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -665,6 +692,346 @@ internal fun VoiceRecordingBar(
                 tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(19.dp),
             )
+        }
+    }
+}
+
+internal fun formatPlaybackDuration(millis: Int): String =
+    formatRecordingDuration((millis.coerceAtLeast(0) / 1000L))
+
+internal object InlineAudioPlaybackManager {
+    private var mediaPlayer: MediaPlayer? = null
+    var activeKey by mutableStateOf<String?>(null)
+        private set
+    var isPlaying by mutableStateOf(false)
+        private set
+    var positionMs by mutableIntStateOf(0)
+        private set
+    var durationMs by mutableIntStateOf(0)
+        private set
+
+    fun toggle(key: String, file: File, onError: () -> Unit) {
+        if (activeKey == key) {
+            val player = mediaPlayer
+            if (player != null) {
+                runCatching {
+                    if (player.isPlaying) {
+                        player.pause()
+                        isPlaying = false
+                        positionMs = player.currentPosition
+                    } else {
+                        player.start()
+                        isPlaying = true
+                    }
+                }.onFailure {
+                    release()
+                    onError()
+                }
+                return
+            }
+        }
+        release()
+        activeKey = key
+        positionMs = 0
+        durationMs = 0
+        runCatching {
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                setDataSource(file.absolutePath)
+                setOnPreparedListener { mp ->
+                    if (activeKey != key) {
+                        runCatching { mp.release() }
+                        return@setOnPreparedListener
+                    }
+                    durationMs = mp.duration.coerceAtLeast(0)
+                    runCatching { mp.start() }
+                        .onSuccess { isPlaying = true }
+                        .onFailure {
+                            release()
+                            onError()
+                        }
+                }
+                setOnCompletionListener {
+                    if (activeKey == key) {
+                        isPlaying = false
+                        positionMs = 0
+                        runCatching { it.seekTo(0) }
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    if (activeKey == key) release()
+                    onError()
+                    true
+                }
+                prepareAsync()
+            }
+            mediaPlayer = player
+        }.onFailure {
+            release()
+            onError()
+        }
+    }
+
+    fun seekTo(key: String, targetMs: Int) {
+        if (activeKey != key) return
+        val player = mediaPlayer ?: return
+        val clamped = targetMs.coerceIn(0, durationMs.coerceAtLeast(0))
+        runCatching {
+            player.seekTo(clamped)
+            positionMs = clamped
+        }
+    }
+
+    fun pollPosition() {
+        val player = mediaPlayer ?: return
+        runCatching {
+            if (player.isPlaying) {
+                positionMs = player.currentPosition.coerceAtLeast(0)
+                if (durationMs <= 0) durationMs = player.duration.coerceAtLeast(0)
+            }
+        }
+    }
+
+    fun release() {
+        val previous = mediaPlayer
+        mediaPlayer = null
+        activeKey = null
+        isPlaying = false
+        positionMs = 0
+        durationMs = 0
+        runCatching { previous?.stop() }
+        runCatching { previous?.release() }
+    }
+}
+
+@Composable
+internal fun InlineAudioPlayer(
+    playbackKey: String,
+    audioFile: File?,
+    displayName: String,
+    sizeLabel: String,
+    compact: Boolean = false,
+    onRemove: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val failedText = stringResource(R.string.audio_playback_failed)
+    val isActive = InlineAudioPlaybackManager.activeKey == playbackKey
+    val isPlaying = isActive && InlineAudioPlaybackManager.isPlaying
+    val probedDurationMs by produceState(initialValue = 0, key1 = audioFile?.absolutePath, key2 = audioFile?.length()) {
+        value = if (audioFile == null || !audioFile.isFile) {
+            0
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(audioFile.absolutePath)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
+                    } finally {
+                        retriever.release()
+                    }
+                }.getOrDefault(0)
+            }
+        }
+    }
+
+    LaunchedEffect(isActive, isPlaying) {
+        while (isActive && isPlaying) {
+            InlineAudioPlaybackManager.pollPosition()
+            delay(150)
+        }
+    }
+
+    val totalMs = if (isActive && InlineAudioPlaybackManager.durationMs > 0) {
+        InlineAudioPlaybackManager.durationMs
+    } else {
+        probedDurationMs
+    }
+    val currentMs = if (isActive) InlineAudioPlaybackManager.positionMs.coerceIn(0, totalMs.coerceAtLeast(1)) else 0
+    val progress = if (totalMs > 0) (currentMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val togglePlay = {
+        if (audioFile != null && audioFile.isFile) {
+            InlineAudioPlaybackManager.toggle(playbackKey, audioFile) {
+                Toast.makeText(context, failedText, Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, failedText, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Surface(
+        modifier = if (compact) Modifier.widthIn(min = 190.dp, max = 250.dp) else Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                start = 8.dp,
+                end = if (onRemove != null) 4.dp else 12.dp,
+                top = 8.dp,
+                bottom = if (compact) 8.dp else 6.dp,
+            ),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 32.dp else 36.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable(onClick = togglePlay),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = stringResource(if (isPlaying) R.string.audio_pause else R.string.audio_play),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(if (compact) 18.dp else 20.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = buildString {
+                            if (totalMs > 0) {
+                                append(formatPlaybackDuration(if (isActive) currentMs else 0))
+                                append(" / ")
+                                append(formatPlaybackDuration(totalMs))
+                                append(" · ")
+                            }
+                            append(sizeLabel)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                if (onRemove != null) {
+                    IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, stringResource(R.string.ws_remove_attachment), Modifier.size(15.dp))
+                    }
+                }
+            }
+            if (!compact && totalMs > 0) {
+                Slider(
+                    value = progress,
+                    onValueChange = { fraction ->
+                        if (isActive) {
+                            InlineAudioPlaybackManager.seekTo(playbackKey, (fraction * totalMs).toInt())
+                        }
+                    },
+                    enabled = isActive,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AttachmentVideoPreviewDialog(
+    displayName: String,
+    videoFile: File?,
+    onDismiss: () -> Unit,
+    onSaveCopy: (() -> Unit)? = null,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color.Black,
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = Color.White,
+                        )
+                    }
+                    Text(
+                        text = displayName,
+                        modifier = Modifier.weight(1f),
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onSaveCopy != null) {
+                        IconButton(onClick = onSaveCopy) {
+                            Icon(
+                                imageVector = Icons.Default.SaveAlt,
+                                contentDescription = stringResource(R.string.fm_save_copy),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (videoFile != null && videoFile.isFile) {
+                        var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+                        DisposableEffect(videoFile.absolutePath) {
+                            onDispose {
+                                runCatching { videoViewRef?.stopPlayback() }
+                            }
+                        }
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    videoViewRef = this
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    setVideoURI(Uri.fromFile(videoFile))
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = false
+                                        start()
+                                    }
+                                    requestFocus()
+                                }
+                            },
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.vm_attachment_unavailable),
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import org.apache.commons.compress.archivers.zip.ZipFile
+import org.json.JSONArray
 import org.json.JSONObject
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
@@ -20,6 +21,7 @@ internal data class InstalledSkill(
     val directory: File,
     val projectId: String?,
     val enabled: Boolean,
+    val folder: String? = null,
 )
 
 internal data class FeaturedSkill(
@@ -60,10 +62,74 @@ internal class SkillLibrary(private val root: File, private val cache: File) {
             runCatching {
                 val metadata = JSONObject(File(folder, "metadata.json").readText())
                 val content = File(folder, "content")
-                InstalledSkill(folder.name, readSkill(content).second, metadata.getString("source"), content,
-                    metadata.optString("projectId").ifEmpty { null }, metadata.optBoolean("enabled", true))
+                InstalledSkill(
+                    name = folder.name,
+                    description = readSkill(content).second,
+                    source = metadata.getString("source"),
+                    directory = content,
+                    projectId = metadata.optString("projectId").ifEmpty { null },
+                    enabled = metadata.optBoolean("enabled", true),
+                    folder = normalizeSkillFolderName(metadata.optString("folder")),
+                )
             }.getOrNull()
         }.sortedBy { it.name }
+    }
+
+    fun folders(): List<String> = synchronized(lock) {
+        val result = mutableListOf<String>()
+        fun addUnique(raw: String) {
+            val clean = normalizeSkillFolderName(raw) ?: return
+            if (result.none { it.equals(clean, ignoreCase = true) }) result += clean
+        }
+        loadStoredFolders().forEach(::addUnique)
+        installed().forEach { skill -> skill.folder?.let(::addUnique) }
+        result
+    }
+
+    fun createFolder(rawName: String): String = synchronized(lock) {
+        val clean = normalizeSkillFolderName(rawName)
+            ?: throw IllegalArgumentException("Enter a valid folder name.")
+        val current = loadStoredFolders().toMutableList()
+        val existing = current.firstOrNull { it.equals(clean, ignoreCase = true) }
+        if (existing != null) return@synchronized existing
+        current += clean
+        saveStoredFolders(current)
+        clean
+    }
+
+    fun renameFolder(oldName: String, rawNewName: String): String = synchronized(lock) {
+        val oldClean = normalizeSkillFolderName(oldName)
+            ?: throw IllegalArgumentException("Folder not found.")
+        val newClean = normalizeSkillFolderName(rawNewName)
+            ?: throw IllegalArgumentException("Enter a valid folder name.")
+        val stored = loadStoredFolders().toMutableList()
+        val conflict = stored.firstOrNull {
+            it.equals(newClean, ignoreCase = true) && !it.equals(oldClean, ignoreCase = true)
+        }
+        require(conflict == null) { "A folder named $conflict already exists." }
+        val replaced = stored.map { if (it.equals(oldClean, ignoreCase = true)) newClean else it }.toMutableList()
+        if (replaced.none { it.equals(newClean, ignoreCase = true) }) replaced += newClean
+        saveStoredFolders(replaced)
+        installed().filter { it.folder.equals(oldClean, ignoreCase = true) }.forEach { skill ->
+            writeMetadata(skill.name, skill.source, skill.projectId, skill.enabled, newClean)
+        }
+        newClean
+    }
+
+    fun deleteFolder(folderName: String): Unit = synchronized(lock) {
+        val clean = normalizeSkillFolderName(folderName) ?: return@synchronized
+        val remaining = loadStoredFolders().filterNot { it.equals(clean, ignoreCase = true) }
+        saveStoredFolders(remaining)
+        installed().filter { it.folder.equals(clean, ignoreCase = true) }.forEach { skill ->
+            writeMetadata(skill.name, skill.source, skill.projectId, skill.enabled, null)
+        }
+    }
+
+    fun setFolder(skill: InstalledSkill, rawFolder: String?): String? = synchronized(lock) {
+        val clean = rawFolder?.let(::normalizeSkillFolderName)
+        val canonical = if (clean != null) createFolder(clean) else null
+        writeMetadata(skill.name, skill.source, skill.projectId, skill.enabled, canonical)
+        canonical
     }
 
     fun stageZip(openArchive: () -> InputStream): SkillImport =
@@ -131,28 +197,30 @@ internal class SkillLibrary(private val root: File, private val cache: File) {
         }
     }
 
-    fun install(directory: File, source: String, projectId: String?) = synchronized(lock) {
+    fun install(directory: File, source: String, projectId: String?, folder: String? = null) = synchronized(lock) {
         val (name, _) = readSkill(directory)
         root.mkdirs()
         val destination = File(root, name)
         require(!destination.exists()) { "A skill named $name is already installed." }
+        val canonicalFolder = folder?.let(::normalizeSkillFolderName)?.let(::createFolder)
         val staging = Files.createTempDirectory(root.toPath(), ".install-").toFile()
         try {
             copySkillDirectory(directory, File(staging, "content"))
-            File(staging, "metadata.json").writeText(metadata(source, projectId, true))
+            File(staging, "metadata.json").writeText(metadata(source, projectId, true, canonicalFolder))
             Files.move(staging.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
         } finally {
             staging.deleteRecursively()
         }
     }
 
-    fun configure(skill: InstalledSkill, projectId: String?, enabled: Boolean): Unit = synchronized(lock) {
-        val folder = File(root, skill.name)
-        check(folder.isDirectory)
-        val staging = File(folder, "metadata.tmp")
-        staging.writeText(metadata(skill.source, projectId, enabled))
-        Files.move(staging.toPath(), File(folder, "metadata.json").toPath(),
-            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    fun configure(
+        skill: InstalledSkill,
+        projectId: String?,
+        enabled: Boolean,
+        folder: String? = skill.folder,
+    ): Unit = synchronized(lock) {
+        val canonicalFolder = folder?.let(::normalizeSkillFolderName)
+        writeMetadata(skill.name, skill.source, projectId, enabled, canonicalFolder)
     }
 
     fun uninstall(skill: InstalledSkill): Unit = synchronized(lock) {
@@ -160,13 +228,70 @@ internal class SkillLibrary(private val root: File, private val cache: File) {
         check(File(root, skill.name).deleteRecursively()) { "Could not uninstall ${skill.name}." }
     }
 
-    private fun metadata(source: String, projectId: String?, enabled: Boolean) = JSONObject()
-        .put("source", source).put("projectId", projectId.orEmpty()).put("enabled", enabled).toString()
+    private fun writeMetadata(
+        skillName: String,
+        source: String,
+        projectId: String?,
+        enabled: Boolean,
+        folder: String?,
+    ) {
+        val skillDir = File(root, skillName)
+        check(skillDir.isDirectory)
+        val staging = File(skillDir, "metadata.tmp")
+        staging.writeText(metadata(source, projectId, enabled, folder))
+        Files.move(
+            staging.toPath(),
+            File(skillDir, "metadata.json").toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
+
+    private fun foldersFile(): File = File(root, "folders.json")
+
+    private fun loadStoredFolders(): List<String> {
+        val file = foldersFile()
+        if (!file.isFile) return emptyList()
+        return runCatching {
+            val array = JSONArray(file.readText())
+            (0 until array.length()).mapNotNull { normalizeSkillFolderName(array.optString(it)) }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveStoredFolders(folders: List<String>) {
+        root.mkdirs()
+        val array = JSONArray()
+        folders.forEach(array::put)
+        val staging = File(root, "folders.json.tmp")
+        staging.writeText(array.toString())
+        Files.move(
+            staging.toPath(),
+            foldersFile().toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
+
+    private fun metadata(source: String, projectId: String?, enabled: Boolean, folder: String?) = JSONObject()
+        .put("source", source)
+        .put("projectId", projectId.orEmpty())
+        .put("enabled", enabled)
+        .put("folder", folder.orEmpty())
+        .toString()
 
     companion object {
         private val lock = Any()
         private const val MAX_ARCHIVE = 32L * 1024 * 1024
     }
+}
+
+internal fun normalizeSkillFolderName(raw: String): String? {
+    val cleaned = raw.replace('/', ' ')
+        .replace('\\', ' ')
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(40)
+    return cleaned.takeIf { it.isNotEmpty() }
 }
 
 private fun safeSegment(value: String) =

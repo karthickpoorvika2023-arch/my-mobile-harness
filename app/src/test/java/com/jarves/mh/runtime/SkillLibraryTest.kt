@@ -90,6 +90,32 @@ class SkillLibraryTest {
         assertEquals("rea", entry.getJSONObject("config").getString("serverName"))
     }
 
+    @Test fun managesFoldersRenameAndUnfileWithoutDeletingSkills() {
+        val root = temporary.newFolder()
+        val cache = temporary.newFolder()
+        val archive = zip("folder-skill/SKILL.md" to
+            "---\nname: folder-skill\ndescription: Skill for folder tests.\n---\nBody.\n")
+        val library = SkillLibrary(root, cache)
+        library.stageZip { archive.inputStream() }.use { source ->
+            library.install(source.choices.single(), source.source, null)
+        }
+        assertEquals("Android Tools", library.createFolder("  Android / Tools  "))
+        val installed = library.installed().single()
+        library.setFolder(installed, "Android Tools")
+        assertEquals("Android Tools", library.installed().single().folder)
+        assertEquals(listOf("Android Tools"), library.folders())
+
+        assertEquals("Mobile Dev", library.renameFolder("android tools", "  Mobile   Dev "))
+        assertEquals("Mobile Dev", library.installed().single().folder)
+        assertEquals(listOf("Mobile Dev"), library.folders())
+
+        library.deleteFolder("Mobile Dev")
+        assertTrue(library.folders().isEmpty())
+        val afterDelete = library.installed().single()
+        assertEquals("folder-skill", afterDelete.name)
+        assertEquals(null, afterDelete.folder)
+    }
+
     private fun zip(vararg entries: Pair<String, String>): File {
         val target = temporary.newFile()
         ZipOutputStream(target.outputStream()).use { output ->

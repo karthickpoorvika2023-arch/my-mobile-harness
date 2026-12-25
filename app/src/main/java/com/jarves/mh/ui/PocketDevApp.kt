@@ -307,7 +307,10 @@ import com.jarves.mh.network.ReaTarget
 import com.jarves.mh.ui.theme.AppLanguage
 import com.jarves.mh.ui.theme.AppThemeMode
 import androidx.compose.material.icons.filled.SmartToy
+import android.media.MediaMetadataRetriever
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.ExtendedFloatingActionButton
 
 private enum class RootScreen(@StringRes val labelRes: Int, val icon: ImageVector) {
@@ -322,6 +325,7 @@ private enum class WorkspaceTab(@StringRes val labelRes: Int, val icon: ImageVec
     CHANGES(R.string.tab_changes, Icons.Default.Code),
     PREVIEW(R.string.tab_preview, Icons.Default.Preview),
     BROWSER(R.string.tab_browser, Icons.Default.Language),
+    SKILLS(R.string.tab_skills, Icons.Default.Extension),
 }
 
 @Composable
@@ -481,6 +485,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onKeepFileChange = viewModel::keepFileChange,
                 onCreateChat = viewModel::createChat,
                 onSwitchChat = viewModel::switchChat,
+                onOpenBackgroundChat = viewModel::openBackgroundChat,
                 onTerminalRun = viewModel::requestProjectTerminalCommand,
                 onTerminalInput = viewModel::sendProjectTerminalInput,
                 onTerminalInterrupt = viewModel::interruptProjectTerminalCommand,
@@ -3941,7 +3946,7 @@ private fun ProjectsScreen(
                 items(projects, key = { it.id }) { project ->
                     ProjectCard(
                         project = project,
-                        taskRunning = state.isRunning && state.activeProject?.id == project.id,
+                        taskRunning = state.isRunning && (state.runningProjectId ?: state.activeProject?.id) == project.id,
                         terminalRunning = state.projectTerminalRunning && state.activeProject?.id == project.id,
                         buildRunning = state.androidBuildRunning && state.activeProject?.id == project.id,
                         onOpen = { onOpen(project) },
@@ -4470,7 +4475,7 @@ private fun ReadOnlyProjectScreen(
                 onRunInTerminal = {},
                 project = project,
                 readOnly = true,
-                readOnlyBlocked = state.isRunning || state.projectTerminalRunning,
+                readOnlyBlocked = state.projectTerminalRunning || state.androidBuildRunning,
                 onContinueHere = onContinueHere,
             )
         }
@@ -4515,6 +4520,7 @@ private fun WorkspaceScreen(
     onKeepFileChange: (String) -> Unit,
     onCreateChat: () -> Unit,
     onSwitchChat: (String) -> Unit,
+    onOpenBackgroundChat: () -> Unit = {},
     onTerminalRun: (String) -> Unit,
     onTerminalInput: (String) -> Unit,
     onTerminalInterrupt: () -> Unit,
@@ -4564,6 +4570,23 @@ private fun WorkspaceScreen(
     onCleanAndroid: () -> Unit,
     onInstallAndroidTools: () -> Unit,
 ) {
+    val isRunningInActiveProject = state.isRunning &&
+        (state.runningProjectId == null || state.runningProjectId == state.activeProject?.id)
+    val isActiveChatRunning = isRunningInActiveProject &&
+        (state.runningChatId == null || state.runningChatId == state.activeChatId)
+    val backgroundRunningLabel = if (state.isRunning && !isActiveChatRunning) {
+        val runningProjectId = state.runningProjectId ?: state.activeProject?.id
+        if (runningProjectId != null && runningProjectId != state.activeProject?.id) {
+            state.projects.firstOrNull { it.id == runningProjectId }?.name ?: stringResource(R.string.ws_chat_running_bg)
+        } else {
+            state.projectChats.firstOrNull { it.id == state.runningChatId }?.title
+        }
+    } else {
+        null
+    }
+    DisposableEffect(Unit) {
+        onDispose { InlineAudioPlaybackManager.release() }
+    }
     // Leaving while a terminal command runs asks whether to stop it or keep it running.
     var confirmLeaveTerminal by rememberSaveable { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.CHAT) }
@@ -4775,7 +4798,7 @@ private fun WorkspaceScreen(
         CompositionLocalProvider(LocalInAppBrowserOpener provides openInBrowser) {
             FileViewerScreen(
                 file = state.openedFile,
-                editingAllowed = !state.isRunning && !state.projectTerminalRunning && !state.androidBuildRunning,
+                editingAllowed = !isRunningInActiveProject && !state.projectTerminalRunning && !state.androidBuildRunning,
                 onClose = {
                     onCloseFile()
                     selectedTab = WorkspaceTab.FILES
@@ -4812,7 +4835,7 @@ private fun WorkspaceScreen(
             chats = state.projectChats,
             activeChatId = state.activeChatId,
             switchingEnabled = true,
-            runningChatId = if (state.isRunning) state.runningChatId else null,
+            runningChatId = if (isRunningInActiveProject) state.runningChatId else null,
             onDismiss = { showChats = false },
             onCreate = {
                 onCreateChat()
@@ -4881,7 +4904,7 @@ private fun WorkspaceScreen(
                     if (isAndroidProject) {
                         IconButton(
                             onClick = { showAndroidBuild = true },
-                            enabled = !state.isRunning && !state.projectTerminalRunning,
+                            enabled = !isRunningInActiveProject && !state.projectTerminalRunning,
                         ) {
                             if (state.androidBuildRunning) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                             else Icon(Icons.Default.PlayArrow, stringResource(R.string.ws_build_run_android))
@@ -4891,7 +4914,7 @@ private fun WorkspaceScreen(
                         Icon(Icons.Outlined.BookmarkBorder, stringResource(R.string.saved_folder_view))
                     }
                     ProjectChatsButton(onClick = { showChats = true })
-                    if (state.isRunning) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
+                    if (isRunningInActiveProject) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
@@ -4929,17 +4952,6 @@ private fun WorkspaceScreen(
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (selectedTab) {
                 WorkspaceTab.CHAT -> {
-                    val isActiveChatRunning = state.isRunning &&
-                        (state.runningChatId == null || state.runningChatId == state.activeChatId)
-                    val backgroundRunningChat = if (
-                        state.isRunning &&
-                        state.runningChatId != null &&
-                        state.runningChatId != state.activeChatId
-                    ) {
-                        state.projectChats.firstOrNull { it.id == state.runningChatId }
-                    } else {
-                        null
-                    }
                     ChatTab(
                         state.messages,
                         state.pendingApproval,
@@ -4959,7 +4971,7 @@ private fun WorkspaceScreen(
                         onSelectSkill = onSelectSkill,
                         onClearSkill = onClearSkill,
                         onAttach = {
-                            attachmentLauncher.launch(arrayOf("image/*", "audio/*", "text/*", "application/json", "application/xml"))
+                            attachmentLauncher.launch(arrayOf("image/*", "video/*", "audio/*", "text/*", "application/json", "application/xml"))
                         },
                         onAddAttachments = onAddAttachments,
                         onAddRecordedAudio = onAddRecordedAudio,
@@ -4996,14 +5008,13 @@ private fun WorkspaceScreen(
                             onTerminalPrepare(command)
                         },
                         queuedFollowUps = state.queuedFollowUps.filter {
-                            it.chatId == null || it.chatId == state.activeChatId
+                            it.projectId == state.activeProject?.id &&
+                                (it.chatId == null || it.chatId == state.activeChatId)
                         },
                         onSteerFollowUp = onSteerFollowUp,
                         onRemoveFollowUp = onRemoveFollowUp,
-                        backgroundRunningChatTitle = backgroundRunningChat?.title,
-                        onOpenBackgroundChat = {
-                            backgroundRunningChat?.let { bg -> onSwitchChat(bg.id) }
-                        },
+                        backgroundRunningChatTitle = backgroundRunningLabel,
+                        onOpenBackgroundChat = onOpenBackgroundChat,
                     )
                 }
                 WorkspaceTab.FILES -> FilesTab(
@@ -5018,7 +5029,7 @@ private fun WorkspaceScreen(
                     selectionMode = exportSelectionMode,
                     exportSelection = exportSelection,
                     exportRunning = state.projectExportRunning,
-                    exportEnabled = !state.isRunning && !state.projectTerminalRunning && !state.androidBuildRunning,
+                    exportEnabled = !isRunningInActiveProject && !state.projectTerminalRunning && !state.androidBuildRunning,
                     onEnterSelection = {
                         exportSelection = ExportSelection()
                         exportSelectionMode = true
@@ -5032,7 +5043,7 @@ private fun WorkspaceScreen(
                     onDownloadSelection = {
                         exportProjectLauncher.launch("${state.activeProject?.slug ?: "project"}.zip")
                     },
-                    fileOpsEnabled = !state.isRunning && !state.projectTerminalRunning &&
+                    fileOpsEnabled = !isRunningInActiveProject && !state.projectTerminalRunning &&
                         !state.androidBuildRunning && !state.projectExportRunning,
                     onCreateEntry = onCreateWorkspaceEntry,
                     onRenameEntry = onRenameWorkspaceEntry,
@@ -5049,7 +5060,7 @@ private fun WorkspaceScreen(
                     gitRepository = state.activeProjectIsGitRepo,
                     gitStatus = state.workspaceGitStatus,
                     onReviewGitDiff = onReviewGitDiff,
-                    gitEnabled = !state.isRunning && !state.projectTerminalRunning && !state.androidBuildRunning,
+                    gitEnabled = !isRunningInActiveProject && !state.projectTerminalRunning && !state.androidBuildRunning,
                     onCommitAndPush = { message ->
                         selectedTab = WorkspaceTab.TERMINAL
                         onTerminalOpened()
@@ -5086,6 +5097,12 @@ private fun WorkspaceScreen(
                 )
                 WorkspaceTab.PREVIEW -> PreviewTab(state.previewReady, state.previewUrl)
                 WorkspaceTab.BROWSER -> InAppBrowserTab(browserController)
+                WorkspaceTab.SKILLS -> SkillsScreen(
+                    projectId = state.activeProject?.id,
+                    onBack = { selectedTab = WorkspaceTab.CHAT },
+                    onSkillUninstalled = { name -> if (selectedSkill == name) onClearSkill() },
+                    embedded = true,
+                )
             }
         }
     }
@@ -6584,6 +6601,7 @@ private fun ChatTab(
     val clipboard = LocalClipboardManager.current
     var previewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var previewIsPending by remember { mutableStateOf(false) }
+    var videoPreviewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var pendingSaveAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteCandidate by remember { mutableStateOf<ChatMessage?>(null) }
@@ -6634,7 +6652,7 @@ private fun ChatTab(
         }
     }
     val saveAttachmentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("image/*"),
+        contract = ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
         val target = pendingSaveAttachment
         pendingSaveAttachment = null
@@ -6645,6 +6663,22 @@ private fun ChatTab(
     val openImagePreview: (ChatAttachment, Boolean) -> Unit = { attachment, isPending ->
         previewAttachment = attachment
         previewIsPending = isPending
+    }
+    videoPreviewAttachment?.let { selectedVideo ->
+        val videoFile = remember(project?.id, project?.rootPath, selectedVideo.relativePath) {
+            resolveAttachmentFile(context, project, selectedVideo.relativePath)
+        }
+        AttachmentVideoPreviewDialog(
+            displayName = selectedVideo.displayName,
+            videoFile = videoFile,
+            onDismiss = { videoPreviewAttachment = null },
+            onSaveCopy = if (project != null) {
+                {
+                    pendingSaveAttachment = selectedVideo
+                    saveAttachmentLauncher.launch(selectedVideo.displayName)
+                }
+            } else null,
+        )
     }
     previewAttachment?.let { selectedAttachment ->
         val fullPreviewBitmap = rememberAttachmentImage(
@@ -6783,10 +6817,17 @@ private fun ChatTab(
                             readOnly = readOnly,
                             onRunInTerminal = onRunInTerminal,
                             onOpenAttachment = { attachment ->
-                                if (isImageAttachment(attachment) && project != null) {
-                                    openImagePreview(attachment, false)
-                                } else {
-                                    onOpenAttachment(attachment)
+                                when {
+                                    isImageAttachment(attachment) && project != null -> {
+                                        openImagePreview(attachment, false)
+                                    }
+                                    isVideoAttachment(attachment) && project != null -> {
+                                        videoPreviewAttachment = attachment
+                                    }
+                                    isAudioAttachment(attachment) && project != null -> {
+                                        // Audio plays inline inside AttachmentChip — never launch external app.
+                                    }
+                                    else -> onOpenAttachment(attachment)
                                 }
                             },
                             onCopy = { copyMessageText(message) },
@@ -6954,9 +6995,10 @@ private fun ChatTab(
                                     isImageAttachment(attachment) && project != null -> {
                                         { openImagePreview(attachment, true) }
                                     }
-                                    isAudioAttachment(attachment) && project != null -> {
-                                        { onOpenAttachment(attachment) }
+                                    isVideoAttachment(attachment) && project != null -> {
+                                        { videoPreviewAttachment = attachment }
                                     }
+                                    isAudioAttachment(attachment) && project != null -> null
                                     else -> null
                                 },
                                 onRemove = { onRemoveAttachment(attachment.id) },
@@ -7935,6 +7977,53 @@ private fun isAudioAttachment(attachment: ChatAttachment): Boolean {
     return pathExt in attachmentAudioExtensions || nameExt in attachmentAudioExtensions
 }
 
+private val attachmentVideoExtensions = setOf("mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp")
+
+private fun isVideoAttachment(attachment: ChatAttachment): Boolean {
+    if (attachment.mimeType.startsWith("video/", ignoreCase = true)) return true
+    val pathExt = attachment.relativePath.substringAfterLast('.', "").lowercase(Locale.US)
+    val nameExt = attachment.displayName.substringAfterLast('.', "").lowercase(Locale.US)
+    return pathExt in attachmentVideoExtensions || nameExt in attachmentVideoExtensions
+}
+
+private fun decodeAttachmentVideoThumbnail(file: File): ImageBitmap? {
+    val cacheKey = "video:${file.absolutePath}:${file.lastModified()}:${file.length()}"
+    attachmentPreviewCache.get(cacheKey)?.let { return it }
+    val bitmap = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+            frame?.asImageBitmap()
+        } finally {
+            retriever.release()
+        }
+    }.getOrNull() ?: return null
+    attachmentPreviewCache.put(cacheKey, bitmap)
+    return bitmap
+}
+
+@Composable
+private fun rememberAttachmentVideoThumbnail(
+    project: Project?,
+    attachment: ChatAttachment,
+): ImageBitmap? {
+    val context = LocalContext.current
+    val thumb by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = project?.id,
+        key2 = project?.rootPath,
+        key3 = "${attachment.relativePath}:${attachment.sizeBytes}",
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val file = resolveAttachmentFile(context, project, attachment.relativePath) ?: return@withContext null
+            decodeAttachmentVideoThumbnail(file)
+        }
+    }
+    return thumb
+}
+
 private fun resolveAttachmentFile(context: Context, project: Project?, relativePath: String): File? {
     val activeProject = project ?: return null
     if (relativePath.isBlank()) return null
@@ -8009,6 +8098,130 @@ private fun AttachmentChip(
     onRemove: (() -> Unit)?,
 ) {
     val isImage = isImageAttachment(attachment)
+    val isAudio = isAudioAttachment(attachment)
+    val isVideo = isVideoAttachment(attachment)
+    val context = LocalContext.current
+    if (isAudio && project != null) {
+        val audioFile = remember(project.id, project.rootPath, attachment.relativePath, attachment.sizeBytes) {
+            resolveAttachmentFile(context, project, attachment.relativePath)
+        }
+        InlineAudioPlayer(
+            playbackKey = "${project.id}:${attachment.id}:${attachment.relativePath}",
+            audioFile = audioFile,
+            displayName = attachment.displayName,
+            sizeLabel = formatFileSize(attachment.sizeBytes),
+            compact = onRemove != null,
+            onRemove = onRemove,
+        )
+        return
+    }
+    if (isVideo && project != null) {
+        val videoThumb = rememberAttachmentVideoThumbnail(project = project, attachment = attachment)
+        if (onRemove != null) {
+            Surface(
+                modifier = Modifier
+                    .size(72.dp)
+                    .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    if (videoThumb != null) {
+                        Image(
+                            bitmap = videoThumb,
+                            contentDescription = attachment.displayName,
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Videocam, null, Modifier.size(26.dp), tint = PocketOrange)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(26.dp)
+                            .background(Color.Black.copy(alpha = 0.6f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp), tint = Color.White)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(22.dp)
+                            .background(Color.Black.copy(alpha = 0.68f), CircleShape)
+                            .clickable(onClick = onRemove),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Close, stringResource(R.string.ws_remove_attachment), Modifier.size(14.dp), tint = Color.White)
+                    }
+                }
+            }
+            return
+        }
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 200.dp)
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (videoThumb != null) {
+                        Image(
+                            bitmap = videoThumb,
+                            contentDescription = attachment.displayName,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 200.dp),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        Icon(Icons.Default.Videocam, null, Modifier.size(36.dp), tint = Color.White.copy(alpha = 0.8f))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(Color.Black.copy(alpha = 0.65f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.PlayArrow, stringResource(R.string.video_preview_title), Modifier.size(26.dp), tint = Color.White)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Default.Videocam, null, Modifier.size(14.dp), tint = PocketOrange)
+                    Text(
+                        text = attachment.displayName,
+                        modifier = Modifier.weight(1f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${stringResource(R.string.video_attachment)} · ${formatFileSize(attachment.sizeBytes)}",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        return
+    }
     val previewBitmap = if (isImage && project != null) {
         rememberAttachmentImage(
             project = project,
@@ -8104,7 +8317,8 @@ private fun AttachmentChip(
 
     val icon = when {
         isImage -> Icons.Default.Image
-        isAudioAttachment(attachment) -> Icons.Default.Mic
+        isVideo -> Icons.Default.Videocam
+        isAudio -> Icons.Default.Mic
         else -> Icons.Default.Description
     }
     Surface(

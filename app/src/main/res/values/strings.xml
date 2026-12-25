@@ -13,6 +13,7 @@
     <string name="tab_changes">Changes</string>
     <string name="tab_preview">Preview</string>
     <string name="tab_browser">Browser</string>
+    <string name="tab_skills">Skills</string>
 
     <!-- Common Actions -->
     <string name="action_ok">OK</string>

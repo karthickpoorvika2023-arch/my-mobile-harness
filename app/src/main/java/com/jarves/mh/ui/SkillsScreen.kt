@@ -28,7 +28,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -94,6 +100,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private const val CATALOG_BATCH_SIZE = 20
+private const val SKILL_FOLDER_UNFILED = "__unfiled__"
 
 private val featuredDirectoryIds = featuredSkills.map { feature ->
     val path = feature.url.removePrefix("https://github.com/")
@@ -107,6 +114,7 @@ internal fun SkillsScreen(
     projectId: String?,
     onBack: () -> Unit,
     onSkillUninstalled: (String) -> Unit = {},
+    embedded: Boolean = false,
 ) {
     val context = LocalContext.current.applicationContext
     val library = remember(context) { SkillLibrary(context) }
@@ -115,6 +123,15 @@ internal fun SkillsScreen(
     val uriHandler = LocalUriHandler.current
     val focusManager = LocalFocusManager.current
     var installed by remember { mutableStateOf(emptyList<InstalledSkill>()) }
+    var skillFolders by remember { mutableStateOf(emptyList<String>()) }
+    var selectedFolderFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var folderDraftName by remember { mutableStateOf("") }
+    var renamingFolder by remember { mutableStateOf<String?>(null) }
+    var renameDraftName by remember { mutableStateOf("") }
+    var deletingFolder by remember { mutableStateOf<String?>(null) }
+    var movingSkill by remember { mutableStateOf<InstalledSkill?>(null) }
+    var moveNewFolderName by remember { mutableStateOf("") }
     var runtimeAgents by remember { mutableStateOf(emptySet<AgentKind>()) }
     var reaAgents by remember { mutableStateOf(emptySet<AgentKind>()) }
     var reaReady by remember { mutableStateOf(false) }
@@ -148,15 +165,33 @@ internal fun SkillsScreen(
     }
     val installedResults = installed.filter { skill ->
         val feature = featuredSkills.find { it.name == skill.name }
-        matchesSearch(feature?.title.orEmpty(), skill.name, skill.description, feature?.publisher.orEmpty(), skill.source)
+        val matchesText = matchesSearch(
+            feature?.title.orEmpty(),
+            skill.name,
+            skill.description,
+            feature?.publisher.orEmpty(),
+            skill.source,
+            skill.folder.orEmpty(),
+        )
+        val matchesFolder = when (selectedFolderFilter) {
+            null -> true
+            SKILL_FOLDER_UNFILED -> skill.folder == null
+            else -> skill.folder.equals(selectedFolderFilter, ignoreCase = true)
+        }
+        matchesText && matchesFolder
     }
 
     suspend fun refresh() {
         val installer = RuntimeInstaller(context)
         val snapshot = withContext(Dispatchers.IO) {
-            Triple(library.installed(), AgentKind.entries.filter { runCatching { installer.isAgentInstalled(it) }.getOrDefault(false) }.toSet(), rea.skillInstalled())
+            Triple(
+                library.installed() to library.folders(),
+                AgentKind.entries.filter { runCatching { installer.isAgentInstalled(it) }.getOrDefault(false) }.toSet(),
+                rea.skillInstalled(),
+            )
         }
-        installed = snapshot.first
+        installed = snapshot.first.first
+        skillFolders = snapshot.first.second
         runtimeAgents = snapshot.second
         reaReady = snapshot.third
         reaAgents = withContext(Dispatchers.IO) {
@@ -245,44 +280,80 @@ internal fun SkillsScreen(
             })
         }
     }
-    BackHandler { if (!busy) onBack() }
+    if (!embedded) BackHandler { if (!busy) onBack() }
+    val addSkillMenu: @Composable () -> Unit = {
+        Box {
+            TextButton(enabled = !busy, onClick = { showAddMenu = true }) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.skills_add))
+            }
+            DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.skills_github)) },
+                    onClick = { showAddMenu = false; github = true },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.skills_import_zip)) },
+                    onClick = {
+                        showAddMenu = false
+                        zip.launch(arrayOf("application/zip", "application/octet-stream"))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.skills_folder_new)) },
+                    onClick = {
+                        showAddMenu = false
+                        folderDraftName = ""
+                        showCreateFolderDialog = true
+                    },
+                )
+            }
+        }
+    }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.skills_title), fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(enabled = !busy, onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
-                    }
-                },
-                actions = {
-                    Box {
-                        TextButton(enabled = !busy, onClick = { showAddMenu = true }) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.skills_add))
+            if (!embedded) {
+                TopAppBar(
+                    title = { Text(stringResource(R.string.skills_title), fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(enabled = !busy, onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
                         }
-                        DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.skills_github)) },
-                                onClick = { showAddMenu = false; github = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.skills_import_zip)) },
-                                onClick = {
-                                    showAddMenu = false
-                                    zip.launch(arrayOf("application/zip", "application/octet-stream"))
-                                },
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-            )
+                    },
+                    actions = { addSkillMenu() },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                )
+            }
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { insets ->
         Column(Modifier.fillMaxSize().padding(insets).imePadding()) {
+            if (embedded) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 8.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.skills_title),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    IconButton(
+                        enabled = !busy,
+                        onClick = {
+                            folderDraftName = ""
+                            showCreateFolderDialog = true
+                        },
+                    ) {
+                        Icon(Icons.Default.CreateNewFolder, stringResource(R.string.skills_folder_new))
+                    }
+                    addSkillMenu()
+                }
+            }
             TabRow(
                 selectedTabIndex = if (discover) 0 else 1,
                 containerColor = MaterialTheme.colorScheme.background,
@@ -474,10 +545,100 @@ internal fun SkillsScreen(
                             }
                         }
                     } else {
+                        item(key = "skill-folders-bar") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    FilterChip(
+                                        selected = selectedFolderFilter == null,
+                                        onClick = { selectedFolderFilter = null },
+                                        label = { Text("${stringResource(R.string.skills_folder_all)} (${installed.size})") },
+                                    )
+                                    skillFolders.forEach { folder ->
+                                        val count = installed.count { it.folder.equals(folder, ignoreCase = true) }
+                                        FilterChip(
+                                            selected = selectedFolderFilter.equals(folder, ignoreCase = true),
+                                            onClick = {
+                                                selectedFolderFilter = if (selectedFolderFilter.equals(folder, ignoreCase = true)) null else folder
+                                            },
+                                            leadingIcon = { Icon(Icons.Default.Folder, null, Modifier.size(16.dp)) },
+                                            label = { Text("$folder ($count)") },
+                                        )
+                                    }
+                                    val unfiledCount = installed.count { it.folder == null }
+                                    if (unfiledCount > 0 || skillFolders.isNotEmpty()) {
+                                        FilterChip(
+                                            selected = selectedFolderFilter == SKILL_FOLDER_UNFILED,
+                                            onClick = {
+                                                selectedFolderFilter = if (selectedFolderFilter == SKILL_FOLDER_UNFILED) null else SKILL_FOLDER_UNFILED
+                                            },
+                                            label = { Text("${stringResource(R.string.skills_folder_unfiled)} ($unfiledCount)") },
+                                        )
+                                    }
+                                    FilterChip(
+                                        selected = false,
+                                        enabled = !busy,
+                                        onClick = {
+                                            folderDraftName = ""
+                                            showCreateFolderDialog = true
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(16.dp)) },
+                                        label = { Text(stringResource(R.string.skills_folder_new)) },
+                                    )
+                                }
+                                val activeFolder = selectedFolderFilter?.takeIf { it != SKILL_FOLDER_UNFILED }
+                                if (activeFolder != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Default.Folder, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(activeFolder, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                            IconButton(
+                                                enabled = !busy,
+                                                onClick = {
+                                                    renamingFolder = activeFolder
+                                                    renameDraftName = activeFolder
+                                                },
+                                            ) {
+                                                Icon(Icons.Default.Edit, stringResource(R.string.skills_folder_rename), Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                enabled = !busy,
+                                                onClick = { deletingFolder = activeFolder },
+                                            ) {
+                                                Icon(Icons.Default.Delete, stringResource(R.string.skills_folder_delete), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    }
+                                } else if (skillFolders.isNotEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.skills_folder_manage_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                         if (loaded && installedResults.isEmpty()) item {
-                            Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillParentMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
                                 SkillListEmpty(
-                                    if (searchTerms.isEmpty()) R.string.skills_empty else R.string.skills_no_matches,
+                                    when {
+                                        searchTerms.isNotEmpty() -> R.string.skills_no_matches
+                                        selectedFolderFilter != null -> R.string.skills_folder_empty
+                                        else -> R.string.skills_empty
+                                    },
                                     textAlign = TextAlign.Center,
                                 )
                             }
@@ -495,10 +656,15 @@ internal fun SkillsScreen(
                                     else -> R.string.skills_other_project
                                 },
                             )
+                            val folderLabel = skill.folder ?: stringResource(R.string.skills_folder_unfiled)
                             SkillTile(
                                 title = title,
                                 description = skill.description,
-                                detail = if (skill.enabled) scopeLabel else stringResource(R.string.skills_disabled),
+                                detail = buildString {
+                                    append(if (skill.enabled) scopeLabel else stringResource(R.string.skills_disabled))
+                                    append(" · ")
+                                    append(stringResource(R.string.skills_folder_badge, folderLabel))
+                                },
                                 rea = isRea,
                                 onExpand = toggleDetails,
                                 expanded = expanded,
@@ -509,6 +675,10 @@ internal fun SkillsScreen(
                                         enabled = !busy,
                                         skillEnabled = skill.enabled,
                                         onToggleDetails = toggleDetails,
+                                        onMoveFolder = {
+                                            moveNewFolderName = skill.folder.orEmpty()
+                                            movingSkill = skill
+                                        },
                                         onToggleEnabled = {
                                             operation {
                                                 withContext(Dispatchers.IO) {
@@ -538,13 +708,19 @@ internal fun SkillsScreen(
                                 if (isRea && !reaReady) TextButton(
                                     enabled = !busy, onClick = { operation { rea.prepareSkill() } },
                                 ) { Text(stringResource(R.string.skills_setup_required)) }
-                                if (projectId != null) TextButton(enabled = !busy, onClick = {
-                                    operation {
-                                        withContext(Dispatchers.IO) {
-                                            library.configure(skill, if (skill.projectId == null) projectId else null, skill.enabled)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (projectId != null) TextButton(enabled = !busy, onClick = {
+                                        operation {
+                                            withContext(Dispatchers.IO) {
+                                                library.configure(skill, if (skill.projectId == null) projectId else null, skill.enabled)
+                                            }
                                         }
-                                    }
-                                }) { Text(scopeLabel) }
+                                    }) { Text(scopeLabel) }
+                                    TextButton(enabled = !busy, onClick = {
+                                        moveNewFolderName = skill.folder.orEmpty()
+                                        movingSkill = skill
+                                    }) { Text(stringResource(R.string.skills_folder_move)) }
+                                }
                             }
                         }
                     }
@@ -603,6 +779,162 @@ internal fun SkillsScreen(
             dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
+    if (showCreateFolderDialog) AlertDialog(
+        onDismissRequest = { showCreateFolderDialog = false },
+        title = { Text(stringResource(R.string.skills_folder_new)) },
+        text = {
+            OutlinedTextField(
+                value = folderDraftName,
+                onValueChange = { folderDraftName = it.take(40) },
+                label = { Text(stringResource(R.string.skills_folder_name_label)) },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = folderDraftName.isNotBlank() && !busy,
+                onClick = {
+                    val requested = folderDraftName
+                    showCreateFolderDialog = false
+                    operation {
+                        val created = withContext(Dispatchers.IO) { library.createFolder(requested) }
+                        selectedFolderFilter = created
+                        discover = false
+                    }
+                },
+            ) { Text(stringResource(R.string.skills_folder_save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { showCreateFolderDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+        },
+    )
+    renamingFolder?.let { oldName ->
+        AlertDialog(
+            onDismissRequest = { renamingFolder = null },
+            title = { Text(stringResource(R.string.skills_folder_rename)) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraftName,
+                    onValueChange = { renameDraftName = it.take(40) },
+                    label = { Text(stringResource(R.string.skills_folder_name_label)) },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameDraftName.isNotBlank() && !busy,
+                    onClick = {
+                        val target = renameDraftName
+                        renamingFolder = null
+                        operation {
+                            val renamed = withContext(Dispatchers.IO) { library.renameFolder(oldName, target) }
+                            if (selectedFolderFilter.equals(oldName, ignoreCase = true)) {
+                                selectedFolderFilter = renamed
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.skills_folder_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingFolder = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+    deletingFolder?.let { folderName ->
+        AlertDialog(
+            onDismissRequest = { deletingFolder = null },
+            title = { Text(stringResource(R.string.skills_folder_delete)) },
+            text = { Text(stringResource(R.string.skills_folder_delete_confirm, folderName)) },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        deletingFolder = null
+                        operation {
+                            withContext(Dispatchers.IO) { library.deleteFolder(folderName) }
+                            if (selectedFolderFilter.equals(folderName, ignoreCase = true)) {
+                                selectedFolderFilter = null
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingFolder = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+    movingSkill?.let { skill ->
+        AlertDialog(
+            onDismissRequest = { movingSkill = null },
+            title = { Text(stringResource(R.string.skills_folder_move)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = moveNewFolderName,
+                        onValueChange = { moveNewFolderName = it.take(40) },
+                        label = { Text(stringResource(R.string.skills_folder_name_label)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        item {
+                            TextButton(
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    movingSkill = null
+                                    operation { withContext(Dispatchers.IO) { library.setFolder(skill, null) } }
+                                },
+                            ) { Text(stringResource(R.string.skills_folder_unfiled)) }
+                        }
+                        items(skillFolders, key = { it }) { folder ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        movingSkill = null
+                                        operation { withContext(Dispatchers.IO) { library.setFolder(skill, folder) } }
+                                    },
+                                ) {
+                                    Text(folder, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        movingSkill = null
+                                        renamingFolder = folder
+                                        renameDraftName = folder
+                                    },
+                                ) {
+                                    Icon(Icons.Default.Edit, stringResource(R.string.skills_folder_rename), Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = moveNewFolderName.isNotBlank() && !busy,
+                    onClick = {
+                        val target = moveNewFolderName
+                        movingSkill = null
+                        operation {
+                            withContext(Dispatchers.IO) { library.setFolder(skill, target) }
+                        }
+                    },
+                ) { Text(stringResource(R.string.skills_folder_create_and_move)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { movingSkill = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
 }
 
 @Composable
@@ -612,6 +944,7 @@ private fun InstalledSkillMenu(
     enabled: Boolean,
     skillEnabled: Boolean,
     onToggleDetails: () -> Unit,
+    onMoveFolder: () -> Unit,
     onToggleEnabled: () -> Unit,
     onUninstall: () -> Unit,
 ) {
@@ -624,6 +957,10 @@ private fun InstalledSkillMenu(
             DropdownMenuItem(
                 text = { Text(stringResource(if (expanded) R.string.skills_hide_details else R.string.skills_view_details)) },
                 onClick = { menuOpen = false; onToggleDetails() },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.skills_folder_move)) },
+                onClick = { menuOpen = false; onMoveFolder() },
             )
             DropdownMenuItem(
                 text = { Text(stringResource(if (skillEnabled) R.string.skills_disable else R.string.skills_enable)) },

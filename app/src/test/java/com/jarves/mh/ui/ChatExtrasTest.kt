@@ -31,4 +31,12 @@ class ChatExtrasTest {
         assertEquals("1:01:05", formatRecordingDuration(3_665))
         assertEquals("12:00:00", formatRecordingDuration(43_200))
     }
+
+    @Test
+    fun formatPlaybackDuration_formatsMillisSafely() {
+        assertEquals("00:00", formatPlaybackDuration(-500))
+        assertEquals("00:00", formatPlaybackDuration(0))
+        assertEquals("00:07", formatPlaybackDuration(7_900))
+        assertEquals("01:23", formatPlaybackDuration(83_400))
+    }
 }

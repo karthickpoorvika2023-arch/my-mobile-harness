@@ -197,6 +197,12 @@
     <string name="ws_bg_chat_view">View</string>
     <string name="ws_bg_chat_finished">Finished: %1$s</string>
     <string name="ws_chat_queued_bg">Sent to queue — will run after the current background chat finishes.</string>
+    <string name="audio_play">Play audio</string>
+    <string name="audio_pause">Pause audio</string>
+    <string name="audio_playback_failed">Could not play this audio file.</string>
+    <string name="video_attachment">Video</string>
+    <string name="video_preview_title">Video preview</string>
+    <string name="ws_bg_project_banner">%1$s · %2$s is running in background</string>
     <string name="rea_on_phone">On this phone</string>
     <string name="rea_companion">Companion</string>
     <string name="rea_on_phone_help">REA analyzes the selected file on your phone. The first run downloads the REA tools.</string>

@@ -3184,7 +3184,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openProject(project: Project) {
+    private fun isRunningInOtherChat(state: AppUiState): Boolean =
+        state.isRunning && (
+            (state.runningProjectId != null && state.runningProjectId != state.activeProject?.id) ||
+                (state.runningChatId != null && state.runningChatId != state.activeChatId)
+            )
+
+    private fun isRunningInActiveProject(state: AppUiState): Boolean =
+        state.isRunning && (state.runningProjectId == null || state.runningProjectId == state.activeProject?.id)
+
+    fun openBackgroundChat() {
+        val current = _state.value
+        if (!current.isRunning) return
+        val runningProjectId = current.runningProjectId ?: current.activeProject?.id
+        val runningChatId = current.runningChatId
+        if (runningProjectId != null && runningProjectId != current.activeProject?.id) {
+            val targetProject = current.projects.firstOrNull { it.id == runningProjectId } ?: return
+            openProject(targetProject, preferredChatId = runningChatId)
+            return
+        }
+        if (runningChatId != null && runningChatId != current.activeChatId) {
+            switchChat(runningChatId)
+        }
+    }
+
+    fun openProject(project: Project, preferredChatId: String? = null) {
         workspaceGitRefresh++
         _state.update { it.copy(workspaceGitStatus = emptyMap(), workspaceGitDiff = null) }
         val current = _state.value
@@ -3198,9 +3222,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     readOnlyMessages = emptyList(),
                 )
             }
+            if (preferredChatId != null && preferredChatId != current.activeChatId) {
+                switchChat(preferredChatId)
+            }
             return
         }
-        if (current.isRunning || current.projectTerminalRunning || current.androidBuildRunning) {
+        if (current.projectTerminalRunning || current.androidBuildRunning) {
             val chats = preferences.loadProjectChats(project.id).ifEmpty {
                 listOf(ProjectChat(title = str(R.string.vm_main_chat)))
             }
@@ -3215,17 +3242,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        if (current.isRunning) {
+            snapshotRunningChat(current)?.let { snapshot ->
+                backgroundChatSnapshot = snapshot
+                persistBackgroundSnapshot(snapshot)
+            } ?: persistMessages()
+        } else {
+            persistMessages()
+            backgroundChatSnapshot = null
+        }
         configureBridgeRoots(project.id, project.rootPath)
         val terminal = loadProjectTerminal(project)
         val suggestedRoot = if (project.rootPath.isBlank()) detectNestedProjectRoot(project) else null
         val chats = preferences.loadProjectChats(project.id).ifEmpty {
             listOf(ProjectChat(title = str(R.string.vm_main_chat))).also { preferences.saveProjectChats(project.id, it) }
         }
-        val activeChat = chats.first()
-        val saved = preferences.loadMessages(project.id, activeChat.id)
-        val msgs = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")) }
+        val bgForProject = backgroundChatSnapshot?.takeIf { current.isRunning && it.projectId == project.id }
+        val activeChat = when {
+            preferredChatId != null -> chats.firstOrNull { it.id == preferredChatId } ?: chats.first()
+            bgForProject != null -> chats.firstOrNull { it.id == bgForProject.chatId } ?: chats.first()
+            else -> chats.first()
+        }
+        val resumingRun = bgForProject?.takeIf { it.chatId == activeChat.id }
+        if (resumingRun != null) {
+            backgroundChatSnapshot = null
+        }
+        val saved = if (resumingRun != null) emptyList() else preferences.loadMessages(project.id, activeChat.id)
+        val msgs = resumingRun?.messages ?: saved.ifEmpty {
+            listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change."))
+        }
         val androidBuild = loadAndroidBuildRecord(project.id)
-        backgroundChatSnapshot = null
         _state.update {
             it.copy(
                 activeProject = project,
@@ -3237,10 +3283,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 projectChats = chats,
                 activeChatId = activeChat.id,
                 messages = msgs,
-                liveProcess = emptyList(),
-                liveThinking = false,
-                taskStartedAtMillis = null,
-                taskFinishedAtMillis = null,
+                liveProcess = resumingRun?.liveProcess ?: emptyList(),
+                liveThinking = resumingRun?.liveThinking ?: false,
+                activeThinkingBlockId = resumingRun?.activeThinkingBlockId,
+                lastFinishedThinkingBlockId = resumingRun?.lastFinishedThinkingBlockId,
+                taskStartedAtMillis = resumingRun?.taskStartedAtMillis,
+                taskFinishedAtMillis = resumingRun?.taskFinishedAtMillis,
+                workSegmentStartedAtMillis = resumingRun?.workSegmentStartedAtMillis,
+                currentTaskRequest = resumingRun?.currentTaskRequest,
+                pendingApproval = resumingRun?.pendingApproval,
+                activity = resumingRun?.activity ?: it.activity,
+                activeSessionId = if (current.isRunning) resumingRun?.activeSessionId ?: it.activeSessionId else null,
                 changes = emptyList(),
                 workspaceFiles = emptyList(),
                 androidProjectDetected = false,
@@ -3372,7 +3425,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun activateReadOnlyProject() {
-        if (_state.value.isRunning || _state.value.projectTerminalRunning || _state.value.androidBuildRunning) return
+        if (_state.value.projectTerminalRunning || _state.value.androidBuildRunning) return
         val project = _state.value.readOnlyProject ?: return
         closeReadOnlyProject()
         openProject(project)
@@ -3382,9 +3435,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createProject(name: String) {
         if (name.isBlank()) return
-        if (_state.value.isRunning || _state.value.projectTerminalRunning || _state.value.androidBuildRunning) {
+        val current = _state.value
+        if (current.projectTerminalRunning || current.androidBuildRunning) {
             _state.update { it.copy(toastMessage = str(R.string.vm_stop_before_new_project)) }
             return
+        }
+        if (current.isRunning) {
+            snapshotRunningChat(current)?.let { snapshot ->
+                backgroundChatSnapshot = snapshot
+                persistBackgroundSnapshot(snapshot)
+            } ?: persistMessages()
+        } else {
+            persistMessages()
+            backgroundChatSnapshot = null
         }
         val baseSlug = projectSlug(name)
         val usedSlugs = _state.value.projects.mapTo(mutableSetOf()) { it.slug }
@@ -4184,7 +4247,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun snapshotRunningChat(state: AppUiState): ChatRunSnapshot? {
         val project = state.activeProject ?: return null
         val chatId = state.activeChatId ?: return null
-        if (!state.isRunning || (state.runningChatId != null && state.runningChatId != chatId)) return null
+        if (!state.isRunning ||
+            (state.runningProjectId != null && state.runningProjectId != project.id) ||
+            (state.runningChatId != null && state.runningChatId != chatId)
+        ) return null
         return ChatRunSnapshot(
             projectId = state.runningProjectId ?: project.id,
             chatId = chatId,
@@ -5495,9 +5561,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cursor.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 }?.let { declaredSize = cursor.getLong(it) }
             }
         }
-        val mimeType = resolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
-        if (!displayName.contains('.') && mimeType.startsWith("image/")) {
-            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)?.takeIf { it.isNotBlank() } ?: "png"
+        val rawMimeType = resolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+        val extensionLower = displayName.substringAfterLast('.', "").lowercase()
+        val videoMimeByExt = mapOf(
+            "mp4" to "video/mp4",
+            "m4v" to "video/mp4",
+            "mov" to "video/quicktime",
+            "mkv" to "video/x-matroska",
+            "webm" to "video/webm",
+            "avi" to "video/x-msvideo",
+            "3gp" to "video/3gpp",
+        )
+        val mimeType = if (rawMimeType == "application/octet-stream" && extensionLower in videoMimeByExt) {
+            videoMimeByExt.getValue(extensionLower)
+        } else {
+            rawMimeType
+        }
+        if (!displayName.contains('.') && (mimeType.startsWith("image/") || mimeType.startsWith("video/") || mimeType.startsWith("audio/"))) {
+            val fallbackExt = when {
+                mimeType.startsWith("video/") -> "mp4"
+                mimeType.startsWith("audio/") -> "m4a"
+                else -> "png"
+            }
+            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)?.takeIf { it.isNotBlank() } ?: fallbackExt
             displayName = "$displayName.$ext"
         }
         val extension = displayName.substringAfterLast('.', "").lowercase()
@@ -5509,10 +5595,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         val supported = mimeType.startsWith("image/") ||
             mimeType.startsWith("audio/") ||
+            mimeType.startsWith("video/") ||
             mimeType.startsWith("text/") || mimeType == "application/json" || mimeType == "application/xml" ||
-            mimeType.endsWith("+json") || mimeType.endsWith("+xml") || extension in supportedTextExtensions
+            mimeType.endsWith("+json") || mimeType.endsWith("+xml") || extension in supportedTextExtensions ||
+            extension in videoMimeByExt
         require(supported) { str(R.string.vm_attachment_unsupported_type) }
-        require(mimeType.startsWith("audio/") || declaredSize <= MAX_ATTACHMENT_BYTES || declaredSize < 0) {
+        val maxAllowedBytes = if (mimeType.startsWith("video/")) MAX_VIDEO_ATTACHMENT_BYTES else MAX_ATTACHMENT_BYTES
+        require(mimeType.startsWith("audio/") || declaredSize <= maxAllowedBytes || declaredSize < 0) {
             str(R.string.vm_attachment_too_large, displayName)
         }
         return Triple(displayName, declaredSize, mimeType)
@@ -5523,6 +5612,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         destination: File,
         displayName: String,
         unlimitedSize: Boolean = false,
+        maxBytes: Long = MAX_ATTACHMENT_BYTES,
     ): Long {
         var copied = 0L
         try {
@@ -5533,7 +5623,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (count < 0) break
                     copied += count
                     if (!unlimitedSize) {
-                        require(copied <= MAX_ATTACHMENT_BYTES) { str(R.string.vm_attachment_too_large, displayName) }
+                        require(copied <= maxBytes) { str(R.string.vm_attachment_too_large, displayName) }
                     }
                     output.write(buffer, 0, count)
                 }
@@ -5551,7 +5641,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val safeName = sanitizeAttachmentName(displayName)
         val tempFile = File(inbox, "${UUID.randomUUID()}-$safeName")
         resolver.openInputStream(uri)?.buffered()?.use { input ->
-            copyStreamLimited(input, tempFile, displayName)
+            copyStreamLimited(
+                input,
+                tempFile,
+                displayName,
+                unlimitedSize = mimeType.startsWith("audio/"),
+                maxBytes = if (mimeType.startsWith("video/")) MAX_VIDEO_ATTACHMENT_BYTES else MAX_ATTACHMENT_BYTES,
+            )
         } ?: error(str(R.string.vm_read_named_failed, displayName))
         return StagedSharedFile(tempFile, displayName, mimeType)
     }
@@ -5567,6 +5663,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mimeType,
                 input,
                 unlimitedSize = mimeType.startsWith("audio/"),
+                maxBytes = if (mimeType.startsWith("video/")) MAX_VIDEO_ATTACHMENT_BYTES else MAX_ATTACHMENT_BYTES,
             )
         } ?: error(str(R.string.vm_read_named_failed, displayName))
     }
@@ -5578,6 +5675,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mimeType: String,
         input: java.io.InputStream,
         unlimitedSize: Boolean = false,
+        maxBytes: Long = MAX_ATTACHMENT_BYTES,
     ): ChatAttachment {
         val safeName = sanitizeAttachmentName(displayName)
         val root = projectWorkspaceRoot(project).canonicalFile
@@ -5588,7 +5686,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var destination = File(folder, safeName)
         var suffix = 2
         while (destination.exists()) destination = File(folder, "$stem-${suffix++}$safeExtension")
-        val copied = copyStreamLimited(input, destination, displayName, unlimitedSize = unlimitedSize)
+        val copied = copyStreamLimited(input, destination, displayName, unlimitedSize = unlimitedSize, maxBytes = maxBytes)
         return ChatAttachment(
             displayName = displayName.take(120),
             relativePath = destination.relativeTo(root).invariantSeparatorsPath,
@@ -5621,10 +5719,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (prompt.isBlank() && attachments.isEmpty()) return
         if (state.value.isRunning || state.value.androidBuildRunning) {
             val activeChatId = state.value.activeChatId
-            val isDifferentChatRunning = state.value.isRunning &&
-                activeChatId != null &&
-                state.value.runningChatId != null &&
-                state.value.runningChatId != activeChatId
+            val isDifferentChatRunning = state.value.isRunning && (
+                (state.value.runningProjectId != null && state.value.runningProjectId != project.id) ||
+                    (activeChatId != null && state.value.runningChatId != null && state.value.runningChatId != activeChatId)
+                )
             if (isDifferentChatRunning) {
                 val userMsg = ChatMessage(fromUser = true, text = prompt.trim(), attachments = attachments)
                 updateActiveChatTitle(prompt.trim().ifBlank { str(R.string.md_chat_title_attachments) })
@@ -5725,7 +5823,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         alreadyAddedToTranscript: Boolean = false,
     ) {
         val effectiveChatId = targetChatId ?: _state.value.activeChatId
-        if (effectiveChatId != null && _state.value.activeChatId != effectiveChatId) {
+        val isTargetDifferent = (project.id != _state.value.activeProject?.id) ||
+            (effectiveChatId != null && _state.value.activeChatId != effectiveChatId)
+        if (effectiveChatId != null && isTargetDifferent) {
             val saved = preferences.loadMessages(project.id, effectiveChatId)
             val initialMsgs = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")) }
             val requestText = prompt.trim().ifBlank { "Please review the attached files." }
@@ -5879,10 +5979,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(queuedFollowUps = emptyList()) }
             return
         }
-        val project = _state.value.activeProject
-        if (project == null || project.id != next.projectId) {
-            pendingFollowUps.clear()
-            _state.update { it.copy(queuedFollowUps = emptyList()) }
+        val project = _state.value.projects.firstOrNull { it.id == next.projectId }
+            ?: _state.value.activeProject?.takeIf { it.id == next.projectId }
+        if (project == null) {
+            startNextFollowUp()
             return
         }
         _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
@@ -6061,12 +6161,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             antigravityAuthController.invalidateSession(event.reason)
         }
         if (event is RuntimeEvent.SessionFailed && retryWithNextApiKey(event)) return
-        val isBackgroundRun = _state.value.isRunning &&
-            _state.value.runningChatId != null &&
-            _state.value.runningChatId != _state.value.activeChatId &&
-            backgroundChatSnapshot != null
+        val isBackgroundRun = isRunningInOtherChat(_state.value) && backgroundChatSnapshot != null
         if (isBackgroundRun) {
             val snapshot = backgroundChatSnapshot ?: return
+            val isSnapshotActiveProject = snapshot.projectId == _state.value.activeProject?.id
             val synthetic = _state.value.copy(
                 messages = snapshot.messages,
                 liveProcess = snapshot.liveProcess,
@@ -6101,18 +6199,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (terminalEventForActiveSession) {
                 backgroundChatSnapshot = null
                 persistBackgroundSnapshot(updatedSnapshot, includeLiveProcess = false)
-                val finishedChatTitle = _state.value.projectChats
-                    .firstOrNull { it.id == snapshot.chatId }?.title ?: str(R.string.vm_new_chat)
+                val finishedChatTitle = if (isSnapshotActiveProject) {
+                    _state.value.projectChats.firstOrNull { it.id == snapshot.chatId }?.title
+                } else {
+                    preferences.loadProjectChats(snapshot.projectId).firstOrNull { it.id == snapshot.chatId }?.title
+                } ?: str(R.string.vm_new_chat)
+                val finishedLabel = if (isSnapshotActiveProject) {
+                    finishedChatTitle
+                } else {
+                    val projectName = _state.value.projects.firstOrNull { it.id == snapshot.projectId }?.name
+                    if (projectName.isNullOrBlank()) finishedChatTitle else "$projectName · $finishedChatTitle"
+                }
                 _state.update {
                     it.copy(
                         isRunning = false,
                         runningChatId = null,
                         runningProjectId = null,
                         activeSessionId = null,
-                        changes = next.changes,
-                        previewReady = next.previewReady,
-                        previewUrl = next.previewUrl,
-                        toastMessage = next.toastMessage ?: str(R.string.ws_bg_chat_finished, finishedChatTitle),
+                        changes = if (isSnapshotActiveProject) next.changes else it.changes,
+                        previewReady = if (isSnapshotActiveProject) next.previewReady else it.previewReady,
+                        previewUrl = if (isSnapshotActiveProject) next.previewUrl else it.previewUrl,
+                        toastMessage = next.toastMessage ?: str(R.string.ws_bg_chat_finished, finishedLabel),
                     )
                 }
                 activeRuntimeRequest = null
@@ -6129,19 +6236,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(
                         activeSessionId = next.activeSessionId,
-                        changes = next.changes,
-                        previewReady = next.previewReady,
-                        previewUrl = next.previewUrl,
+                        changes = if (isSnapshotActiveProject) next.changes else it.changes,
+                        previewReady = if (isSnapshotActiveProject) next.previewReady else it.previewReady,
+                        previewUrl = if (isSnapshotActiveProject) next.previewUrl else it.previewUrl,
                     )
                 }
                 persistBackgroundSnapshot(updatedSnapshot, includeLiveProcess = true)
             }
             if (event is RuntimeEvent.FilesChanged || event is RuntimeEvent.SessionCompleted) {
-                _state.value.activeProject?.id?.let { projectId ->
-                    if (event is RuntimeEvent.FilesChanged) invalidateFolderMetadata(projectId, event.paths)
-                    touchProject(projectId)
-                }
-                refreshProjectFiles()
+                if (event is RuntimeEvent.FilesChanged) invalidateFolderMetadata(snapshot.projectId, event.paths)
+                touchProject(snapshot.projectId)
+                if (isSnapshotActiveProject) refreshProjectFiles()
             }
             return
         }
@@ -6580,6 +6685,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val ANTIGRAVITY_MODELS_TIMEOUT_MS = 90_000L
         private const val ANTIGRAVITY_MODELS_MAX_AGE_MS = 24 * 60 * 60_000L
         private const val MAX_ATTACHMENT_BYTES = 25L * 1024L * 1024L
+        private const val MAX_VIDEO_ATTACHMENT_BYTES = 200L * 1024L * 1024L
         private const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L * 1024L
         private const val MAX_IMPORTED_PROJECT_BYTES = 8L * 1024L * 1024L * 1024L
         private const val MAX_IMPORTED_ZIP_ENTRIES = 100_000
