@@ -76,6 +76,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import android.content.Intent
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -1145,6 +1146,95 @@ internal fun ShareChatDialog(
             }
         },
         confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+internal fun PinMessageToFolderDialog(
+    message: ChatMessage,
+    folders: List<String>,
+    onDismiss: () -> Unit,
+    onPinToFolder: (String?) -> Unit,
+    onUnpin: () -> Unit,
+) {
+    var draftFolder by remember { mutableStateOf(message.pinFolder.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.PushPin, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(stringResource(R.string.chat_pin_message_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draftFolder,
+                    onValueChange = { draftFolder = it.take(40) },
+                    label = { Text(stringResource(R.string.chat_pin_folder_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        onPinToFolder(null)
+                        onDismiss()
+                    },
+                ) {
+                    Icon(Icons.Default.PushPin, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.chat_pin_folder_general))
+                }
+                if (folders.isNotEmpty()) {
+                    LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
+                        items(folders, key = { it }) { folder ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onPinToFolder(folder)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Default.Folder, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(folder, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (message.pinFolder.equals(folder, ignoreCase = true)) {
+                                    Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (message.isPinned) {
+                    HorizontalDivider()
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            onUnpin()
+                            onDismiss()
+                        },
+                    ) {
+                        Text(stringResource(R.string.chat_unpin), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = draftFolder.isNotBlank(),
+                onClick = {
+                    onPinToFolder(draftFolder)
+                    onDismiss()
+                },
+            ) {
+                Text(stringResource(R.string.chat_pin_create_and_pin))
+            }
+        },
+        dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_cancel))
             }

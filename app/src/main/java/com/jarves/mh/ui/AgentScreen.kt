@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -889,6 +890,7 @@ fun AgentScreen(
                                     AgentKind.ANTIGRAVITY -> "Antigravity"
                                     AgentKind.DEEPSEEK_HARNESS -> "DeepSeek"
                                     AgentKind.CLAUDE_CODE -> "Claude Code"
+                                    AgentKind.CHATGPT -> "ChatGPT"
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -984,6 +986,7 @@ fun AgentScreen(
                                 AgentKind.CLAUDE_CODE -> R.string.agent_title_claude
                                 AgentKind.DEEPSEEK_HARNESS -> R.string.agent_title_deepseek
                                 AgentKind.ANTIGRAVITY -> R.string.agent_title_antigravity
+                                AgentKind.CHATGPT -> R.string.agent_title_chatgpt
                             },
                         )
                         Spacer(Modifier.height(8.dp))
@@ -1025,6 +1028,104 @@ fun AgentScreen(
             item {
                 if (!viewedAgentInstalled || viewedAgent != state.agentKind) {
                     // Installation/selection guidance is shown directly below the tabs.
+                } else if (state.agentKind == AgentKind.CHATGPT) {
+                    var chatGptKeyDraft by remember { mutableStateOf("") }
+                    var showChatGptKey by remember { mutableStateOf(false) }
+                    val hasSavedKey = state.provider.kind == ProviderKind.OPENAI && state.provider.hasSecret
+                    val chatGptModels = listOf("gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o4-mini", "o3-mini")
+                    var selectedChatGptModel by remember(state.provider.model) {
+                        mutableStateOf(
+                            state.provider.takeIf { it.kind == ProviderKind.OPENAI }?.model?.ifBlank { "gpt-4.1" } ?: "gpt-4.1",
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.Key, null, tint = Color(0xFF10A37F), modifier = Modifier.size(20.dp))
+                                Text(stringResource(R.string.agent_title_chatgpt), fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                if (hasSavedKey) {
+                                    Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF10A37F).copy(alpha = 0.14f)) {
+                                        Text(
+                                            text = stringResource(R.string.agent_status_verified),
+                                            color = Color(0xFF10A37F),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.chatgpt_api_key_hint),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 17.sp,
+                            )
+                            OutlinedTextField(
+                                value = chatGptKeyDraft,
+                                onValueChange = { chatGptKeyDraft = it.trim() },
+                                label = { Text("OpenAI API Key (sk-…)") },
+                                placeholder = { Text(if (hasSavedKey) "•••••••••••••••• (saved)" else "sk-...") },
+                                singleLine = true,
+                                visualTransformation = if (showChatGptKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showChatGptKey = !showChatGptKey }) {
+                                        Icon(
+                                            if (showChatGptKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = null,
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                chatGptModels.forEach { m ->
+                                    val active = selectedChatGptModel == m
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (active) Color(0xFF10A37F).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        border = if (active) BorderStroke(1.dp, Color(0xFF10A37F)) else null,
+                                        modifier = Modifier.clickable { selectedChatGptModel = m },
+                                    ) {
+                                        Text(
+                                            text = m,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (active) Color(0xFF10A37F) else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    val profile = ProviderProfile(
+                                        kind = ProviderKind.OPENAI,
+                                        baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+                                        model = selectedChatGptModel,
+                                        hasSecret = hasSavedKey || chatGptKeyDraft.isNotBlank(),
+                                    )
+                                    onSaveProvider(profile, chatGptKeyDraft)
+                                    chatGptKeyDraft = ""
+                                },
+                                enabled = chatGptKeyDraft.isNotBlank() || hasSavedKey,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.chatgpt_connect_save), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 } else if (state.agentKind == AgentKind.ANTIGRAVITY) {
                     AgentAntigravityCard(
                         state = state,

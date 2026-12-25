@@ -309,9 +309,11 @@ import com.jarves.mh.ui.theme.AppThemeMode
 import androidx.compose.material.icons.filled.SmartToy
 import android.media.MediaMetadataRetriever
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.ExtendedFloatingActionButton
 
 private enum class RootScreen(@StringRes val labelRes: Int, val icon: ImageVector) {
@@ -516,6 +518,8 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onCropAttachment = viewModel::cropChatAttachment,
                 onSaveAttachmentCopy = viewModel::saveChatAttachmentCopy,
                 onToggleMessageSaved = viewModel::toggleMessageSaved,
+                onPinMessageToFolder = viewModel::pinMessageToFolder,
+                onUnpinMessage = viewModel::unpinMessage,
                 onSaveMessageToFolder = viewModel::saveMessageToFolder,
                 onRemoveMessageFromSaved = viewModel::removeMessageFromSaved,
                 onCreateSavedFolder = viewModel::createSavedFolder,
@@ -1668,6 +1672,7 @@ private fun toolchainDownloadSummary(selected: Set<DevStack>, agent: AgentKind):
             AgentKind.CLAUDE_CODE -> CLAUDE_RUNTIME_DOWNLOAD_MB
             AgentKind.DEEPSEEK_HARNESS -> DSH_RUNTIME_DOWNLOAD_MB
             AgentKind.ANTIGRAVITY -> AGY_RUNTIME_DOWNLOAD_MB
+            AgentKind.CHATGPT -> 0
         } +
         (if (DevStack.PYTHON in selected) PYTHON_RUNTIME_DOWNLOAD_MB else 0) +
         (if (DevStack.ANDROID in selected) ANDROID_RUNTIME_DOWNLOAD_MB else 0)
@@ -1757,11 +1762,13 @@ private fun AgentChoiceRow(
         AgentKind.CLAUDE_CODE -> Color(0xFFD97757)
         AgentKind.DEEPSEEK_HARNESS -> Color(0xFF4D6BFE)
         AgentKind.ANTIGRAVITY -> Color(0xFF4285F4)
+        AgentKind.CHATGPT -> Color(0xFF10A37F)
     }
     val mark = when (agent) {
         AgentKind.CLAUDE_CODE -> "CC"
         AgentKind.DEEPSEEK_HARNESS -> "DS"
         AgentKind.ANTIGRAVITY -> "AG"
+        AgentKind.CHATGPT -> "GP"
     }
     Row(
         modifier = Modifier
@@ -4560,6 +4567,8 @@ private fun WorkspaceScreen(
     onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
     onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
     onToggleMessageSaved: (String) -> Unit = {},
+    onPinMessageToFolder: (String, String?) -> Unit = { _, _ -> },
+    onUnpinMessage: (String) -> Unit = {},
     onSaveMessageToFolder: (String, String) -> Unit = { _, _ -> },
     onRemoveMessageFromSaved: (String, String) -> Unit = { _, _ -> },
     onCreateSavedFolder: (String) -> Unit = {},
@@ -5056,6 +5065,9 @@ private fun WorkspaceScreen(
                         onCropAttachment = onCropAttachment,
                         onSaveAttachmentCopy = onSaveAttachmentCopy,
                         onToggleMessageSaved = onToggleMessageSaved,
+                        pinnedChatFolders = state.pinnedChatFolders,
+                        onPinMessageToFolder = onPinMessageToFolder,
+                        onUnpinMessage = onUnpinMessage,
                         savedFolders = state.savedFolders,
                         savedMessagesInProject = state.savedMessagesInProject,
                         onSaveMessageToFolder = onSaveMessageToFolder,
@@ -6626,6 +6638,9 @@ private fun ChatTab(
     onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
     onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
     onToggleMessageSaved: (String) -> Unit = {},
+    pinnedChatFolders: List<String> = emptyList(),
+    onPinMessageToFolder: (String, String?) -> Unit = { _, _ -> },
+    onUnpinMessage: (String) -> Unit = {},
     savedFolders: List<String> = emptyList(),
     savedMessagesInProject: List<SavedMessageEntry> = emptyList(),
     onSaveMessageToFolder: (String, String) -> Unit = { _, _ -> },
@@ -6671,6 +6686,7 @@ private fun ChatTab(
     var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteCandidate by remember { mutableStateOf<ChatMessage?>(null) }
     var saveFolderTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var pinTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var shareTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     val voiceRecorder = remember(context) { ChatVoiceRecorder(context) }
     var isRecordingVoice by remember { mutableStateOf(false) }
@@ -6793,6 +6809,15 @@ private fun ChatTab(
             onDismiss = { timingMessage = null },
         )
     }
+    pinTargetMessage?.let { target ->
+        PinMessageToFolderDialog(
+            message = target,
+            folders = pinnedChatFolders,
+            onDismiss = { pinTargetMessage = null },
+            onPinToFolder = { folder -> onPinMessageToFolder(target.id, folder) },
+            onUnpin = { onUnpinMessage(target.id) },
+        )
+    }
     shareTargetMessage?.let { target ->
         ShareChatDialog(
             currentProjectId = project?.id,
@@ -6904,6 +6929,7 @@ private fun ChatTab(
                             onReload = { onReloadMessage(message.id) },
                             onShowTiming = { timingMessage = message },
                             onToggleSave = { saveFolderTarget = message },
+                            onPin = { pinTargetMessage = message },
                             onShare = { shareTargetMessage = message },
                             onDelete = { deleteCandidate = message },
                         )
@@ -6931,6 +6957,7 @@ private fun ChatTab(
                             onReload = { onReloadMessage(message.id) },
                             onShowTiming = { timingMessage = message },
                             onToggleSave = { saveFolderTarget = message },
+                            onPin = { pinTargetMessage = message },
                             onShare = { shareTargetMessage = message },
                             onDelete = { deleteCandidate = message },
                         )
@@ -7385,6 +7412,7 @@ private fun WorkBlockCard(
     onReload: () -> Unit = {},
     onShowTiming: () -> Unit = {},
     onToggleSave: () -> Unit = {},
+    onPin: () -> Unit = {},
     onShare: () -> Unit = {},
     onDelete: () -> Unit = {},
 ) {
@@ -7410,6 +7438,7 @@ private fun WorkBlockCard(
             onReload = onReload,
             onShowTiming = onShowTiming,
             onToggleSave = onToggleSave,
+            onPin = onPin,
             onShare = onShare,
             onDelete = onDelete,
         )
@@ -7789,6 +7818,7 @@ private fun MessageBubble(
     onReload: () -> Unit = {},
     onShowTiming: () -> Unit = {},
     onToggleSave: () -> Unit = {},
+    onPin: () -> Unit = {},
     onShare: () -> Unit = {},
     onDelete: () -> Unit = {},
 ) {
@@ -7863,6 +7893,7 @@ private fun MessageBubble(
             onReload = onReload,
             onShowTiming = onShowTiming,
             onToggleSave = onToggleSave,
+            onPin = onPin,
             onShare = onShare,
             onDelete = onDelete,
         )
@@ -7878,6 +7909,7 @@ private fun MessageActionRow(
     onReload: () -> Unit,
     onShowTiming: () -> Unit,
     onToggleSave: () -> Unit,
+    onPin: () -> Unit = {},
     onShare: () -> Unit = {},
     onDelete: () -> Unit,
 ) {
@@ -7952,6 +7984,47 @@ private fun MessageActionRow(
                     else -> muted
                 },
             )
+        }
+        IconButton(
+            onClick = onPin,
+            enabled = !readOnly,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                imageVector = if (message.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                contentDescription = stringResource(R.string.chat_action_pin),
+                modifier = Modifier.size(17.dp),
+                tint = when {
+                    readOnly -> disabledTint
+                    message.isPinned -> savedTint
+                    else -> muted
+                },
+            )
+        }
+        val pinFolderLabel = message.pinFolder
+        if (message.isPinned && !pinFolderLabel.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = savedTint.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .clickable(enabled = !readOnly, onClick = onPin),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(10.dp), tint = savedTint)
+                    Text(
+                        text = pinFolderLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = savedTint,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         IconButton(
             onClick = onShare,

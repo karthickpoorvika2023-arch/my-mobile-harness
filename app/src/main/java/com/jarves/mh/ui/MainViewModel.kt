@@ -482,7 +482,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.value.activeChatId?.let { preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, projectId, it, id) }
         },
     )
-    private val agentRegistry = AgentRegistry.builtIns(claudeRuntime, dshRuntime, antigravityRuntime)
+    private val chatGptRuntime = com.jarves.mh.runtime.ChatGptRuntimeBridge(
+        application,
+        apiKey = { vault.get(ProviderKind.OPENAI.name) },
+    )
+    private val agentRegistry = AgentRegistry.builtIns(claudeRuntime, dshRuntime, antigravityRuntime, chatGptRuntime)
     private fun activeRuntime(): com.jarves.mh.runtime.RuntimeBridge = agentRegistry.require(_state.value.agentKind).runtime
     private val providerApi = ProviderApiClient(application)
     private fun appUpdater(): AppUpdater = AppUpdater(
@@ -666,6 +670,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch { dshRuntime.events.collect(::onRuntimeEvent) }
         viewModelScope.launch { antigravityRuntime.events.collect(::onRuntimeEvent) }
+        viewModelScope.launch { chatGptRuntime.events.collect(::onRuntimeEvent) }
         viewModelScope.launch {
             antigravityAuthController.state.collect { auth ->
                 val previous = _state.value.antigravityAuth
@@ -2233,6 +2238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         claudeRuntime.configureProjectRoot(projectId, rootPath)
         dshRuntime.configureProjectRoot(projectId, rootPath)
         antigravityRuntime.configureProjectRoot(projectId, rootPath)
+        chatGptRuntime.configureProjectRoot(projectId, rootPath)
     }
 
     init {
@@ -5297,6 +5303,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(projectChats = updatedChats) }
     }
 
+    fun pinMessageToFolder(messageId: String, folderName: String?) {
+        val normalized = folderName?.let(::normalizeSavedFolderName)
+        val current = _state.value
+        val updatedFolders = if (normalized != null) {
+            mergeSavedFolders(current.pinnedChatFolders, normalized)
+        } else {
+            current.pinnedChatFolders
+        }
+        val canonicalFolder = normalized?.let { target ->
+            updatedFolders.firstOrNull { it.equals(target, ignoreCase = true) } ?: target
+        }
+        if (normalized != null) preferences.savePinnedChatFolders(updatedFolders)
+        var changed = false
+        _state.update { state ->
+            val updatedMessages = state.messages.map { message ->
+                if (message.id == messageId) {
+                    changed = true
+                    message.copy(isPinned = true, pinFolder = canonicalFolder)
+                } else message
+            }
+            val label = canonicalFolder ?: str(R.string.chat_pin_folder_general)
+            state.copy(
+                pinnedChatFolders = updatedFolders,
+                messages = if (changed) updatedMessages else state.messages,
+                toastMessage = if (changed) str(R.string.chat_message_pinned_to, label) else state.toastMessage,
+            )
+        }
+        if (changed) persistMessages()
+    }
+
+    fun unpinMessage(messageId: String) {
+        var changed = false
+        _state.update { state ->
+            val updatedMessages = state.messages.map { message ->
+                if (message.id == messageId) {
+                    changed = true
+                    message.copy(isPinned = false, pinFolder = null)
+                } else message
+            }
+            state.copy(
+                messages = if (changed) updatedMessages else state.messages,
+                toastMessage = if (changed) str(R.string.chat_message_unpinned) else state.toastMessage,
+            )
+        }
+        if (changed) persistMessages()
+    }
+
+    fun saveChatGptApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) return
+        vault.put(ProviderKind.OPENAI.name, trimmed)
+        val profile = ProviderProfile(
+            kind = ProviderKind.OPENAI,
+            baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+            model = _state.value.provider.takeIf { it.kind == ProviderKind.OPENAI }?.model ?: ProviderKind.OPENAI.defaultModel,
+            hasSecret = true,
+        )
+        preferences.saveProvider(profile, AgentKind.CHATGPT)
+        _state.update {
+            it.copy(
+                agentKind = AgentKind.CHATGPT,
+                provider = profile,
+                toastMessage = str(R.string.chatgpt_connected),
+            )
+        }
+    }
+
     fun renamePinnedChatFolder(oldName: String, newName: String) {
         val current = _state.value
         val normalized = normalizeSavedFolderName(newName) ?: return
@@ -6005,12 +6078,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val thisChatRunning = activeKey != null && keyToSession.containsKey(activeKey)
         val otherChatRunning = keyToSession.keys.any { it != activeKey }
         val isAntigravity = _state.value.agentKind == AgentKind.ANTIGRAVITY
+        val isChatGpt = _state.value.agentKind == AgentKind.CHATGPT
 
-        // True per-project / per-chat concurrency for Antigravity:
+        // True per-project / per-chat concurrency for Antigravity & ChatGPT:
         // Only queue if THIS exact chat is already busy or a build is running.
         // Never block, queue behind, or stop another running project!
-        if (state.value.androidBuildRunning || thisChatRunning || (!isAntigravity && otherChatRunning)) {
-            if (!isAntigravity && otherChatRunning && !thisChatRunning) {
+        if (state.value.androidBuildRunning || thisChatRunning || (!(isAntigravity || isChatGpt) && otherChatRunning)) {
+            if (!(isAntigravity || isChatGpt) && otherChatRunning && !thisChatRunning) {
                 val userMsg = ChatMessage(fromUser = true, text = prompt.trim(), attachments = attachments)
                 updateActiveChatTitle(prompt.trim().ifBlank { str(R.string.md_chat_title_attachments) })
                 _state.update { it.copy(messages = it.messages + userMsg) }
@@ -6115,6 +6189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val runKey = chatKey(project.id, effectiveChatId)
         val sessionId = UUID.randomUUID().toString()
         val isAntigravity = _state.value.agentKind == AgentKind.ANTIGRAVITY
+        val isChatGpt = _state.value.agentKind == AgentKind.CHATGPT
         val isTargetDifferent = (project.id != _state.value.activeProject?.id) ||
             (_state.value.activeChatId != effectiveChatId)
         val requestText = prompt.trim().ifBlank { "Please review the attached files." }
@@ -6176,6 +6251,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         onConversationId = { id ->
                             preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, project.id, effectiveChatId, id)
                         },
+                    )
+                }
+            } else if (isChatGpt) {
+                viewModelScope.launch {
+                    chatGptRuntime.startSessionWithId(
+                        sessionId = sessionId,
+                        projectId = project.id,
+                        projectSlug = project.slug,
+                        prompt = runtimePrompt,
+                        conversationHistory = messagesForRun,
+                        provider = providerSnapshot,
                     )
                 }
             } else {
@@ -6266,6 +6352,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onConversationId = { id ->
                         preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, project.id, effectiveChatId, id)
                     },
+                )
+            }
+        } else if (isChatGpt) {
+            viewModelScope.launch {
+                chatGptRuntime.startSessionWithId(
+                    sessionId = sessionId,
+                    projectId = project.id,
+                    projectSlug = project.slug,
+                    prompt = runtimePrompt,
+                    conversationHistory = history,
+                    provider = providerSnapshot,
                 )
             }
         } else {

@@ -294,6 +294,7 @@ class AppPreferences(private val context: Context) {
         val kind = when {
             agent == null -> storedKind ?: ProviderKind.ANTHROPIC
             agent == AgentKind.DEEPSEEK_HARNESS && (!hasAgentProfile || legacyClaudeDefaultInDeepSeek) -> ProviderKind.DEEPSEEK
+            agent == AgentKind.CHATGPT -> ProviderKind.OPENAI
             storedKind != null && storedKind in providersForAgent(agent) -> storedKind
             agent == AgentKind.DEEPSEEK_HARNESS -> ProviderKind.DEEPSEEK
             else -> ProviderKind.ANTHROPIC
@@ -550,6 +551,8 @@ class AppPreferences(private val context: Context) {
                 put("workedMillis", m.workedMillis)
                 put("isSaved", m.isSaved)
                 if (!m.savedFolder.isNullOrBlank()) put("savedFolder", m.savedFolder)
+                put("isPinned", m.isPinned)
+                if (!m.pinFolder.isNullOrBlank()) put("pinFolder", m.pinFolder)
                 put("workItems", JSONArray().apply {
                     m.workItems.forEach { item ->
                         put(JSONObject().apply {
@@ -612,6 +615,8 @@ class AppPreferences(private val context: Context) {
                     workedMillis = obj.optLong("workedMillis", 0L),
                     isSaved = obj.optBoolean("isSaved", false),
                     savedFolder = obj.optString("savedFolder", "").takeIf(String::isNotBlank),
+                    isPinned = obj.optBoolean("isPinned", false),
+                    pinFolder = obj.optString("pinFolder", "").takeIf(String::isNotBlank),
                     workItems = obj.optJSONArray("workItems")?.let { workItems ->
                         (0 until workItems.length()).mapNotNull { index ->
                             runCatching {

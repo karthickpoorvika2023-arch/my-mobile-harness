@@ -50,6 +50,15 @@ enum class ProviderKind(
         fixedBaseUrl = true,
         fixedProtocol = true,
     ),
+    OPENAI(
+        "ChatGPT (OpenAI)",
+        "Use your OpenAI API key",
+        ProviderProtocol.OPENAI_CHAT,
+        "https://api.openai.com/v1",
+        "gpt-4.1",
+        fixedBaseUrl = true,
+        fixedProtocol = true,
+    ),
     CUSTOM("Custom API", "Anthropic-compatible endpoint", ProviderProtocol.ANTHROPIC_GATEWAY, "", "", true),
 }
 
@@ -80,6 +89,12 @@ enum class AgentKind(
         "Antigravity CLI",
         "Google's official coding agent · Google account",
         "39.9 MB",
+    ),
+    CHATGPT(
+        "chatgpt",
+        "ChatGPT",
+        "OpenAI API key · instant connect",
+        "0 MB",
     ),
     ;
 
@@ -151,6 +166,7 @@ fun providersForAgent(agent: AgentKind): List<ProviderKind> = when (agent) {
     AgentKind.DEEPSEEK_HARNESS -> ProviderKind.entries.filter { it in DEEPSEEK_HARNESS_PROVIDERS }
     AgentKind.CLAUDE_CODE -> ProviderKind.entries.filterNot { it == ProviderKind.OPENCODE_ZEN }
     AgentKind.ANTIGRAVITY -> emptyList()
+    AgentKind.CHATGPT -> listOf(ProviderKind.OPENAI)
 }
 
 data class ProviderProfile(
@@ -376,6 +392,8 @@ data class ChatMessage(
     val workedMillis: Long = 0L,
     val isSaved: Boolean = false,
     val savedFolder: String? = null,
+    val isPinned: Boolean = false,
+    val pinFolder: String? = null,
 )
 
 data class ChatAttachment(

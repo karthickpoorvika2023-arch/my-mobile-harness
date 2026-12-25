@@ -239,6 +239,13 @@
     <string name="ide_new_terminal">New terminal</string>
     <string name="ide_close_terminal">Close terminal</string>
     <string name="ide_close_file">Close file</string>
+    <string name="chat_action_pin">Pin</string>
+    <string name="chat_pin_message_title">Pin message to folder</string>
+    <string name="chat_message_pinned_to">Pinned to %1$s</string>
+    <string name="chat_message_unpinned">Pin removed</string>
+    <string name="chatgpt_api_key_hint">Paste your OpenAI API key (sk-…) to connect instantly — no browser login needed.</string>
+    <string name="chatgpt_connect_save">Save &amp; Connect</string>
+    <string name="chatgpt_connected">ChatGPT connected with API key</string>
     <string name="rea_on_phone">On this phone</string>
     <string name="rea_companion">Companion</string>
     <string name="rea_on_phone_help">REA analyzes the selected file on your phone. The first run downloads the REA tools.</string>
