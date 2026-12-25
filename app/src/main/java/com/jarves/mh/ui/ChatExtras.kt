@@ -748,23 +748,23 @@ internal object InlineAudioPlaybackManager {
                         runCatching { mp.release() }
                         return@setOnPreparedListener
                     }
-                    durationMs = mp.duration.coerceAtLeast(0)
+                    this@InlineAudioPlaybackManager.durationMs = mp.duration.coerceAtLeast(0)
                     runCatching { mp.start() }
-                        .onSuccess { isPlaying = true }
+                        .onSuccess { this@InlineAudioPlaybackManager.isPlaying = true }
                         .onFailure {
-                            release()
+                            this@InlineAudioPlaybackManager.release()
                             onError()
                         }
                 }
-                setOnCompletionListener {
+                setOnCompletionListener { mp ->
                     if (activeKey == key) {
-                        isPlaying = false
-                        positionMs = 0
-                        runCatching { it.seekTo(0) }
+                        this@InlineAudioPlaybackManager.isPlaying = false
+                        this@InlineAudioPlaybackManager.positionMs = 0
+                        runCatching { mp.seekTo(0) }
                     }
                 }
                 setOnErrorListener { _, _, _ ->
-                    if (activeKey == key) release()
+                    if (activeKey == key) this@InlineAudioPlaybackManager.release()
                     onError()
                     true
                 }
