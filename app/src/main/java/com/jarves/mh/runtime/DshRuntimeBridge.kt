@@ -868,6 +868,12 @@ internal object DshRouteMapper {
                 keyEnv = "DEEPSEEK_API_KEY",
                 defaultModel = model,
             )
+            ProviderKind.OPENAI -> DshRoute(
+                name = "mh-openai",
+                keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
+                defaultModel = model,
+                custom = DshCustomRoute("openai-completions", profile.resolvedBaseUrl),
+            )
             ProviderKind.ANTHROPIC -> DshRoute(
                 name = "mh-anthropic",
                 keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
