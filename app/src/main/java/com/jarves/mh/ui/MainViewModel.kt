@@ -3365,7 +3365,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeProject() {
         workspaceGitRefresh++
         _state.update { it.copy(workspaceGitStatus = emptyMap(), workspaceGitDiff = null) }
-        val active = _state.value.activeProject
+        val current = _state.value
+        val active = current.activeProject
         persistMessages()
         if (current.isRunning || keyToSession.isNotEmpty() || current.projectTerminalRunning || current.androidBuildRunning) {
             _state.update {
