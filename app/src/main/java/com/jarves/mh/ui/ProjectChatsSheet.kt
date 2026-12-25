@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,6 +76,7 @@ internal fun ProjectChatsSheet(
     onCreate: () -> Unit,
     onSwitch: (String) -> Unit,
     allowCreate: Boolean = true,
+    runningChatId: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -134,10 +136,12 @@ internal fun ProjectChatsSheet(
             ) {
                 items(orderedChats, key = { it.id }) { chat ->
                     val selected = chat.id == activeChatId
-                    val subtitle = if (selected) {
-                        stringResource(R.string.ws_current_chat)
-                    } else {
-                        remember(context, configuration, chat.updatedAtMillis) {
+                    val isRunningHere = chat.id == runningChatId
+                    val subtitle = when {
+                        isRunningHere && selected -> "${stringResource(R.string.ws_current_chat)} · ${stringResource(R.string.ws_chat_running_bg)}"
+                        isRunningHere -> stringResource(R.string.ws_chat_running_bg)
+                        selected -> stringResource(R.string.ws_current_chat)
+                        else -> remember(context, configuration, chat.updatedAtMillis) {
                             DateUtils.formatDateTime(
                                 context,
                                 chat.updatedAtMillis,
@@ -170,7 +174,13 @@ internal fun ProjectChatsSheet(
                                 color = colors.onSurfaceVariant,
                             )
                         }
-                        if (selected) {
+                        if (isRunningHere) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.primary,
+                            )
+                        } else if (selected) {
                             Icon(Icons.Default.Check, contentDescription = null, tint = colors.primary)
                         }
                     }

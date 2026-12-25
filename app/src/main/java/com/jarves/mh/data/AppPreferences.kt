@@ -545,6 +545,7 @@ class AppPreferences(private val context: Context) {
                 })
                 put("workedMillis", m.workedMillis)
                 put("isSaved", m.isSaved)
+                if (!m.savedFolder.isNullOrBlank()) put("savedFolder", m.savedFolder)
                 put("workItems", JSONArray().apply {
                     m.workItems.forEach { item ->
                         put(JSONObject().apply {
@@ -606,6 +607,7 @@ class AppPreferences(private val context: Context) {
                     }.orEmpty(),
                     workedMillis = obj.optLong("workedMillis", 0L),
                     isSaved = obj.optBoolean("isSaved", false),
+                    savedFolder = obj.optString("savedFolder", "").takeIf(String::isNotBlank),
                     workItems = obj.optJSONArray("workItems")?.let { workItems ->
                         (0 until workItems.length()).mapNotNull { index ->
                             runCatching {
@@ -627,6 +629,23 @@ class AppPreferences(private val context: Context) {
             runCatching { file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")) }
             emptyList()
         }
+    }
+
+    fun loadSavedFolders(): List<String> {
+        val raw = preferences.getString("saved_message_folders", "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { index ->
+                arr.optString(index).trim().takeIf(String::isNotBlank)
+            }.distinctBy { it.lowercase() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveSavedFolders(folders: List<String>) {
+        val arr = JSONArray()
+        folders.map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }.forEach(arr::put)
+        preferences.edit().putString("saved_message_folders", arr.toString()).apply()
     }
 
     private fun String.toChatTitle(): String {

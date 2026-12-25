@@ -41,7 +41,7 @@ jobs:
       - name: Run unit tests & build onlineDebug APK
         run: |
           chmod +x gradlew
-          ./gradlew testOnlineDebugUnitTest --tests "com.jarves.mh.ui.ImageCropMathTest" assembleOnlineDebug --no-daemon --stacktrace
+          ./gradlew testOnlineDebugUnitTest --tests "com.jarves.mh.ui.ImageCropMathTest" --tests "com.jarves.mh.ui.InAppBrowserUrlTest" --tests "com.jarves.mh.ui.ChatExtrasTest" assembleOnlineDebug --no-daemon --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

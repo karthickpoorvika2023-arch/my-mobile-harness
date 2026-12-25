@@ -38,9 +38,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.res.stringResource
 import com.jarves.mh.R
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -69,24 +71,25 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
     onRunCode: ((String) -> Unit)? = null,
+    onOpenUrl: ((String) -> Unit)? = LocalInAppBrowserOpener.current,
 ) {
     val blocks = remember(markdown) { parseMarkdown(markdown) }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
             when (block) {
-                is MarkdownBlock.Header -> HeaderBlock(block)
+                is MarkdownBlock.Header -> HeaderBlock(block, onOpenUrl)
                 is MarkdownBlock.CodeBlock -> CodeSnippetBlock(block, onRunCode)
-                is MarkdownBlock.BulletItem -> BulletBlock(block, color)
-                is MarkdownBlock.NumberedItem -> NumberedBlock(block, color)
-                is MarkdownBlock.BlockQuote -> QuoteBlock(block)
+                is MarkdownBlock.BulletItem -> BulletBlock(block, color, onOpenUrl)
+                is MarkdownBlock.NumberedItem -> NumberedBlock(block, color, onOpenUrl)
+                is MarkdownBlock.BlockQuote -> QuoteBlock(block, onOpenUrl)
                 is MarkdownBlock.HorizontalRule -> HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
                 is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = formatInlineMarkdown(block.text),
+                        text = formatInlineMarkdown(block.text, onOpenUrl),
                         style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                         color = color,
                     )
@@ -97,14 +100,14 @@ fun MarkdownText(
 }
 
 @Composable
-private fun HeaderBlock(header: MarkdownBlock.Header) {
+private fun HeaderBlock(header: MarkdownBlock.Header, onOpenUrl: ((String) -> Unit)?) {
     val style = when (header.level) {
         1 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, fontSize = 20.sp)
         2 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 17.sp)
         else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
     }
     Text(
-        text = formatInlineMarkdown(header.text),
+        text = formatInlineMarkdown(header.text, onOpenUrl),
         style = style,
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.padding(top = 4.dp),
@@ -112,7 +115,7 @@ private fun HeaderBlock(header: MarkdownBlock.Header) {
 }
 
 @Composable
-private fun BulletBlock(item: MarkdownBlock.BulletItem, color: Color) {
+private fun BulletBlock(item: MarkdownBlock.BulletItem, color: Color, onOpenUrl: ((String) -> Unit)?) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -126,7 +129,7 @@ private fun BulletBlock(item: MarkdownBlock.BulletItem, color: Color) {
                 .background(PocketOrange, CircleShape),
         )
         Text(
-            text = formatInlineMarkdown(item.text),
+            text = formatInlineMarkdown(item.text, onOpenUrl),
             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
             color = color,
             modifier = Modifier.weight(1f),
@@ -135,7 +138,7 @@ private fun BulletBlock(item: MarkdownBlock.BulletItem, color: Color) {
 }
 
 @Composable
-private fun NumberedBlock(item: MarkdownBlock.NumberedItem, color: Color) {
+private fun NumberedBlock(item: MarkdownBlock.NumberedItem, color: Color, onOpenUrl: ((String) -> Unit)?) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
@@ -146,7 +149,7 @@ private fun NumberedBlock(item: MarkdownBlock.NumberedItem, color: Color) {
             modifier = Modifier.padding(end = 6.dp),
         )
         Text(
-            text = formatInlineMarkdown(item.text),
+            text = formatInlineMarkdown(item.text, onOpenUrl),
             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
             color = color,
             modifier = Modifier.weight(1f),
@@ -155,7 +158,7 @@ private fun NumberedBlock(item: MarkdownBlock.NumberedItem, color: Color) {
 }
 
 @Composable
-private fun QuoteBlock(quote: MarkdownBlock.BlockQuote) {
+private fun QuoteBlock(quote: MarkdownBlock.BlockQuote, onOpenUrl: ((String) -> Unit)?) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -172,7 +175,7 @@ private fun QuoteBlock(quote: MarkdownBlock.BlockQuote) {
         )
         Spacer(Modifier.width(10.dp))
         Text(
-            text = formatInlineMarkdown(quote.text),
+            text = formatInlineMarkdown(quote.text, onOpenUrl),
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontStyle = FontStyle.Italic,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -263,13 +266,97 @@ private fun CodeSnippetBlock(block: MarkdownBlock.CodeBlock, onRunCode: ((String
     }
 }
 
+private fun AnnotatedString.Builder.appendLink(
+    label: String,
+    url: String,
+    linkStyle: SpanStyle,
+    onOpenUrl: ((String) -> Unit)?,
+) {
+    val safeUrl = sanitizeClickableUrl(url)
+    if (safeUrl != null && onOpenUrl != null) {
+        pushLink(
+            LinkAnnotation.Clickable(
+                tag = "url",
+                styles = TextLinkStyles(style = linkStyle),
+                linkInteractionListener = { onOpenUrl(safeUrl) },
+            ),
+        )
+        append(label)
+        pop()
+    } else {
+        withStyle(linkStyle) {
+            append(label)
+        }
+    }
+}
+
+private fun findClosingParen(text: String, openParen: Int): Int {
+    var depth = 0
+    for (idx in openParen until text.length) {
+        when (text[idx]) {
+            '(' -> depth++
+            ')' -> {
+                depth--
+                if (depth == 0) return idx
+            }
+        }
+    }
+    return -1
+}
+
 @Composable
-private fun formatInlineMarkdown(text: String): AnnotatedString {
+internal fun rememberLinkifiedPlainText(
+    text: String,
+    linkColor: Color = MaterialTheme.colorScheme.primary,
+    onOpenUrl: ((String) -> Unit)? = LocalInAppBrowserOpener.current,
+): AnnotatedString {
+    val linkStyle = remember(linkColor) {
+        SpanStyle(
+            color = linkColor,
+            textDecoration = TextDecoration.Underline,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+    return remember(text, linkStyle, onOpenUrl) {
+        val ranges = findUrlRanges(text)
+        if (ranges.isEmpty()) {
+            AnnotatedString(text)
+        } else {
+            buildAnnotatedString {
+                var cursor = 0
+                for (range in ranges) {
+                    if (range.first > cursor) {
+                        append(text.substring(cursor, range.first))
+                    }
+                    val url = text.substring(range.first, range.last + 1)
+                    appendLink(label = url, url = url, linkStyle = linkStyle, onOpenUrl = onOpenUrl)
+                    cursor = range.last + 1
+                }
+                if (cursor < text.length) {
+                    append(text.substring(cursor))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun formatInlineMarkdown(
+    text: String,
+    onOpenUrl: ((String) -> Unit)?,
+): AnnotatedString {
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     val codeColor = PocketOrange
     val primaryColor = MaterialTheme.colorScheme.primary
 
-    return remember(text, codeBg, codeColor, primaryColor) {
+    return remember(text, codeBg, codeColor, primaryColor, onOpenUrl) {
+        val linkStyle = SpanStyle(
+            color = primaryColor,
+            textDecoration = TextDecoration.Underline,
+            fontWeight = FontWeight.Medium,
+        )
+        val bareUrlRanges = findUrlRanges(text)
+        val bareUrlByStart = bareUrlRanges.associateBy { it.first }
         buildAnnotatedString {
             var i = 0
             val len = text.length
@@ -364,19 +451,25 @@ private fun formatInlineMarkdown(text: String): AnnotatedString {
                     // Link: [label](url)
                     text[i] == '[' -> {
                         val closeBracket = text.indexOf(']', i + 1)
-                        val openParen = if (closeBracket != -1) text.indexOf('(', closeBracket) else -1
-                        val closeParen = if (openParen == closeBracket + 1) text.indexOf(')', openParen) else -1
+                        val openParen = if (closeBracket != -1 && closeBracket + 1 < len && text[closeBracket + 1] == '(') closeBracket + 1 else -1
+                        val closeParen = if (openParen != -1) findClosingParen(text, openParen) else -1
 
-                        if (closeBracket != -1 && openParen == closeBracket + 1 && closeParen != -1) {
+                        if (closeBracket != -1 && openParen != -1 && closeParen != -1) {
                             val label = text.substring(i + 1, closeBracket)
-                            withStyle(SpanStyle(color = primaryColor, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium)) {
-                                append(label)
-                            }
+                            val targetUrl = text.substring(openParen + 1, closeParen).trim()
+                            appendLink(label = label, url = targetUrl, linkStyle = linkStyle, onOpenUrl = onOpenUrl)
                             i = closeParen + 1
                         } else {
                             append(text[i])
                             i++
                         }
+                    }
+                    // Bare URL: https://... or http://...
+                    bareUrlByStart.containsKey(i) -> {
+                        val urlRange = bareUrlByStart.getValue(i)
+                        val url = text.substring(urlRange.first, urlRange.last + 1)
+                        appendLink(label = url, url = url, linkStyle = linkStyle, onOpenUrl = onOpenUrl)
+                        i = urlRange.last + 1
                     }
                     else -> {
                         append(text[i])

@@ -375,6 +375,7 @@ data class ChatMessage(
     val workItems: List<ActivityItem> = emptyList(),
     val workedMillis: Long = 0L,
     val isSaved: Boolean = false,
+    val savedFolder: String? = null,
 )
 
 data class ChatAttachment(

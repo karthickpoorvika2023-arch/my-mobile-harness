@@ -12,6 +12,7 @@
     <string name="tab_terminal">Terminal</string>
     <string name="tab_changes">Changes</string>
     <string name="tab_preview">Preview</string>
+    <string name="tab_browser">Browser</string>
 
     <!-- Common Actions -->
     <string name="action_ok">OK</string>

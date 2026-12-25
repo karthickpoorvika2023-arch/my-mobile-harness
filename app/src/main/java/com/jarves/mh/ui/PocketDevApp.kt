@@ -130,6 +130,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -320,6 +321,7 @@ private enum class WorkspaceTab(@StringRes val labelRes: Int, val icon: ImageVec
     TERMINAL(R.string.tab_terminal, Icons.Default.Terminal),
     CHANGES(R.string.tab_changes, Icons.Default.Code),
     PREVIEW(R.string.tab_preview, Icons.Default.Preview),
+    BROWSER(R.string.tab_browser, Icons.Default.Language),
 }
 
 @Composable
@@ -493,12 +495,18 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onExportProject = viewModel::exportActiveProject,
                 onReaTarget = viewModel::reaTarget,
                 onAddAttachments = viewModel::addChatAttachments,
+                onAddRecordedAudio = viewModel::addRecordedAudioAttachment,
                 onConsumeSharedPrompt = viewModel::consumePendingSharedPrompt,
                 onRemoveAttachment = viewModel::removePendingAttachment,
                 onOpenAttachment = viewModel::openChatAttachment,
                 onCropAttachment = viewModel::cropChatAttachment,
                 onSaveAttachmentCopy = viewModel::saveChatAttachmentCopy,
                 onToggleMessageSaved = viewModel::toggleMessageSaved,
+                onSaveMessageToFolder = viewModel::saveMessageToFolder,
+                onRemoveMessageFromSaved = viewModel::removeMessageFromSaved,
+                onCreateSavedFolder = viewModel::createSavedFolder,
+                onDeleteSavedFolder = viewModel::deleteSavedFolder,
+                onRefreshSavedMessages = viewModel::refreshSavedMessagesInProject,
                 onDeleteMessage = viewModel::deleteChatMessage,
                 onReloadMessage = viewModel::reloadChatMessage,
                 onBuildAndRunAndroid = viewModel::buildAndRunAndroidApp,
@@ -4521,12 +4529,18 @@ private fun WorkspaceScreen(
     onExportProject: (Uri, ExportSelection) -> Unit,
     onReaTarget: (String) -> ReaTarget?,
     onAddAttachments: (List<Uri>) -> Unit,
+    onAddRecordedAudio: (File) -> Unit = {},
     onConsumeSharedPrompt: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
     onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
     onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
     onToggleMessageSaved: (String) -> Unit = {},
+    onSaveMessageToFolder: (String, String) -> Unit = { _, _ -> },
+    onRemoveMessageFromSaved: (String, String) -> Unit = { _, _ -> },
+    onCreateSavedFolder: (String) -> Unit = {},
+    onDeleteSavedFolder: (String) -> Unit = {},
+    onRefreshSavedMessages: () -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
     onReloadMessage: (String) -> Unit = {},
     onBuildAndRunAndroid: () -> Unit,
@@ -4552,8 +4566,30 @@ private fun WorkspaceScreen(
 ) {
     // Leaving while a terminal command runs asks whether to stop it or keep it running.
     var confirmLeaveTerminal by rememberSaveable { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.CHAT) }
+    var savedBrowserUrl by rememberSaveable { mutableStateOf(DEFAULT_BROWSER_HOME_URL) }
+    val browserController = rememberInAppBrowserController(savedBrowserUrl)
+    LaunchedEffect(browserController.currentUrl) {
+        savedBrowserUrl = browserController.currentUrl
+    }
+    val openInBrowser: (String) -> Unit = { url ->
+        val safeUrl = sanitizeClickableUrl(url)
+        if (safeUrl != null) {
+            if (state.openedFile != null && !state.openedFile.dirty) {
+                onCloseFile()
+            }
+            browserController.openUrl(safeUrl)
+            selectedTab = WorkspaceTab.BROWSER
+        }
+    }
     val requestBack: () -> Unit = {
-        if (state.projectTerminalRunning) confirmLeaveTerminal = true else onBack()
+        if (selectedTab == WorkspaceTab.BROWSER && browserController.goBack()) {
+            // Navigated back inside the in-app browser.
+        } else if (state.projectTerminalRunning) {
+            confirmLeaveTerminal = true
+        } else {
+            onBack()
+        }
     }
     BackHandler(onBack = requestBack)
     state.workspaceGitDiff?.let { WorkspaceGitDiffDialog(it, onCloseGitDiff) }
@@ -4687,8 +4723,8 @@ private fun WorkspaceScreen(
         chatListState.scrollBy(100_000f)
     }
 
-    var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.CHAT) }
     var showChats by rememberSaveable { mutableStateOf(false) }
+    var showSavedFolders by rememberSaveable { mutableStateOf(false) }
     var showAndroidBuild by rememberSaveable { mutableStateOf(false) }
     val activeChat = state.projectChats.firstOrNull { it.id == state.activeChatId }
     val requestAndroidAction: (AndroidAction) -> Unit = { action ->
@@ -4736,28 +4772,47 @@ private fun WorkspaceScreen(
 
     // If a file is open, show the FileViewerScreen on top
     if (state.openedFile != null) {
-        FileViewerScreen(
-            file = state.openedFile,
-            editingAllowed = !state.isRunning && !state.projectTerminalRunning && !state.androidBuildRunning,
-            onClose = {
-                onCloseFile()
-                selectedTab = WorkspaceTab.FILES
-            },
-            onBeginEdit = onBeginFileEdit,
-            onDraftChange = onUpdateFileDraft,
-            onCancelEdit = onCancelFileEdit,
-            onSave = onSaveFile,
-            onReload = onReloadFile,
-            onDismissConflict = onDismissFileConflict,
-        )
+        CompositionLocalProvider(LocalInAppBrowserOpener provides openInBrowser) {
+            FileViewerScreen(
+                file = state.openedFile,
+                editingAllowed = !state.isRunning && !state.projectTerminalRunning && !state.androidBuildRunning,
+                onClose = {
+                    onCloseFile()
+                    selectedTab = WorkspaceTab.FILES
+                },
+                onBeginEdit = onBeginFileEdit,
+                onDraftChange = onUpdateFileDraft,
+                onCancelEdit = onCancelFileEdit,
+                onSave = onSaveFile,
+                onReload = onReloadFile,
+                onDismissConflict = onDismissFileConflict,
+            )
+        }
         return
+    }
+
+    if (showSavedFolders) {
+        LaunchedEffect(Unit) { onRefreshSavedMessages() }
+        SavedFoldersSheet(
+            folders = state.savedFolders,
+            savedEntries = state.savedMessagesInProject,
+            onDismiss = { showSavedFolders = false },
+            onCreateFolder = onCreateSavedFolder,
+            onDeleteFolder = onDeleteSavedFolder,
+            onRemoveSavedMessage = onRemoveMessageFromSaved,
+            onOpenChat = { chatId ->
+                onSwitchChat(chatId)
+                selectedTab = WorkspaceTab.CHAT
+            },
+        )
     }
 
     if (showChats) {
         ProjectChatsSheet(
             chats = state.projectChats,
             activeChatId = state.activeChatId,
-            switchingEnabled = !state.isRunning,
+            switchingEnabled = true,
+            runningChatId = if (state.isRunning) state.runningChatId else null,
             onDismiss = { showChats = false },
             onCreate = {
                 onCreateChat()
@@ -4793,6 +4848,7 @@ private fun WorkspaceScreen(
             dismissButton = { TextButton(onClick = onTerminalCancel) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
+    CompositionLocalProvider(LocalInAppBrowserOpener provides openInBrowser) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -4831,6 +4887,9 @@ private fun WorkspaceScreen(
                             else Icon(Icons.Default.PlayArrow, stringResource(R.string.ws_build_run_android))
                         }
                     }
+                    IconButton(onClick = { showSavedFolders = true }) {
+                        Icon(Icons.Outlined.BookmarkBorder, stringResource(R.string.saved_folder_view))
+                    }
                     ProjectChatsButton(onClick = { showChats = true })
                     if (state.isRunning) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
                 },
@@ -4848,7 +4907,15 @@ private fun WorkspaceScreen(
                             if (tab == WorkspaceTab.TERMINAL) onTerminalOpened()
                         },
                         icon = { Icon(tab.icon, stringResource(tab.labelRes)) },
-                        label = { Text(stringResource(tab.labelRes), fontSize = 10.sp) },
+                        label = {
+                            Text(
+                                stringResource(tab.labelRes),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = MaterialTheme.colorScheme.primary,
                             selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -4861,57 +4928,84 @@ private fun WorkspaceScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (selectedTab) {
-                WorkspaceTab.CHAT -> ChatTab(
-                    state.messages,
-                    state.pendingApproval,
-                    state.liveProcess,
-                    state.isRunning,
-                    onSend,
-                    onStop,
-                    onApproval,
-                    listState = chatListState,
-                    taskStartedAtMillis = state.workSegmentStartedAtMillis ?: state.taskStartedAtMillis,
-                    taskFinishedAtMillis = state.taskFinishedAtMillis,
-                    thinkingActive = state.liveThinking,
-                    agentKind = state.agentKind,
-                    pendingAttachments = state.pendingAttachments,
-                    selectedSkill = selectedSkill,
-                    skillProjectId = state.activeProject?.id,
-                    onSelectSkill = onSelectSkill,
-                    onClearSkill = onClearSkill,
-                    onAttach = {
-                        attachmentLauncher.launch(arrayOf("image/*", "text/*", "application/json", "application/xml"))
-                    },
-                    onAddAttachments = onAddAttachments,
-                    pendingSharedPrompt = state.pendingSharedPrompt,
-                    onConsumeSharedPrompt = onConsumeSharedPrompt,
-                    onTakePhoto = {
-                        runCatching {
-                            val uri = createCameraPhotoUri(context)
-                            pendingPhotoUri = uri.toString()
-                            takePhotoLauncher.launch(uri)
-                        }.onFailure {
-                            pendingPhotoUri = null
-                            Toast.makeText(context, context.getString(R.string.chat_camera_unavailable), Toast.LENGTH_LONG).show()
-                        }
-                    },
-                    onRemoveAttachment = onRemoveAttachment,
-                    onOpenAttachment = onOpenAttachment,
-                    onCropAttachment = onCropAttachment,
-                    onSaveAttachmentCopy = onSaveAttachmentCopy,
-                    onToggleMessageSaved = onToggleMessageSaved,
-                    onDeleteMessage = onDeleteMessage,
-                    onReloadMessage = onReloadMessage,
-                    project = state.activeProject,
-                    onRunInTerminal = { command ->
-                        selectedTab = WorkspaceTab.TERMINAL
-                        onTerminalOpened()
-                        onTerminalPrepare(command)
-                    },
-                    queuedFollowUps = state.queuedFollowUps,
-                    onSteerFollowUp = onSteerFollowUp,
-                    onRemoveFollowUp = onRemoveFollowUp,
-                )
+                WorkspaceTab.CHAT -> {
+                    val isActiveChatRunning = state.isRunning &&
+                        (state.runningChatId == null || state.runningChatId == state.activeChatId)
+                    val backgroundRunningChat = if (
+                        state.isRunning &&
+                        state.runningChatId != null &&
+                        state.runningChatId != state.activeChatId
+                    ) {
+                        state.projectChats.firstOrNull { it.id == state.runningChatId }
+                    } else {
+                        null
+                    }
+                    ChatTab(
+                        state.messages,
+                        state.pendingApproval,
+                        state.liveProcess,
+                        isActiveChatRunning,
+                        onSend,
+                        onStop,
+                        onApproval,
+                        listState = chatListState,
+                        taskStartedAtMillis = state.workSegmentStartedAtMillis ?: state.taskStartedAtMillis,
+                        taskFinishedAtMillis = state.taskFinishedAtMillis,
+                        thinkingActive = state.liveThinking,
+                        agentKind = state.agentKind,
+                        pendingAttachments = state.pendingAttachments,
+                        selectedSkill = selectedSkill,
+                        skillProjectId = state.activeProject?.id,
+                        onSelectSkill = onSelectSkill,
+                        onClearSkill = onClearSkill,
+                        onAttach = {
+                            attachmentLauncher.launch(arrayOf("image/*", "audio/*", "text/*", "application/json", "application/xml"))
+                        },
+                        onAddAttachments = onAddAttachments,
+                        onAddRecordedAudio = onAddRecordedAudio,
+                        pendingSharedPrompt = state.pendingSharedPrompt,
+                        onConsumeSharedPrompt = onConsumeSharedPrompt,
+                        onTakePhoto = {
+                            runCatching {
+                                val uri = createCameraPhotoUri(context)
+                                pendingPhotoUri = uri.toString()
+                                takePhotoLauncher.launch(uri)
+                            }.onFailure {
+                                pendingPhotoUri = null
+                                Toast.makeText(context, context.getString(R.string.chat_camera_unavailable), Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        onRemoveAttachment = onRemoveAttachment,
+                        onOpenAttachment = onOpenAttachment,
+                        onCropAttachment = onCropAttachment,
+                        onSaveAttachmentCopy = onSaveAttachmentCopy,
+                        onToggleMessageSaved = onToggleMessageSaved,
+                        savedFolders = state.savedFolders,
+                        savedMessagesInProject = state.savedMessagesInProject,
+                        onSaveMessageToFolder = onSaveMessageToFolder,
+                        onRemoveMessageFromSaved = { messageId ->
+                            state.activeChatId?.let { chatId -> onRemoveMessageFromSaved(chatId, messageId) }
+                        },
+                        onOpenSavedFolders = { showSavedFolders = true },
+                        onDeleteMessage = onDeleteMessage,
+                        onReloadMessage = onReloadMessage,
+                        project = state.activeProject,
+                        onRunInTerminal = { command ->
+                            selectedTab = WorkspaceTab.TERMINAL
+                            onTerminalOpened()
+                            onTerminalPrepare(command)
+                        },
+                        queuedFollowUps = state.queuedFollowUps.filter {
+                            it.chatId == null || it.chatId == state.activeChatId
+                        },
+                        onSteerFollowUp = onSteerFollowUp,
+                        onRemoveFollowUp = onRemoveFollowUp,
+                        backgroundRunningChatTitle = backgroundRunningChat?.title,
+                        onOpenBackgroundChat = {
+                            backgroundRunningChat?.let { bg -> onSwitchChat(bg.id) }
+                        },
+                    )
+                }
                 WorkspaceTab.FILES -> FilesTab(
                     files = state.workspaceFiles,
                     loading = state.filesLoading,
@@ -4991,8 +5085,10 @@ private fun WorkspaceScreen(
                     onKeepFileChange,
                 )
                 WorkspaceTab.PREVIEW -> PreviewTab(state.previewReady, state.previewUrl)
+                WorkspaceTab.BROWSER -> InAppBrowserTab(browserController)
             }
         }
+    }
     }
 }
 
@@ -6440,6 +6536,7 @@ private fun ChatTab(
     pendingAttachments: List<ChatAttachment>,
     onAttach: () -> Unit,
     onAddAttachments: (List<Uri>) -> Unit = {},
+    onAddRecordedAudio: (File) -> Unit = {},
     pendingSharedPrompt: String? = null,
     onConsumeSharedPrompt: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit,
@@ -6447,6 +6544,11 @@ private fun ChatTab(
     onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
     onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
     onToggleMessageSaved: (String) -> Unit = {},
+    savedFolders: List<String> = emptyList(),
+    savedMessagesInProject: List<SavedMessageEntry> = emptyList(),
+    onSaveMessageToFolder: (String, String) -> Unit = { _, _ -> },
+    onRemoveMessageFromSaved: (String) -> Unit = {},
+    onOpenSavedFolders: () -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
     onReloadMessage: (String) -> Unit = {},
     onRunInTerminal: (String) -> Unit,
@@ -6459,17 +6561,13 @@ private fun ChatTab(
     queuedFollowUps: List<QueuedFollowUp> = emptyList(),
     onSteerFollowUp: (String) -> Unit = {},
     onRemoveFollowUp: (String) -> Unit = {},
+    backgroundRunningChatTitle: String? = null,
+    onOpenBackgroundChat: () -> Unit = {},
     readOnly: Boolean = false,
     readOnlyBlocked: Boolean = false,
     onContinueHere: () -> Unit = {},
 ) {
     val view = LocalView.current
-    // Keep the screen on while the selected agent is working in this chat. Released automatically
-    // when the task finishes or the user leaves the chat tab.
-    DisposableEffect(isRunning) {
-        view.keepScreenOn = isRunning
-        onDispose { view.keepScreenOn = false }
-    }
     val promptState = rememberTextFieldState()
     LaunchedEffect(pendingSharedPrompt) {
         val incoming = pendingSharedPrompt?.trim()
@@ -6489,6 +6587,52 @@ private fun ChatTab(
     var pendingSaveAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteCandidate by remember { mutableStateOf<ChatMessage?>(null) }
+    var saveFolderTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    val voiceRecorder = remember(context) { ChatVoiceRecorder(context) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableStateOf(0L) }
+    DisposableEffect(voiceRecorder) {
+        onDispose { voiceRecorder.cancel() }
+    }
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            recordingSeconds = 0L
+            while (isRecordingVoice) {
+                delay(1_000L)
+                recordingSeconds = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1_000L
+            }
+        }
+    }
+    DisposableEffect(isRunning, isRecordingVoice) {
+        view.keepScreenOn = isRunning || isRecordingVoice
+        onDispose { view.keepScreenOn = false }
+    }
+    val startVoiceRecording: () -> Unit = {
+        voiceRecorder.start().onSuccess {
+            isRecordingVoice = true
+        }.onFailure {
+            Toast.makeText(context, context.getString(R.string.voice_failed), Toast.LENGTH_LONG).show()
+        }
+    }
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startVoiceRecording()
+        else Toast.makeText(context, context.getString(R.string.voice_permission_denied), Toast.LENGTH_LONG).show()
+    }
+    val onMicClicked: () -> Unit = {
+        if (isRecordingVoice) {
+            val recorded = voiceRecorder.stop()
+            isRecordingVoice = false
+            if (recorded != null) onAddRecordedAudio(recorded)
+            else Toast.makeText(context, context.getString(R.string.voice_too_short), Toast.LENGTH_SHORT).show()
+        } else {
+            val hasPerm = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) startVoiceRecording()
+            else recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
     val saveAttachmentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/*"),
     ) { uri ->
@@ -6547,6 +6691,24 @@ private fun ChatTab(
         MessageTimingDialog(
             message = target,
             onDismiss = { timingMessage = null },
+        )
+    }
+    saveFolderTarget?.let { target ->
+        val folderCounts = remember(savedMessagesInProject) {
+            savedMessagesInProject.groupingBy { it.folderName }.eachCount()
+        }
+        SaveToFolderDialog(
+            message = target,
+            folders = savedFolders,
+            folderCounts = folderCounts,
+            onDismiss = { saveFolderTarget = null },
+            onSaveToFolder = { folderName ->
+                onSaveMessageToFolder(target.id, folderName)
+            },
+            onRemoveBookmark = {
+                onRemoveMessageFromSaved(target.id)
+            },
+            onViewFolders = onOpenSavedFolders,
         )
     }
     deleteCandidate?.let { target ->
@@ -6611,7 +6773,7 @@ private fun ChatTab(
                             onCopy = { copyMessageText(message) },
                             onReload = { onReloadMessage(message.id) },
                             onShowTiming = { timingMessage = message },
-                            onToggleSave = { onToggleMessageSaved(message.id) },
+                            onToggleSave = { saveFolderTarget = message },
                             onDelete = { deleteCandidate = message },
                         )
                     } else {
@@ -6630,7 +6792,7 @@ private fun ChatTab(
                             onCopy = { copyMessageText(message) },
                             onReload = { onReloadMessage(message.id) },
                             onShowTiming = { timingMessage = message },
-                            onToggleSave = { onToggleMessageSaved(message.id) },
+                            onToggleSave = { saveFolderTarget = message },
                             onDelete = { deleteCandidate = message },
                         )
                     }
@@ -6722,6 +6884,42 @@ private fun ChatTab(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
+                if (!backgroundRunningChatTitle.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clickable(onClick = onOpenBackgroundChat),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = stringResource(R.string.ws_bg_chat_banner, backgroundRunningChatTitle),
+                                modifier = Modifier.weight(1f),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = stringResource(R.string.ws_bg_chat_view),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
                 if (queuedFollowUps.isNotEmpty()) {
                     Column(
                         Modifier
@@ -6752,10 +6950,14 @@ private fun ChatTab(
                             AttachmentChip(
                                 attachment = attachment,
                                 project = project,
-                                onOpen = if (isImageAttachment(attachment) && project != null) {
-                                    { openImagePreview(attachment, true) }
-                                } else {
-                                    null
+                                onOpen = when {
+                                    isImageAttachment(attachment) && project != null -> {
+                                        { openImagePreview(attachment, true) }
+                                    }
+                                    isAudioAttachment(attachment) && project != null -> {
+                                        { onOpenAttachment(attachment) }
+                                    }
+                                    else -> null
                                 },
                                 onRemove = { onRemoveAttachment(attachment.id) },
                             )
@@ -6794,7 +6996,16 @@ private fun ChatTab(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    if (isRecordingVoice) {
+                        VoiceRecordingBar(
+                            elapsedSeconds = recordingSeconds,
+                            onCancel = {
+                                voiceRecorder.cancel()
+                                isRecordingVoice = false
+                            },
+                            onStopAndAttach = onMicClicked,
+                        )
+                    } else Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -6876,6 +7087,21 @@ private fun ChatTab(
                         )
 
                         Spacer(Modifier.width(4.dp))
+
+                        IconButton(
+                            onClick = onMicClicked,
+                            enabled = pendingAttachments.size < 5,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = stringResource(R.string.voice_record),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        Spacer(Modifier.width(2.dp))
 
                         if (isRunning) {
                             Box(
@@ -7424,7 +7650,10 @@ private fun MessageBubble(
                     SelectionContainer {
                         if (message.fromUser) {
                             Text(
-                                text = message.text,
+                                text = rememberLinkifiedPlainText(
+                                    text = message.text,
+                                    linkColor = MaterialTheme.colorScheme.primary,
+                                ),
                                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
                                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -7561,6 +7790,32 @@ private fun MessageActionRow(
                 },
             )
         }
+        val savedFolderLabel = message.savedFolder
+        if (message.isSaved && !savedFolderLabel.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = savedTint.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .clickable(enabled = !readOnly, onClick = onToggleSave),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(11.dp), tint = savedTint)
+                    Text(
+                        text = savedFolderLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = savedTint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
         IconButton(
             onClick = onDelete,
             enabled = !readOnly,
@@ -7669,6 +7924,15 @@ private fun isImageAttachment(attachment: ChatAttachment): Boolean {
     val pathExt = attachment.relativePath.substringAfterLast('.', "").lowercase(Locale.US)
     val nameExt = attachment.displayName.substringAfterLast('.', "").lowercase(Locale.US)
     return pathExt in attachmentImageExtensions || nameExt in attachmentImageExtensions
+}
+
+private val attachmentAudioExtensions = setOf("m4a", "mp3", "wav", "ogg", "aac", "flac", "3gp")
+
+private fun isAudioAttachment(attachment: ChatAttachment): Boolean {
+    if (attachment.mimeType.startsWith("audio/", ignoreCase = true)) return true
+    val pathExt = attachment.relativePath.substringAfterLast('.', "").lowercase(Locale.US)
+    val nameExt = attachment.displayName.substringAfterLast('.', "").lowercase(Locale.US)
+    return pathExt in attachmentAudioExtensions || nameExt in attachmentAudioExtensions
 }
 
 private fun resolveAttachmentFile(context: Context, project: Project?, relativePath: String): File? {
@@ -7840,6 +8104,7 @@ private fun AttachmentChip(
 
     val icon = when {
         isImage -> Icons.Default.Image
+        isAudioAttachment(attachment) -> Icons.Default.Mic
         else -> Icons.Default.Description
     }
     Surface(
