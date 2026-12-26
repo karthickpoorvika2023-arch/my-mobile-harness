@@ -7070,40 +7070,103 @@ private fun ChatTab(
         )
     }
     Column(Modifier.fillMaxSize().imePadding()) {
-        if (!readOnly) {
-            val barColor = when {
-                tokenStats.percent >= 90 -> MaterialTheme.colorScheme.error
-                tokenStats.percent >= 70 -> androidx.compose.ui.graphics.Color(0xFFF59E0B)
-                else -> MaterialTheme.colorScheme.primary
-            }
+        // Prominent battery/quota-style token bar: starts FULL GREEN -> drains ORANGE (50%+) -> RED (85%+)
+        val remainingTokens = (tokenStats.compactAt - tokenStats.totalTokens).coerceAtLeast(0)
+        val remainingFraction = if (tokenStats.compactAt > 0) {
+            (remainingTokens.toFloat() / tokenStats.compactAt.toFloat()).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val barColor = when {
+            tokenStats.percent >= 85 -> Color(0xFFEF4444)
+            tokenStats.percent >= 50 -> Color(0xFFF97316)
+            else -> Color(0xFF22C55E)
+        }
+        val labelColor = when {
+            tokenStats.percent >= 85 -> Color(0xFFEF4444)
+            tokenStats.percent >= 50 -> Color(0xFFF97316)
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 1.dp,
+            border = BorderStroke(
+                width = 0.5.dp,
+                color = if (tokenStats.percent >= 85) barColor.copy(alpha = 0.6f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { showTokenUsageDialog = true },
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-                    .clickable { showTokenUsageDialog = true },
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Text(
-                    text = stringResource(
-                        R.string.chat_token_usage_bar,
-                        formatTokenCount(tokenStats.totalTokens),
-                        formatTokenCount(tokenStats.compactAt),
-                        tokenStats.percent,
-                        String.format(Locale.US, "%.2f", tokenStats.estimatedCostUsd),
-                    ),
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                )
-                LinearProgressIndicator(
-                    progress = { tokenStats.progress },
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = barColor,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                )
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (tokenStats.percent >= 100) Color(0xFFEF4444).copy(alpha = 0.35f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        ),
+                ) {
+                    val visibleFraction = when {
+                        tokenStats.percent >= 100 -> 1f
+                        remainingFraction < 0.04f -> 0.04f
+                        else -> remainingFraction
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(visibleFraction)
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(barColor),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.chat_token_used_summary,
+                            formatTokenCount(tokenStats.totalTokens),
+                            formatTokenCount(tokenStats.compactAt),
+                            tokenStats.percent,
+                        ),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (tokenStats.percent >= 100) {
+                            stringResource(R.string.chat_token_exhausted)
+                        } else {
+                            stringResource(
+                                R.string.chat_token_remaining_summary,
+                                formatTokenCount(remainingTokens),
+                                String.format(Locale.US, "%.2f", tokenStats.estimatedCostUsd),
+                            )
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = if (tokenStats.percent >= 50) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (tokenStats.percent >= 50) barColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         Box(Modifier.weight(1f)) {
