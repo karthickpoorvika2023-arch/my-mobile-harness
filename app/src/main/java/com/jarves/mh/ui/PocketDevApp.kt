@@ -319,6 +319,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 
 private enum class RootScreen(@StringRes val labelRes: Int, val icon: ImageVector) {
     PROJECTS(R.string.tab_projects, Icons.Default.Folder),
+    CHATGPT(R.string.tab_chatgpt, Icons.Default.AutoAwesome),
     AGENT(R.string.tab_agent, Icons.Default.SmartToy),
     SETTINGS(R.string.tab_settings, Icons.Default.Settings),
 }
@@ -2635,6 +2636,12 @@ private fun RootScreenHost(
                     onPing = viewModel::pingApi,
                     onToggleTheme = viewModel::toggleTheme,
                     onInstallUpdate = viewModel::installAppUpdate,
+                )
+                RootScreen.CHATGPT -> ChatGptScreen(
+                    themeMode = state.themeMode,
+                    getOpenAiApiKey = { viewModel.getSavedApiKey(ProviderKind.OPENAI) },
+                    onSaveOpenAiApiKey = { key -> viewModel.addApiKey(ProviderKind.OPENAI, "OpenAI", key) },
+                    onToggleTheme = viewModel::toggleTheme,
                 )
                 RootScreen.AGENT -> AgentScreen(
                     state = state,
@@ -8163,12 +8170,75 @@ private fun ActivityExpandedDetail(item: ActivityItem?, detail: String) {
 
 @Composable
 private fun compactActivityText(item: ActivityItem): String {
-    val detail = activityDetail(item)
-    // While a model is thinking, show the newest words: the opening of a reasoning block never
-    // changes, so showing it made live thinking look frozen until the next step (#88).
-    val shown = if (item.title == "Think" && !item.isComplete) liveTail(detail, 105)
-    else detail.take(180).replace(Regex("\\s+"), " ").take(105)
-    return "${activityDisplayName(item)} · $shown"
+    return tamilActivitySummary(item)
+}
+
+/**
+ * Formats agent activity steps into concise, natural one-line Tamil status sentences
+ * so the user immediately understands what the agent is doing right now.
+ */
+private fun tamilActivitySummary(item: ActivityItem): String {
+    val rawTitle = item.title.trim()
+    val t = rawTitle.lowercase(Locale.US)
+    val flatDetail = item.detail.replace(Regex("\\s+"), " ").trim()
+    val shortTarget = flatDetail
+        .substringBefore('\n')
+        .let { line ->
+            // Extract concise filename if a path is present
+            if (line.contains('/') && line.length <= 140) {
+                line.substringAfterLast('/').take(48)
+            } else {
+                line.take(65)
+            }
+        }
+        .trim()
+    val isCompleted = t.endsWith("completed") || item.isComplete
+    return when {
+        t == "think" -> if (item.isComplete) {
+            "கோரிக்கையைப் பரிசீலித்து அடுத்த கட்டத்தைத் திட்டமிட்டேன்"
+        } else {
+            val tail = if (flatDetail.isNotBlank()) " — ${liveTail(flatDetail, 60)}" else ""
+            "கோரிக்கையைப் பரிசீலித்து யோசிக்கிறேன்…$tail"
+        }
+        t.startsWith("task stopped") -> "பணி நிறுத்தப்பட்டது"
+        t.startsWith("task completed") -> "பணி வெற்றிகரமாக முடிந்தது"
+        t.contains("waiting") && t.contains("approval") -> "உங்கள் அனுமதிக்காகக் காத்திருக்கிறேன்…"
+        t.contains("approved") -> "அனுமதி கிடைத்தது — தொடர்ந்து செய்கிறேன்"
+        t.contains("rejected") -> "அனுமதி நிராகரிக்கப்பட்டது — வேறு வழியில் தொடர்கிறேன்"
+        t.contains("read") || t.contains("view") || t.contains("open") -> {
+            if (isCompleted) "$shortTarget கோப்பைப் படித்து முடித்தேன்"
+            else "$shortTarget கோப்பைப் படித்துப் பார்க்கிறேன்…"
+        }
+        t.contains("edit") || t.contains("write") || t.contains("patch") || t.contains("replace") || t.contains("update") -> {
+            if (isCompleted) "$shortTarget கோப்பில் மாற்றம் செய்தேன்"
+            else "$shortTarget கோப்பில் மாற்றம் செய்கிறேன்…"
+        }
+        t.contains("bash") || t.contains("command") || t.contains("shell") || t.contains("terminal") || item.isCommand -> {
+            val cmd = flatDetail.take(55)
+            if (isCompleted) "கட்டளையை இயக்கி முடித்தேன்: $cmd"
+            else "கட்டளையை இயக்குகிறேன்: $cmd"
+        }
+        t.contains("grep") || t.contains("glob") || t.contains("search") || t.contains("find") || t.contains("list") -> {
+            if (isCompleted) "கோப்புகளில் தேடி முடித்தேன்: $shortTarget"
+            else "கோப்புகளில் தேடிக்கொண்டிருக்கிறேன்: $shortTarget"
+        }
+        t.contains("web") || t.contains("fetch") || t.contains("browser") -> {
+            if (isCompleted) "இணையத் தகவலைப் பெற்று முடித்தேன்"
+            else "இணையத்தில் தகவல் தேடுகிறேன்…"
+        }
+        t.startsWith("running ") -> {
+            val tool = rawTitle.removePrefix("Running ").trim()
+            "$tool கருவியை இயக்குகிறேன்…"
+        }
+        t.endsWith(" completed") -> {
+            val tool = rawTitle.removeSuffix(" completed").trim()
+            "$tool முடிந்தது${if (shortTarget.isNotBlank()) " — $shortTarget" else ""}"
+        }
+        else -> {
+            if (shortTarget.isNotBlank() && shortTarget != rawTitle) "$rawTitle — $shortTarget"
+            else rawTitle
+        }
+    }
 }
 
 /** The last [max] characters of [text] on one line, with a leading ellipsis when cut. */
@@ -8188,12 +8258,8 @@ private fun activityDetail(item: ActivityItem): String {
 @Composable
 private fun activityHeadline(items: List<ActivityItem>, seconds: Long, thinking: Boolean): String {
     val latest = items.lastOrNull()
-    val thinkLabel = stringResource(R.string.ws_activity_think)
-    if (latest == null) return "$thinkLabel · ${stringResource(R.string.ws_activity_analyzing_request)} · ${formatDuration(seconds)}"
-    if (thinking && latest.title == "Think") return "$thinkLabel · ${liveTail(latest.detail, 100)} · ${formatDuration(seconds)}"
-    val latestName = activityDisplayName(latest)
-    val detail = latest.detail.take(180).replace(Regex("\\s+"), " ").trim().ifBlank { latestName }
-    return "$latestName · ${detail.take(100)} · ${formatDuration(seconds)}"
+    if (latest == null) return "கோரிக்கையைப் பரிசீலித்து அடுத்த கட்டத்தைத் திட்டமிடுகிறேன்… · ${formatDuration(seconds)}"
+    return "${tamilActivitySummary(latest)} · ${formatDuration(seconds)}"
 }
 
 /**
