@@ -213,7 +213,7 @@ private fun renderEditedBitmap(
                 val px = op.rect.toPixelBounds(w, h)
                 paint.style = Paint.Style.FILL
                 paint.color = op.colorArgb
-                canvas.drawRect(px.left.toFloat(), px.top.toFloat(), px.right.toFloat(), px.bottom.toFloat(), paint)
+                canvas.drawRect(px.left.toFloat(), px.top.toFloat(), (px.left + px.width).toFloat(), (px.top + px.height).toFloat(), paint)
             }
             is RedactOperation.BrushStroke -> {
                 if (op.points.size < 2) continue
@@ -239,8 +239,8 @@ private fun renderEditedBitmap(
                 val px = op.rect.toPixelBounds(w, h)
                 val x0 = px.left.coerceIn(0, w - 1)
                 val y0 = px.top.coerceIn(0, h - 1)
-                val x1 = px.right.coerceIn(x0 + 1, w)
-                val y1 = px.bottom.coerceIn(y0 + 1, h)
+                val x1 = (px.left + px.width).coerceIn(x0 + 1, w)
+                val y1 = (px.top + px.height).coerceIn(y0 + 1, h)
                 val blockSize = (min(x1 - x0, y1 - y0) / 8).coerceIn(18, 56)
                 val pixels = IntArray((x1 - x0) * (y1 - y0))
                 srcArgb.getPixels(pixels, 0, x1 - x0, x0, y0, x1 - x0, y1 - y0)
