@@ -193,9 +193,19 @@ internal fun formatChromeLikeUserAgent(rawUserAgent: String): String =
 private fun isInAppAllowedScheme(scheme: String?): Boolean =
     scheme?.lowercase(Locale.US) in setOf("http", "https", "about", "data", "blob")
 
+private fun isLocalPreviewUrl(url: String): Boolean {
+    val host = runCatching { Uri.parse(url).host.orEmpty().lowercase(Locale.US) }.getOrDefault("")
+    return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0"
+}
+
 private fun browserTabLabel(title: String, url: String): String {
     if (title.isNotBlank()) return title
-    val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+    val uri = runCatching { Uri.parse(url) }.getOrNull()
+    val host = uri?.host.orEmpty()
+    if (isLocalPreviewUrl(url)) {
+        val port = uri?.port ?: -1
+        return if (port > 0) "localhost:$port" else "Local Preview"
+    }
     return host.removePrefix("www.").ifBlank { "New tab" }
 }
 
@@ -849,7 +859,10 @@ internal fun rememberInAppBrowserController(initialUrl: String = DEFAULT_BROWSER
 }
 
 @Composable
-internal fun InAppBrowserTab(controller: InAppBrowserController) {
+internal fun InAppBrowserTab(
+    controller: InAppBrowserController,
+    localPreviewUrl: String? = null,
+) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val activeTab = controller.activeTab
@@ -911,11 +924,16 @@ internal fun InAppBrowserTab(controller: InAppBrowserController) {
                                         strokeWidth = 1.5.dp,
                                     )
                                 } else {
+                                    val isLocal = isLocalPreviewUrl(tab.url)
                                     Icon(
                                         imageVector = Icons.Default.Language,
                                         contentDescription = null,
                                         modifier = Modifier.size(13.dp),
-                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = when {
+                                            isLocal -> PocketGreen
+                                            isSelected -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                     )
                                 }
                                 Text(
@@ -949,6 +967,23 @@ internal fun InAppBrowserTab(controller: InAppBrowserController) {
                             contentDescription = stringResource(R.string.ws_browser_new_tab),
                             modifier = Modifier.size(18.dp),
                         )
+                    }
+                    if (!localPreviewUrl.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = PocketGreen.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, PocketGreen.copy(alpha = 0.55f)),
+                            modifier = Modifier.clickable { controller.openLinkInPersistentTab(localPreviewUrl) },
+                        ) {
+                            Text(
+                                text = browserTabLabel("", localPreviewUrl),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PocketGreen,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
 

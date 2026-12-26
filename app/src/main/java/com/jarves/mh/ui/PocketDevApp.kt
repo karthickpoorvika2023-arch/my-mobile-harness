@@ -327,7 +327,6 @@ private enum class WorkspaceTab(@StringRes val labelRes: Int, val icon: ImageVec
     FILES(R.string.tab_files, Icons.Default.Folder),
     TERMINAL(R.string.tab_terminal, Icons.Default.Terminal),
     CHANGES(R.string.tab_changes, Icons.Default.Code),
-    PREVIEW(R.string.tab_preview, Icons.Default.Preview),
     BROWSER(R.string.tab_browser, Icons.Default.Language),
     SKILLS(R.string.tab_skills, Icons.Default.Extension),
 }
@@ -4634,6 +4633,15 @@ private fun WorkspaceScreen(
     var confirmLeaveTerminal by rememberSaveable { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.CHAT) }
     val browserController = rememberInAppBrowserController()
+    var lastAutoOpenedPreviewUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.previewReady, state.previewUrl) {
+        val previewUrl = state.previewUrl?.trim()?.takeIf { state.previewReady && it.isNotBlank() } ?: return@LaunchedEffect
+        if (previewUrl != lastAutoOpenedPreviewUrl) {
+            lastAutoOpenedPreviewUrl = previewUrl
+            browserController.openLinkInPersistentTab(previewUrl)
+            selectedTab = WorkspaceTab.BROWSER
+        }
+    }
     val openInBrowser: (String) -> Unit = { url ->
         val safeUrl = sanitizeClickableUrl(url)
         if (safeUrl != null) {
@@ -5192,8 +5200,10 @@ private fun WorkspaceScreen(
                     onUndoFileChange,
                     onKeepFileChange,
                 )
-                WorkspaceTab.PREVIEW -> PreviewTab(state.previewReady, state.previewUrl)
-                WorkspaceTab.BROWSER -> InAppBrowserTab(browserController)
+                WorkspaceTab.BROWSER -> InAppBrowserTab(
+                    controller = browserController,
+                    localPreviewUrl = state.previewUrl?.takeIf { state.previewReady },
+                )
                 WorkspaceTab.SKILLS -> SkillsScreen(
                     projectId = state.activeProject?.id,
                     onBack = { selectedTab = WorkspaceTab.CHAT },
