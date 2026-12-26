@@ -52,8 +52,13 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,6 +104,9 @@ import com.jarves.mh.R
 import com.jarves.mh.model.AgentKind
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.ui.theme.AppThemeMode
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -108,6 +116,7 @@ private const val CGPT_PREFS = "standalone_chatgpt_chats"
 private const val CGPT_KEY_FOLDERS = "folders_json"
 private const val CGPT_KEY_CHATS = "saved_chats_json"
 private const val CGPT_KEY_MODEL = "selected_model"
+private const val TEMPORARY_FOLDER = "Temporary"
 
 private val STANDALONE_MODELS = listOf(
     "gpt-4o-mini",
@@ -130,6 +139,12 @@ private data class StandaloneMessage(
     val fromUser: Boolean,
     val text: String,
     val attachmentLabel: String? = null,
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val durationMillis: Long? = null,
+    val isPinned: Boolean = false,
+    val pinFolder: String? = null,
+    val isBookmarked: Boolean = false,
+    val bookmarkFolder: String? = null,
 )
 
 private data class SavedStandaloneChat(
@@ -140,6 +155,17 @@ private data class SavedStandaloneChat(
     val messages: List<StandaloneMessage>,
 )
 
+private fun formatChatTime(millis: Long): String =
+    SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(millis))
+
+private fun formatElapsedDuration(ms: Long): String {
+    val secs = (ms / 1000L).coerceAtLeast(0L)
+    return when {
+        secs >= 60L -> "${secs / 60L}m ${secs % 60L}s"
+        else -> "${secs}s"
+    }
+}
+
 private class StandaloneChatStore(context: Context) {
     private val prefs = context.getSharedPreferences(CGPT_PREFS, Context.MODE_PRIVATE)
 
@@ -148,17 +174,18 @@ private class StandaloneChatStore(context: Context) {
         set(value) = prefs.edit().putString(CGPT_KEY_MODEL, value).apply()
 
     fun loadFolders(): List<String> {
-        val raw = prefs.getString(CGPT_KEY_FOLDERS, null) ?: return listOf("General")
+        val raw = prefs.getString(CGPT_KEY_FOLDERS, null) ?: return listOf(TEMPORARY_FOLDER, "General")
         return runCatching {
             val arr = JSONArray(raw)
-            val list = (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf(String::isNotBlank) }.distinctBy { it.lowercase() }
-            if (list.isEmpty()) listOf("General") else list
-        }.getOrDefault(listOf("General"))
+            val list = (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf(String::isNotBlank) }
+            val withTemp = listOf(TEMPORARY_FOLDER) + list.filterNot { it.equals(TEMPORARY_FOLDER, ignoreCase = true) }
+            if (withTemp.size == 1) listOf(TEMPORARY_FOLDER, "General") else withTemp.distinctBy { it.lowercase() }
+        }.getOrDefault(listOf(TEMPORARY_FOLDER, "General"))
     }
 
     fun saveFolders(folders: List<String>) {
         val arr = JSONArray()
-        folders.map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }.forEach(arr::put)
+        (listOf(TEMPORARY_FOLDER) + folders).map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }.forEach(arr::put)
         prefs.edit().putString(CGPT_KEY_FOLDERS, arr.toString()).apply()
     }
 
@@ -176,12 +203,18 @@ private class StandaloneChatStore(context: Context) {
                         fromUser = m.optBoolean("fromUser"),
                         text = m.optString("text"),
                         attachmentLabel = m.optString("attachmentLabel").takeIf(String::isNotBlank),
+                        timestampMillis = m.optLong("timestampMillis", System.currentTimeMillis()),
+                        durationMillis = m.optLong("durationMillis", -1L).takeIf { it >= 0L },
+                        isPinned = m.optBoolean("isPinned", false),
+                        pinFolder = m.optString("pinFolder").takeIf(String::isNotBlank),
+                        isBookmarked = m.optBoolean("isBookmarked", false),
+                        bookmarkFolder = m.optString("bookmarkFolder").takeIf(String::isNotBlank),
                     )
                 }
                 SavedStandaloneChat(
                     id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
                     title = obj.optString("title").ifBlank { "Chat" },
-                    folder = obj.optString("folder").ifBlank { "General" },
+                    folder = obj.optString("folder").ifBlank { TEMPORARY_FOLDER },
                     updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                     messages = msgs,
                 )
@@ -199,7 +232,13 @@ private class StandaloneChatStore(context: Context) {
                         .put("id", m.id)
                         .put("fromUser", m.fromUser)
                         .put("text", m.text)
-                        .put("attachmentLabel", m.attachmentLabel.orEmpty()),
+                        .put("attachmentLabel", m.attachmentLabel.orEmpty())
+                        .put("timestampMillis", m.timestampMillis)
+                        .put("durationMillis", m.durationMillis ?: -1L)
+                        .put("isPinned", m.isPinned)
+                        .put("pinFolder", m.pinFolder.orEmpty())
+                        .put("isBookmarked", m.isBookmarked)
+                        .put("bookmarkFolder", m.bookmarkFolder.orEmpty()),
                 )
             }
             arr.put(
@@ -242,9 +281,8 @@ internal fun ChatGptScreen(
     var folders by remember { mutableStateOf(store.loadFolders()) }
     var savedChats by remember { mutableStateOf(store.loadChats()) }
     var selectedModel by remember { mutableStateOf(store.selectedModel) }
-    var activeSavedChatId by remember { mutableStateOf<String?>(null) }
-    var activeSavedFolder by remember { mutableStateOf<String?>(null) }
-    var temporaryMode by remember { mutableStateOf(false) }
+    var activeChatId by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    var activeChatFolder by remember { mutableStateOf(TEMPORARY_FOLDER) }
 
     val messages = remember { mutableStateListOf<StandaloneMessage>() }
     var promptDraft by remember { mutableStateOf("") }
@@ -256,6 +294,9 @@ internal fun ChatGptScreen(
     var showMenuDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var bookmarkTargetMsgId by remember { mutableStateOf<String?>(null) }
+    var pinTargetMsgId by remember { mutableStateOf<String?>(null) }
+    var timingTargetMsg by remember { mutableStateOf<StandaloneMessage?>(null) }
     var showKeyDialog by remember { mutableStateOf(false) }
     var apiKeyDraft by remember { mutableStateOf(getOpenAiApiKey()) }
     var saveFolderDraft by remember { mutableStateOf("") }
@@ -285,13 +326,35 @@ internal fun ChatGptScreen(
     }
 
     val activeAgentLabel = STANDALONE_AGENT_OPTIONS.firstOrNull { it.first == activeAgent }?.second ?: "AI"
+    val isInTemporaryFolder = activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
     val headerLabel = when (activeAgent) {
-        AgentKind.CHATGPT -> if (temporaryMode) "ChatGPT · $selectedModel · Temp" else "ChatGPT · $selectedModel"
-        AgentKind.ANTIGRAVITY -> {
-            val short = antigravityModel.substringAfterLast('/').ifBlank { "Antigravity" }
-            if (temporaryMode) "$short · Temp" else short
+        AgentKind.CHATGPT -> if (isInTemporaryFolder) "ChatGPT · $selectedModel" else "ChatGPT · $activeChatFolder"
+        AgentKind.ANTIGRAVITY -> antigravityModel.substringAfterLast('/').ifBlank { "Antigravity" }
+        else -> activeAgentLabel
+    }
+
+    fun persistCurrentChat(targetFolder: String = activeChatFolder, showToast: Boolean = false) {
+        if (messages.isEmpty()) return
+        val cleanFolder = targetFolder.trim().ifBlank { TEMPORARY_FOLDER }
+        if (folders.none { it.equals(cleanFolder, ignoreCase = true) }) {
+            folders = (folders + cleanFolder).distinctBy { it.lowercase() }
+            store.saveFolders(folders)
         }
-        else -> if (temporaryMode) "$activeAgentLabel · Temp" else activeAgentLabel
+        val firstUser = messages.firstOrNull { it.fromUser }?.text?.trim().orEmpty()
+        val title = firstUser.replace(Regex("\\s+"), " ").take(42).ifBlank { "Chat" }
+        val entry = SavedStandaloneChat(
+            id = activeChatId,
+            title = title,
+            folder = cleanFolder,
+            updatedAt = System.currentTimeMillis(),
+            messages = messages.toList(),
+        )
+        savedChats = (listOf(entry) + savedChats.filterNot { it.id == activeChatId }).sortedByDescending { it.updatedAt }
+        store.saveChats(savedChats)
+        activeChatFolder = cleanFolder
+        if (showToast) {
+            Toast.makeText(context, "Saved to $cleanFolder", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun startNewChat() {
@@ -302,39 +365,11 @@ internal fun ChatGptScreen(
         messages.clear()
         pendingAttachmentLabel = null
         promptDraft = ""
-        activeSavedChatId = null
-        activeSavedFolder = null
+        activeChatId = UUID.randomUUID().toString()
+        activeChatFolder = TEMPORARY_FOLDER
     }
 
-    fun saveCurrentChatToFolder(folderName: String) {
-        if (messages.isEmpty()) {
-            Toast.makeText(context, "Nothing to save yet", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val cleanFolder = folderName.trim().ifBlank { "General" }
-        if (folders.none { it.equals(cleanFolder, ignoreCase = true) }) {
-            folders = (folders + cleanFolder).distinctBy { it.lowercase() }
-            store.saveFolders(folders)
-        }
-        val chatId = activeSavedChatId ?: UUID.randomUUID().toString()
-        val firstUser = messages.firstOrNull { it.fromUser }?.text?.trim().orEmpty()
-        val title = firstUser.replace(Regex("\\s+"), " ").take(42).ifBlank { "Saved chat" }
-        val entry = SavedStandaloneChat(
-            id = chatId,
-            title = title,
-            folder = cleanFolder,
-            updatedAt = System.currentTimeMillis(),
-            messages = messages.toList(),
-        )
-        savedChats = (listOf(entry) + savedChats.filterNot { it.id == chatId }).sortedByDescending { it.updatedAt }
-        store.saveChats(savedChats)
-        activeSavedChatId = chatId
-        activeSavedFolder = cleanFolder
-        temporaryMode = false
-        Toast.makeText(context, "Saved to $cleanFolder", Toast.LENGTH_SHORT).show()
-    }
-
-    fun sendMessage(overrideText: String? = null) {
+    fun sendMessage(overrideText: String? = null, appendUserBubble: Boolean = true) {
         val text = (overrideText ?: promptDraft).trim()
         val attLabel = pendingAttachmentLabel
         if (text.isBlank() && attLabel == null) return
@@ -344,12 +379,22 @@ internal fun ChatGptScreen(
             return
         }
         errorMessage = null
-        val userMsg = StandaloneMessage(fromUser = true, text = text, attachmentLabel = attLabel)
-        messages.add(userMsg)
+        if (appendUserBubble) {
+            messages.add(
+                StandaloneMessage(
+                    fromUser = true,
+                    text = text,
+                    attachmentLabel = attLabel,
+                    timestampMillis = System.currentTimeMillis(),
+                ),
+            )
+            promptDraft = ""
+            pendingAttachmentLabel = null
+            persistCurrentChat()
+        }
         val assistantMsgId = UUID.randomUUID().toString()
-        val historyForAgent = messages.dropLast(1).map { ChatMessage(fromUser = it.fromUser, text = it.text) }
-        promptDraft = ""
-        pendingAttachmentLabel = null
+        val startedAt = System.currentTimeMillis()
+        val historyForAgent = messages.map { ChatMessage(fromUser = it.fromUser, text = it.text) }
         isSending = true
         liveStatus = "யோசிக்கிறேன்…"
 
@@ -362,22 +407,57 @@ internal fun ChatGptScreen(
                         val existing = messages[idx]
                         messages[idx] = existing.copy(text = existing.text + delta)
                     } else {
-                        messages.add(StandaloneMessage(id = assistantMsgId, fromUser = false, text = delta))
+                        messages.add(
+                            StandaloneMessage(
+                                id = assistantMsgId,
+                                fromUser = false,
+                                text = delta,
+                                timestampMillis = System.currentTimeMillis(),
+                            ),
+                        )
                     }
                 }
                 if (!error.isNullOrBlank()) {
                     errorMessage = error
                 }
                 if (done) {
+                    val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(100L)
+                    val idx = messages.indexOfFirst { it.id == assistantMsgId }
+                    if (idx >= 0) {
+                        messages[idx] = messages[idx].copy(durationMillis = elapsed)
+                    }
                     isSending = false
                     liveStatus = null
-                    val existingId = activeSavedChatId
-                    val existingFolder = activeSavedFolder
-                    if (!temporaryMode && existingId != null && existingFolder != null) {
-                        saveCurrentChatToFolder(existingFolder)
-                    }
+                    // Always auto-save into current folder (defaults to "Temporary" so user can delete anytime!)
+                    persistCurrentChat(activeChatFolder)
                 }
             }
+        }
+    }
+
+    fun reloadMessage(msg: StandaloneMessage) {
+        if (isSending) return
+        val idx = messages.indexOfFirst { it.id == msg.id }
+        if (idx < 0) return
+        if (msg.fromUser) {
+            // Drop everything after this user message and regenerate
+            while (messages.size > idx + 1) messages.removeAt(messages.lastIndex)
+            sendMessage(overrideText = msg.text, appendUserBubble = false)
+        } else {
+            val prevUserIdx = (idx - 1 downTo 0).firstOrNull { messages[it].fromUser } ?: return
+            val promptText = messages[prevUserIdx].text
+            while (messages.size > prevUserIdx + 1) messages.removeAt(messages.lastIndex)
+            sendMessage(overrideText = promptText, appendUserBubble = false)
+        }
+    }
+
+    fun shareMessageText(msg: StandaloneMessage) {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, msg.text)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(sendIntent, "Share message"))
         }
     }
 
@@ -387,8 +467,38 @@ internal fun ChatGptScreen(
     val surfaceColor = if (isDark) Color(0xFF1C1C1F) else Color(0xFFF3F4F6)
     val chatGptBlue = Color(0xFF2563EB)
 
-    // Saved Chats & Folders drawer dialog
+    // Message timing dialog
+    timingTargetMsg?.let { target ->
+        AlertDialog(
+            onDismissRequest = { timingTargetMsg = null },
+            title = { Text("Message timing") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Time: ${formatChatTime(target.timestampMillis)}", fontSize = 14.sp)
+                    target.durationMillis?.let { dur ->
+                        Text("Response time: ${formatElapsedDuration(dur)}", fontSize = 14.sp)
+                    }
+                    Text(
+                        "Sender: ${if (target.fromUser) "You" else activeAgentLabel}",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Folder: $activeChatFolder",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { timingTargetMsg = null }) { Text(stringResource(R.string.action_close)) }
+            },
+        )
+    }
+
+    // Saved Chats & Folders drawer dialog (with Temporary folder + Clear All!)
     if (showMenuDialog) {
+        val tempCount = savedChats.count { it.folder.equals(TEMPORARY_FOLDER, ignoreCase = true) }
         AlertDialog(
             onDismissRequest = { showMenuDialog = false },
             title = {
@@ -422,9 +532,17 @@ internal fun ChatGptScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("New chat", maxLines = 1)
                         }
-                        if (activeAgent == AgentKind.CHATGPT) {
-                            OutlinedButton(onClick = { showKeyDialog = true }) {
-                                Text("API Key", maxLines = 1)
+                        if (tempCount > 0) {
+                            OutlinedButton(onClick = {
+                                savedChats = savedChats.filterNot { it.folder.equals(TEMPORARY_FOLDER, ignoreCase = true) }
+                                store.saveChats(savedChats)
+                                if (activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)) {
+                                    messages.clear()
+                                    activeChatId = UUID.randomUUID().toString()
+                                }
+                                Toast.makeText(context, "Temporary chats cleared", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Clear Temp", maxLines = 1, fontSize = 12.sp)
                             }
                         }
                     }
@@ -484,7 +602,7 @@ internal fun ChatGptScreen(
                     }
                     if (visibleChats.isEmpty()) {
                         Text(
-                            "No saved chats yet. Tap the bookmark icon inside a chat to save it to a folder.",
+                            "No chats in this folder yet.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -493,13 +611,12 @@ internal fun ChatGptScreen(
                             items(visibleChats, key = { it.id }) { saved ->
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (saved.id == activeSavedChatId) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    color = if (saved.id == activeChatId) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                     modifier = Modifier.fillMaxWidth().clickable {
                                         messages.clear()
                                         messages.addAll(saved.messages)
-                                        activeSavedChatId = saved.id
-                                        activeSavedFolder = saved.folder
-                                        temporaryMode = false
+                                        activeChatId = saved.id
+                                        activeChatFolder = saved.folder
                                         showMenuDialog = false
                                     },
                                 ) {
@@ -509,15 +626,16 @@ internal fun ChatGptScreen(
                                     ) {
                                         Column(Modifier.weight(1f)) {
                                             Text(saved.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text(saved.folder, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("${saved.folder} · ${formatChatTime(saved.updatedAt)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         IconButton(
                                             onClick = {
                                                 savedChats = savedChats.filterNot { it.id == saved.id }
                                                 store.saveChats(savedChats)
-                                                if (activeSavedChatId == saved.id) {
-                                                    activeSavedChatId = null
-                                                    activeSavedFolder = null
+                                                if (activeChatId == saved.id) {
+                                                    messages.clear()
+                                                    activeChatId = UUID.randomUUID().toString()
+                                                    activeChatFolder = TEMPORARY_FOLDER
                                                 }
                                             },
                                             modifier = Modifier.size(28.dp),
@@ -537,11 +655,15 @@ internal fun ChatGptScreen(
         )
     }
 
-    // Save current chat to folder dialog (explicit user choice)
-    if (showSaveDialog) {
+    // Save chat OR bookmark specific message to folder dialog
+    if (showSaveDialog || bookmarkTargetMsgId != null) {
+        val targetMsgId = bookmarkTargetMsgId
         AlertDialog(
-            onDismissRequest = { showSaveDialog = false },
-            title = { Text("Save chat to folder") },
+            onDismissRequest = {
+                showSaveDialog = false
+                bookmarkTargetMsgId = null
+            },
+            title = { Text(if (targetMsgId != null) "Bookmark message to folder" else "Save chat to folder") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Pick an existing folder or create a new one:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -551,10 +673,17 @@ internal fun ChatGptScreen(
                     ) {
                         folders.forEach { folder ->
                             FilterChip(
-                                selected = activeSavedFolder.equals(folder, ignoreCase = true),
+                                selected = activeChatFolder.equals(folder, ignoreCase = true),
                                 onClick = {
-                                    saveCurrentChatToFolder(folder)
+                                    if (targetMsgId != null) {
+                                        val idx = messages.indexOfFirst { it.id == targetMsgId }
+                                        if (idx >= 0) {
+                                            messages[idx] = messages[idx].copy(isBookmarked = true, bookmarkFolder = folder)
+                                        }
+                                    }
+                                    persistCurrentChat(folder, showToast = true)
                                     showSaveDialog = false
+                                    bookmarkTargetMsgId = null
                                 },
                                 label = { Text(folder, fontSize = 12.sp) },
                             )
@@ -573,14 +702,101 @@ internal fun ChatGptScreen(
                 TextButton(
                     enabled = saveFolderDraft.isNotBlank(),
                     onClick = {
-                        saveCurrentChatToFolder(saveFolderDraft)
+                        val clean = saveFolderDraft.trim()
+                        if (targetMsgId != null) {
+                            val idx = messages.indexOfFirst { it.id == targetMsgId }
+                            if (idx >= 0) {
+                                messages[idx] = messages[idx].copy(isBookmarked = true, bookmarkFolder = clean)
+                            }
+                        }
+                        persistCurrentChat(clean, showToast = true)
                         saveFolderDraft = ""
                         showSaveDialog = false
+                        bookmarkTargetMsgId = null
                     },
                 ) { Text("Create & Save") }
             },
             dismissButton = {
-                TextButton(onClick = { showSaveDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = {
+                    showSaveDialog = false
+                    bookmarkTargetMsgId = null
+                }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
+    // Pin specific message to folder dialog
+    pinTargetMsgId?.let { targetId ->
+        val targetMsg = messages.firstOrNull { it.id == targetId }
+        AlertDialog(
+            onDismissRequest = { pinTargetMsgId = null },
+            title = { Text("Pin message to folder") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        folders.forEach { folder ->
+                            FilterChip(
+                                selected = targetMsg?.pinFolder.equals(folder, ignoreCase = true),
+                                onClick = {
+                                    val idx = messages.indexOfFirst { it.id == targetId }
+                                    if (idx >= 0) {
+                                        messages[idx] = messages[idx].copy(isPinned = true, pinFolder = folder)
+                                        persistCurrentChat(activeChatFolder)
+                                    }
+                                    pinTargetMsgId = null
+                                    Toast.makeText(context, "Pinned to $folder", Toast.LENGTH_SHORT).show()
+                                },
+                                label = { Text(folder, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = saveFolderDraft,
+                        onValueChange = { saveFolderDraft = it },
+                        label = { Text("New folder name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = saveFolderDraft.isNotBlank(),
+                    onClick = {
+                        val clean = saveFolderDraft.trim()
+                        if (folders.none { it.equals(clean, ignoreCase = true) }) {
+                            folders = folders + clean
+                            store.saveFolders(folders)
+                        }
+                        val idx = messages.indexOfFirst { it.id == targetId }
+                        if (idx >= 0) {
+                            messages[idx] = messages[idx].copy(isPinned = true, pinFolder = clean)
+                            persistCurrentChat(activeChatFolder)
+                        }
+                        saveFolderDraft = ""
+                        pinTargetMsgId = null
+                        Toast.makeText(context, "Pinned to $clean", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("Create & Pin") }
+            },
+            dismissButton = {
+                Row {
+                    if (targetMsg?.isPinned == true) {
+                        TextButton(onClick = {
+                            val idx = messages.indexOfFirst { it.id == targetId }
+                            if (idx >= 0) {
+                                messages[idx] = messages[idx].copy(isPinned = false, pinFolder = null)
+                                persistCurrentChat(activeChatFolder)
+                            }
+                            pinTargetMsgId = null
+                            Toast.makeText(context, "Pin removed", Toast.LENGTH_SHORT).show()
+                        }) { Text("Unpin") }
+                    }
+                    TextButton(onClick = { pinTargetMsgId = null }) { Text(stringResource(R.string.action_cancel)) }
+                }
             },
         )
     }
@@ -666,7 +882,7 @@ internal fun ChatGptScreen(
                         text = headerLabel,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (temporaryMode) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 200.dp).padding(horizontal = 14.dp, vertical = 8.dp),
@@ -678,10 +894,7 @@ internal fun ChatGptScreen(
                         DropdownMenuItem(
                             enabled = available,
                             text = {
-                                Text(
-                                    label,
-                                    fontWeight = if (kind == activeAgent) FontWeight.Bold else FontWeight.Normal,
-                                )
+                                Text(label, fontWeight = if (kind == activeAgent) FontWeight.Bold else FontWeight.Normal)
                             },
                             trailingIcon = {
                                 if (kind == activeAgent) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = chatGptBlue)
@@ -718,47 +931,63 @@ internal fun ChatGptScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (messages.isNotEmpty() && !temporaryMode) {
-                    Surface(
-                        shape = CircleShape,
-                        color = surfaceColor,
-                        modifier = Modifier.size(40.dp).clickable { showSaveDialog = true },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                if (activeSavedChatId != null) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                contentDescription = "Save to folder",
-                                tint = if (activeSavedChatId != null) chatGptBlue else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
-                }
                 Surface(
                     shape = CircleShape,
-                    color = if (temporaryMode) chatGptBlue.copy(alpha = 0.16f) else surfaceColor,
-                    border = if (temporaryMode) BorderStroke(1.dp, chatGptBlue) else null,
+                    color = if (!isInTemporaryFolder) chatGptBlue.copy(alpha = 0.16f) else surfaceColor,
                     modifier = Modifier.size(40.dp).clickable {
-                        temporaryMode = !temporaryMode
-                        if (temporaryMode) {
-                            activeSavedChatId = null
-                            activeSavedFolder = null
+                        if (messages.isEmpty()) {
+                            showMenuDialog = true
+                        } else {
+                            showSaveDialog = true
                         }
-                        Toast.makeText(
-                            context,
-                            if (temporaryMode) "Temporary chat ON (not saved)" else "Temporary chat OFF",
-                            Toast.LENGTH_SHORT,
-                        ).show()
                     },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            Icons.Outlined.ChatBubbleOutline,
-                            contentDescription = "Temporary chat",
-                            tint = if (temporaryMode) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                            if (!isInTemporaryFolder) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = "Save to folder",
+                            tint = if (!isInTemporaryFolder) chatGptBlue else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(19.dp),
                         )
                     }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = surfaceColor,
+                    modifier = Modifier.size(40.dp).clickable { startNewChat() },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "New temporary chat",
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Subtle folder pill indicating Temporary vs Saved folder
+        if (messages.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "📁 $activeChatFolder",
+                    fontSize = 11.sp,
+                    color = if (isInTemporaryFolder) MaterialTheme.colorScheme.onSurfaceVariant else chatGptBlue,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { showMenuDialog = true },
+                )
+                if (isInTemporaryFolder) {
+                    Text(
+                        text = "Move to folder",
+                        fontSize = 11.sp,
+                        color = chatGptBlue,
+                        modifier = Modifier.clickable { showSaveDialog = true },
+                    )
                 }
             }
         }
@@ -820,8 +1049,8 @@ internal fun ChatGptScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->
                     Column(
@@ -845,30 +1074,112 @@ internal fun ChatGptScreen(
                                 }
                             }
                         } else {
-                            Column(Modifier.fillMaxWidth().padding(end = 12.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
                                 MarkdownText(
                                     markdown = msg.text,
                                     color = MaterialTheme.colorScheme.onBackground,
                                 )
-                                Row(
-                                    modifier = Modifier.padding(top = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    IconButton(
-                                        onClick = {
-                                            clipboard.setText(AnnotatedString(msg.text))
-                                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                                        },
-                                        modifier = Modifier.size(28.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.ContentCopy,
-                                            contentDescription = "Copy",
-                                            modifier = Modifier.size(15.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                            }
+                        }
+
+                        // Pinned / Bookmarked badges
+                        if (msg.isPinned || msg.isBookmarked) {
+                            Row(
+                                modifier = Modifier.padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (msg.isPinned) {
+                                    Text(
+                                        "📌 ${msg.pinFolder ?: "Pinned"}",
+                                        fontSize = 10.sp,
+                                        color = chatGptBlue,
+                                    )
                                 }
+                                if (msg.isBookmarked) {
+                                    Text(
+                                        "🔖 ${msg.bookmarkFolder ?: "Saved"}",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Full Action Row matching Project Chat: Copy, Reload, Timing, Bookmark, Pin, Share, Delete
+                        Row(
+                            modifier = Modifier.padding(top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            Text(
+                                text = formatChatTime(msg.timestampMillis),
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(end = 4.dp),
+                            )
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(msg.text))
+                                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.ContentCopy, "Copy", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(
+                                onClick = { reloadMessage(msg) },
+                                enabled = !isSending,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.Refresh, "Reload", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(
+                                onClick = { timingTargetMsg = msg },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.Schedule, "Timing", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(
+                                onClick = { bookmarkTargetMsgId = msg.id },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    if (msg.isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                    "Bookmark",
+                                    Modifier.size(14.dp),
+                                    tint = if (msg.isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = { pinTargetMsgId = msg.id },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    if (msg.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                                    "Pin",
+                                    Modifier.size(14.dp),
+                                    tint = if (msg.isPinned) chatGptBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = { shareMessageText(msg) },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.Share, "Share", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(
+                                onClick = {
+                                    messages.removeAll { it.id == msg.id }
+                                    if (messages.isEmpty()) {
+                                        savedChats = savedChats.filterNot { it.id == activeChatId }
+                                        store.saveChats(savedChats)
+                                    } else {
+                                        persistCurrentChat(activeChatFolder)
+                                    }
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.Delete, "Delete", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
