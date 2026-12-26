@@ -2783,6 +2783,8 @@ private fun RootScreenHost(
                     state = state,
                     onOpenSkills = onOpenSkills,
                     onOpenMcpServers = onOpenMcpServers,
+                    onStartGitHubLogin = viewModel::startGitHubLogin,
+                    onDisconnectGitHub = viewModel::disconnectGitHub,
                     showBackupDot = !state.backupFeatureSeen,
                     onBackupOpened = viewModel::markBackupFeatureSeen,
                     onSaveProvider = { profile, key ->

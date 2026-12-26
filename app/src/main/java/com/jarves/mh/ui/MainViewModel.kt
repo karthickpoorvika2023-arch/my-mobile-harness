@@ -3947,6 +3947,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             result.onSuccess { login ->
+                runCatching { installer.syncGlobalGitHubCredentials(installer.installedRuntime().rootfs) }
                 preferences.githubLogin = login
                 _state.update {
                     it.copy(
@@ -4033,6 +4034,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             result.onSuccess {
+                runCatching { installer.clearGlobalGitHubCredentials(installer.installedRuntime().rootfs) }
                 preferences.githubLogin = ""
                 _state.update {
                     it.copy(
@@ -4057,6 +4059,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             preferences.githubLogin = ""
             _state.update { it.copy(githubAuthStatus = GitHubAuthStatus.DISCONNECTED, githubLogin = null) }
         } else {
+            runCatching { installer.syncGlobalGitHubCredentials(installer.installedRuntime().rootfs) }
             preferences.githubLogin = login
             _state.update {
                 it.copy(

@@ -1650,13 +1650,19 @@ class RuntimeInstaller(private val context: Context) {
             add(guestWorkspacePath)
             addAll(guestCommand)
         }
+        val ghToken = runCatching { syncGlobalGitHubCredentials(rootfs) }.getOrNull()
         val prootTemp = File(context.cacheDir, "proot-tmp").apply { mkdirs() }
         return NativeSpawnProcess.start(
             argv = args,
             environment = buildMap {
                 put("HOME", "/root")
+                put("GH_CONFIG_DIR", "/root/.config/gh")
+                if (!ghToken.isNullOrBlank()) {
+                    put("GITHUB_TOKEN", ghToken)
+                    put("GH_TOKEN", ghToken)
+                }
                 val androidReady = File(rootfs, "root/.pocket-android-tools-version").readTextOrNull() == ANDROID_TOOLS_VERSION
-                val basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                val basePath = "/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
                 if (androidReady) {
                     put("ANDROID_HOME", "/root/android-sdk")
                     put("ANDROID_SDK_ROOT", "/root/android-sdk")
@@ -1990,6 +1996,55 @@ printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decis
     }
 
     private fun File.readTextOrNull(): String? = runCatching { readText().trim() }.getOrNull()
+
+    fun syncGlobalGitHubCredentials(rootfs: File): String? {
+        val hostsFile = File(rootfs, "root/.config/gh/hosts.yml")
+        if (!hostsFile.isFile) return null
+        val content = runCatching { hostsFile.readText() }.getOrNull() ?: return null
+        val tokenMatch = Regex("""oauth_token:\s*["']?([^"'\s\r\n]+)["']?""").find(content)
+        val token = tokenMatch?.groupValues?.get(1)?.trim().orEmpty()
+        if (token.isBlank()) return null
+
+        val credFile = File(rootfs, "root/.git-credentials")
+        runCatching {
+            credFile.parentFile?.mkdirs()
+            val existing = if (credFile.isFile) credFile.readText() else ""
+            val desiredLine = "https://x-access-token:$token@github.com"
+            if (!existing.lines().any { it.trim() == desiredLine }) {
+                val others = existing.lines().filterNot { it.trim().contains("@github.com") || it.isBlank() }
+                credFile.writeText((others + desiredLine).joinToString("\n") + "\n")
+                credFile.setReadable(false, false)
+                credFile.setReadable(true, true)
+                credFile.setWritable(false, false)
+                credFile.setWritable(true, true)
+            }
+        }
+
+        val gitConfig = File(rootfs, "root/.gitconfig")
+        runCatching {
+            gitConfig.parentFile?.mkdirs()
+            val existing = if (gitConfig.isFile) gitConfig.readText() else ""
+            if (!existing.contains("helper = store") && !existing.contains("helper=store")) {
+                val addition = buildString {
+                    if (existing.isNotEmpty() && !existing.endsWith("\n")) append("\n")
+                    append("\n[credential]\n\thelper = store\n")
+                }
+                gitConfig.writeText(existing + addition)
+            }
+        }
+        return token
+    }
+
+    fun clearGlobalGitHubCredentials(rootfs: File) {
+        runCatching {
+            val credFile = File(rootfs, "root/.git-credentials")
+            if (credFile.isFile) {
+                val remaining = credFile.readLines().filterNot { it.contains("@github.com") || it.isBlank() }
+                if (remaining.isEmpty()) credFile.delete()
+                else credFile.writeText(remaining.joinToString("\n") + "\n")
+            }
+        }
+    }
 
     companion object {
         const val AGY_GUEST_PATH = "/root/.local/bin/agy"

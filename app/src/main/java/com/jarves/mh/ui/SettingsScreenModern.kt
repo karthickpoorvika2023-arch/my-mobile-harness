@@ -105,6 +105,7 @@ import com.jarves.mh.model.providersForAgent
 import com.jarves.mh.network.ConnectionValidation
 import com.jarves.mh.network.DiscoveredModel
 import com.jarves.mh.network.ModelDiscoveryResult
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.ui.res.stringResource
 import com.jarves.mh.R
@@ -114,7 +115,7 @@ import com.jarves.mh.ui.theme.AppThemeMode
 import com.jarves.mh.ui.theme.PocketOrange
 import kotlinx.coroutines.launch
 
-private enum class SettingsSection { APPEARANCE, LANGUAGE, TOOLS, RUNTIME, DIAGNOSTICS, BACKUP, UPDATE_CHANNEL }
+private enum class SettingsSection { GITHUB, APPEARANCE, LANGUAGE, TOOLS, RUNTIME, DIAGNOSTICS, BACKUP, UPDATE_CHANNEL }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -153,6 +154,8 @@ fun SettingsScreen(
     onBackupOpened: () -> Unit = {},
     onOpenSkills: () -> Unit,
     onOpenMcpServers: () -> Unit,
+    onStartGitHubLogin: () -> Unit = {},
+    onDisconnectGitHub: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var expanded by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
@@ -246,6 +249,62 @@ fun SettingsScreen(
                     opensScreen = true,
                 ) {}
             }
+            item {
+                SettingsAccordion(
+                    title = "GitHub Account",
+                    subtitle = state.githubLogin?.let { "Connected as @$it · shared with all projects" }
+                        ?: "Sign in once to push & pull in every project",
+                    icon = Icons.Default.Code,
+                    expanded = expanded == SettingsSection.GITHUB,
+                    onClick = { toggle(SettingsSection.GITHUB) },
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (state.githubLogin != null) {
+                            Text(
+                                "Connected globally as @${state.githubLogin}. Every cloned project and agent automatically receives gh, ~/.git-credentials, and GITHUB_TOKEN.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = onDisconnectGitHub) {
+                                    Text(stringResource(R.string.ws_disconnect))
+                                }
+                            }
+                        } else {
+                            if (state.githubAuthStatus == GitHubAuthStatus.AWAITING_USER && !state.githubUserCode.isNullOrBlank()) {
+                                val clipboard = LocalClipboardManager.current
+                                Text(
+                                    "Enter this code on GitHub:",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    state.githubUserCode,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PocketOrange,
+                                )
+                                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(state.githubUserCode)) }) {
+                                    Text("Copy code")
+                                }
+                            }
+                            state.githubMessage?.let { msg ->
+                                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Button(
+                                enabled = state.githubAuthStatus != GitHubAuthStatus.STARTING,
+                                onClick = onStartGitHubLogin,
+                            ) {
+                                Text(
+                                    if (state.githubAuthStatus == GitHubAuthStatus.STARTING) "Connecting…"
+                                    else stringResource(R.string.ws_github_signin),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 SettingsAccordion(
                     title = stringResource(R.string.settings_appearance),
