@@ -20,9 +20,11 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.util.zip.ZipFile
 import com.jarves.mh.runtime.AndroidAppInstaller
 import android.widget.Toast
@@ -212,6 +214,66 @@ private fun browserTabLabel(title: String, url: String): String {
 private fun looksLikeDirectApkUrl(url: String): Boolean {
     val path = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault(url.substringBefore('?').substringBefore('#'))
     return path.lowercase(Locale.US).endsWith(".apk")
+}
+
+private fun extractContentDispositionFileName(contentDisposition: String?): String? {
+    if (contentDisposition.isNullOrBlank()) return null
+    Regex("""filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)""")
+        .find(contentDisposition)
+        ?.groupValues?.getOrNull(1)
+        ?.trim(' ', '"', '\'')
+        ?.let { raw ->
+            runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrNull()
+                ?.substringAfterLast('/')
+                ?.substringAfterLast('\\')
+                ?.takeIf { it.isNotBlank() }
+        }
+        ?.let { return it }
+    Regex("""filename\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\r\n]+))""", RegexOption.IGNORE_CASE)
+        .find(contentDisposition)
+        ?.let { m ->
+            val raw = (m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }).trim()
+            raw.substringAfterLast('/').substringAfterLast('\\').takeIf { it.isNotBlank() }
+        }
+        ?.let { return it }
+    return null
+}
+
+private fun resolveDownloadFileName(
+    url: String,
+    contentDisposition: String?,
+    mimeType: String?,
+): String {
+    val fromHeader = extractContentDispositionFileName(contentDisposition)
+    val fromPath = runCatching {
+        Uri.parse(url).lastPathSegment?.trim()?.takeIf { seg ->
+            seg.contains('.') && !seg.startsWith('.') && seg.substringAfterLast('.').length in 1..10
+        }
+    }.getOrNull()
+    val rawName = fromHeader
+        ?: fromPath
+        ?: URLUtil.guessFileName(url, contentDisposition, mimeType)
+    val cleaned = rawName
+        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        .trim('.')
+        .ifBlank { if (looksLikeDirectApkUrl(url)) "update.apk" else "download.bin" }
+    return if (looksLikeDirectApkUrl(url) && !cleaned.lowercase(Locale.US).endsWith(".apk")) {
+        "$cleaned.apk"
+    } else {
+        cleaned
+    }
+}
+
+private fun looksLikeZipArchive(file: File): Boolean {
+    if (!file.isFile || file.length() < 4L) return false
+    return runCatching {
+        val magic = ByteArray(4)
+        FileInputStream(file).use { it.read(magic) == 4 } &&
+            magic[0] == 0x50.toByte() &&
+            magic[1] == 0x4B.toByte() &&
+            magic[2] == 0x03.toByte() &&
+            magic[3] == 0x04.toByte()
+    }.getOrDefault(false)
 }
 
 private fun formatByteCount(bytes: Long): String = when {
@@ -561,14 +623,7 @@ internal class InAppBrowserController(private val appContext: Context) {
         mimeType: String? = null,
     ) {
         val sanitized = sanitizeClickableUrl(url) ?: return
-        val guessed = URLUtil.guessFileName(sanitized, contentDisposition, mimeType)
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .ifBlank { if (looksLikeDirectApkUrl(sanitized)) "update.apk" else "download.bin" }
-        val fileName = if (looksLikeDirectApkUrl(sanitized) && !guessed.lowercase(Locale.US).endsWith(".apk")) {
-            "$guessed.apk"
-        } else {
-            guessed
-        }
+        val fileName = resolveDownloadFileName(sanitized, contentDisposition, mimeType)
         downloadState = BrowserDownloadState(fileName = fileName, isDownloading = true)
         Toast.makeText(
             appContext,
@@ -579,6 +634,8 @@ internal class InAppBrowserController(private val appContext: Context) {
         Thread {
             val updatesDir = File(appContext.filesDir, "updates").apply { mkdirs() }
             val destFile = File(updatesDir, fileName)
+            var displayFileName = fileName
+            var responseContentDisposition: String? = null
             try {
                 var currentUrl = sanitized
                 val initialHost = runCatching { URL(sanitized).host }.getOrNull()
@@ -613,6 +670,13 @@ internal class InAppBrowserController(private val appContext: Context) {
                     if (status !in 200..299) {
                         throw IllegalStateException("HTTP $status")
                     }
+                    responseContentDisposition = finalConn.getHeaderField("Content-Disposition")
+                    if (displayFileName.lowercase(Locale.US).endsWith(".bin")) {
+                        extractContentDispositionFileName(responseContentDisposition)?.let { hdr ->
+                            val cleanHdr = hdr.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.')
+                            if (cleanHdr.isNotBlank()) displayFileName = cleanHdr
+                        }
+                    }
                     val total = finalConn.contentLengthLong
                     var downloaded = 0L
                     var lastReportAt = 0L
@@ -628,9 +692,10 @@ internal class InAppBrowserController(private val appContext: Context) {
                                 if (now - lastReportAt >= 200L) {
                                     lastReportAt = now
                                     val snapshot = downloaded
+                                    val nameNow = displayFileName
                                     mainHandler.post {
                                         downloadState = BrowserDownloadState(
-                                            fileName = fileName,
+                                            fileName = nameNow,
                                             bytesDownloaded = snapshot,
                                             totalBytes = total,
                                             isDownloading = true,
@@ -644,56 +709,81 @@ internal class InAppBrowserController(private val appContext: Context) {
                     finalConn.disconnect()
                 }
 
-                // Detect APK directly OR extract an APK inside a downloaded ZIP (e.g. GitHub Actions artifact)
+                // Detect APK directly OR inspect ZIP archives (including application/octet-stream / .bin)
                 var apkToInstall: File? = null
-                if (fileName.lowercase(Locale.US).endsWith(".apk") ||
+                var finalSavedFile = destFile
+                val lowerDisplay = displayFileName.lowercase(Locale.US)
+                if (lowerDisplay != fileName.lowercase(Locale.US)) {
+                    val renamed = File(updatesDir, displayFileName)
+                    if (renamed != destFile && destFile.renameTo(renamed)) {
+                        finalSavedFile = renamed
+                    }
+                }
+                if (lowerDisplay.endsWith(".apk") ||
                     mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
                 ) {
-                    apkToInstall = destFile
-                } else if (fileName.lowercase(Locale.US).endsWith(".zip") ||
-                    mimeType.equals("application/zip", ignoreCase = true)
+                    apkToInstall = finalSavedFile
+                } else if (lowerDisplay.endsWith(".zip") ||
+                    mimeType.equals("application/zip", ignoreCase = true) ||
+                    looksLikeZipArchive(finalSavedFile)
                 ) {
                     mainHandler.post {
                         downloadState = BrowserDownloadState(
-                            fileName = fileName,
-                            bytesDownloaded = destFile.length(),
-                            totalBytes = destFile.length(),
+                            fileName = displayFileName,
+                            bytesDownloaded = finalSavedFile.length(),
+                            totalBytes = finalSavedFile.length(),
                             isDownloading = false,
                             isExtracting = true,
                         )
                     }
                     runCatching {
-                        ZipFile(destFile).use { zf ->
-                            val entry = zf.entries().asSequence().firstOrNull { !it.isDirectory && it.name.lowercase(Locale.US).endsWith(".apk") }
-                            if (entry != null) {
-                                val extractedName = entry.name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
-                                val extractedFile = File(updatesDir, extractedName.ifBlank { "update.apk" })
-                                zf.getInputStream(entry).use { zin ->
-                                    FileOutputStream(extractedFile).use { out -> zin.copyTo(out) }
+                        ZipFile(finalSavedFile).use { zf ->
+                            if (zf.getEntry("AndroidManifest.xml") != null) {
+                                val base = displayFileName.substringBeforeLast('.').ifBlank { "update" }
+                                val apkFile = File(updatesDir, "$base.apk")
+                                if (finalSavedFile.renameTo(apkFile)) {
+                                    finalSavedFile = apkFile
+                                    apkToInstall = apkFile
+                                } else {
+                                    finalSavedFile.copyTo(apkFile, overwrite = true)
+                                    apkToInstall = apkFile
                                 }
-                                apkToInstall = extractedFile
+                            } else {
+                                val entry = zf.entries().asSequence().firstOrNull {
+                                    !it.isDirectory && it.name.lowercase(Locale.US).endsWith(".apk")
+                                }
+                                if (entry != null) {
+                                    val extractedName = entry.name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                    val extractedFile = File(updatesDir, extractedName.ifBlank { "update.apk" })
+                                    zf.getInputStream(entry).use { zin ->
+                                        FileOutputStream(extractedFile).use { out -> zin.copyTo(out) }
+                                    }
+                                    apkToInstall = extractedFile
+                                }
                             }
                         }
                     }
                 }
 
                 val readyApk = apkToInstall
+                val finalSize = finalSavedFile.length()
+                val shownName = readyApk?.name ?: finalSavedFile.name
                 mainHandler.post {
                     downloadState = BrowserDownloadState(
-                        fileName = readyApk?.name ?: fileName,
-                        bytesDownloaded = destFile.length(),
-                        totalBytes = destFile.length(),
+                        fileName = shownName,
+                        bytesDownloaded = finalSize,
+                        totalBytes = finalSize,
                         isDownloading = false,
                         isExtracting = false,
                         completedApkFile = readyApk,
-                        savedFile = destFile,
+                        savedFile = finalSavedFile,
                     )
                     if (readyApk != null) {
                         installApk(readyApk)
                     } else {
                         Toast.makeText(
                             appContext,
-                            appContext.getString(R.string.ws_browser_download_complete, fileName),
+                            appContext.getString(R.string.ws_browser_download_complete, shownName),
                             Toast.LENGTH_LONG,
                         ).show()
                     }
