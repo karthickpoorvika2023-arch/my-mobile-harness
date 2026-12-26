@@ -5330,7 +5330,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 toastMessage = if (changed) str(R.string.chat_message_pinned_to, label) else state.toastMessage,
             )
         }
-        if (changed) persistMessages()
+        if (changed) {
+            persistMessages()
+            val savedMsg = _state.value.messages.firstOrNull { it.id == messageId }
+            val activeProject = _state.value.activeProject
+            if (savedMsg != null && activeProject != null) {
+                writeMessageToProjectFolder(activeProject, "pinned", canonicalFolder ?: "General", savedMsg)
+            }
+        }
+    }
+
+    private fun writeMessageToProjectFolder(
+        project: Project,
+        bucket: String,
+        folderPath: String,
+        message: ChatMessage,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val root = projectWorkspaceRoot(project).canonicalFile
+                val safeSegments = folderPath.split('/')
+                    .map { it.trim().replace(Regex("[^A-Za-z0-9._ -]"), "_").trim('.') }
+                    .filter { it.isNotBlank() && it != "." && it != ".." }
+                    .ifEmpty { listOf("General") }
+                var targetDir = File(root, bucket)
+                safeSegments.forEach { seg -> targetDir = File(targetDir, seg) }
+                targetDir.mkdirs()
+                val canonicalDir = targetDir.canonicalFile
+                if (!canonicalDir.toPath().startsWith(root.toPath())) return@runCatching
+                val titleSnippet = message.text.lineSequence().firstOrNull().orEmpty()
+                    .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                    .trim()
+                    .take(32)
+                    .ifBlank { "message" }
+                val file = File(canonicalDir, "${titleSnippet}-${message.id.take(6)}.md")
+                val body = buildString {
+                    appendLine("# ${if (message.fromUser) "User" else "Assistant"}")
+                    appendLine()
+                    if (message.text.isNotBlank()) appendLine(message.text)
+                    if (message.attachments.isNotEmpty()) {
+                        appendLine()
+                        appendLine("## Attachments")
+                        message.attachments.forEach { att ->
+                            appendLine("- ${att.displayName} (`${att.relativePath}`)")
+                        }
+                    }
+                }
+                file.writeText(body)
+            }
+            refreshProjectFiles()
+        }
     }
 
     fun unpinMessage(messageId: String) {
@@ -5446,6 +5495,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (changed) {
             persistMessages()
             refreshSavedMessagesInProject()
+            val savedMsg = _state.value.messages.firstOrNull { it.id == messageId }
+            val activeProject = _state.value.activeProject
+            if (savedMsg != null && activeProject != null) {
+                writeMessageToProjectFolder(activeProject, "bookmarks", canonicalFolder, savedMsg)
+            }
         }
     }
 

@@ -6725,6 +6725,32 @@ private fun ChatTab(
         if (granted) startVoiceRecording()
         else Toast.makeText(context, context.getString(R.string.voice_permission_denied), Toast.LENGTH_LONG).show()
     }
+    val dictatePromptText = stringResource(R.string.voice_dictate_prompt)
+    val dictateUnavailableText = stringResource(R.string.voice_dictate_unavailable)
+    val speechToTextLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val matches = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+        val spoken = matches?.firstOrNull()?.trim().orEmpty()
+        if (spoken.isNotEmpty()) {
+            val current = promptState.text.toString()
+            val updated = if (current.isBlank()) spoken else "$current $spoken"
+            promptState.setTextAndPlaceCursorAtEnd(updated)
+        }
+    }
+    val startDictation: () -> Unit = {
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+            )
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ta-IN")
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, dictatePromptText)
+        }
+        runCatching { speechToTextLauncher.launch(intent) }
+            .onFailure { Toast.makeText(context, dictateUnavailableText, Toast.LENGTH_SHORT).show() }
+    }
     val onMicClicked: () -> Unit = {
         if (isRecordingVoice) {
             val recorded = voiceRecorder.stop()
@@ -7277,17 +7303,32 @@ private fun ChatTab(
 
                         Spacer(Modifier.width(4.dp))
 
-                        IconButton(
-                            onClick = onMicClicked,
-                            enabled = pendingAttachments.size < 5,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = stringResource(R.string.voice_record),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
+                        var micMenuOpen by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(
+                                onClick = { micMenuOpen = true },
+                                enabled = pendingAttachments.size < 5,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = stringResource(R.string.voice_record),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            DropdownMenu(expanded = micMenuOpen, onDismissRequest = { micMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.voice_record)) },
+                                    leadingIcon = { Icon(Icons.Default.Mic, null) },
+                                    onClick = { micMenuOpen = false; onMicClicked() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.voice_dictate)) },
+                                    leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                    onClick = { micMenuOpen = false; startDictation() },
+                                )
+                            }
                         }
 
                         Spacer(Modifier.width(2.dp))

@@ -207,8 +207,8 @@
     <string name="chat_share_title">Share chat to project</string>
     <string name="chat_share_new_project">Copy full chat to a new project</string>
     <string name="chat_share_new_project_hint">New project name</string>
-    <string name="chat_share_create_and_copy">Create &amp; copy</string>
-    <string name="chat_share_create_and_open">Create &amp; open</string>
+    <string name="chat_share_create_and_copy">Copy only</string>
+    <string name="chat_share_create_and_open">Copy &amp; open</string>
     <string name="chat_share_existing_projects">Or copy full chat to an existing project</string>
     <string name="chat_share_message_text">Share message text externally</string>
     <string name="chat_shared_to_project">Chat copied to %1$s</string>
@@ -246,6 +246,12 @@
     <string name="chatgpt_api_key_hint">Paste your OpenAI API key (sk-…) to connect instantly — no browser login needed.</string>
     <string name="chatgpt_connect_save">Save &amp; Connect</string>
     <string name="chatgpt_connected">ChatGPT connected with API key</string>
+    <string name="chatgpt_sign_in_web">Sign in with ChatGPT / Google</string>
+    <string name="chatgpt_sign_in_web_note">Opens chatgpt.com inside the app so you can log in with Google or ChatGPT email &amp; password.</string>
+    <string name="voice_dictate">Dictate to text (Tamil / English)</string>
+    <string name="voice_dictate_prompt">Speak in Tamil or English…</string>
+    <string name="voice_dictate_unavailable">Speech recognition is not available on this device.</string>
+    <string name="saved_folder_subfolder_hint">Tip: Use / for subfolders (e.g. Ideas/UI)</string>
     <string name="rea_on_phone">On this phone</string>
     <string name="rea_companion">Companion</string>
     <string name="rea_on_phone_help">REA analyzes the selected file on your phone. The first run downloads the REA tools.</string>

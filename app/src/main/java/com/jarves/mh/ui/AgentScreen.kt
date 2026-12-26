@@ -1124,6 +1124,27 @@ fun AgentScreen(
                             ) {
                                 Text(stringResource(R.string.chatgpt_connect_save), fontWeight = FontWeight.Bold)
                             }
+                            HorizontalDivider()
+                            val chatGptUriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                            val browserOpener = LocalInAppBrowserOpener.current
+                            OutlinedButton(
+                                onClick = {
+                                    val url = "https://chatgpt.com"
+                                    if (browserOpener != null) browserOpener(url)
+                                    else chatGptUriHandler.openUri(url)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.chatgpt_sign_in_web))
+                            }
+                            Text(
+                                text = stringResource(R.string.chatgpt_sign_in_web_note),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 15.sp,
+                            )
                         }
                     }
                 } else if (state.agentKind == AgentKind.ANTIGRAVITY) {

@@ -1082,22 +1082,24 @@ internal fun ShareChatDialog(
                     OutlinedButton(
                         enabled = newProjectName.isNotBlank(),
                         modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         onClick = {
                             onShareToNewProject(newProjectName, false)
                             onDismiss()
                         },
                     ) {
-                        Text(stringResource(R.string.chat_share_create_and_copy), maxLines = 1)
+                        Text(stringResource(R.string.chat_share_create_and_copy), maxLines = 1, fontSize = 12.sp)
                     }
                     Button(
                         enabled = newProjectName.isNotBlank(),
                         modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         onClick = {
                             onShareToNewProject(newProjectName, true)
                             onDismiss()
                         },
                     ) {
-                        Text(stringResource(R.string.chat_share_create_and_open), maxLines = 1)
+                        Text(stringResource(R.string.chat_share_create_and_open), maxLines = 1, fontSize = 12.sp)
                     }
                 }
                 if (otherProjects.isNotEmpty()) {
@@ -1172,6 +1174,7 @@ internal fun PinMessageToFolderDialog(
                     value = draftFolder,
                     onValueChange = { draftFolder = it.take(40) },
                     label = { Text(stringResource(R.string.chat_pin_folder_name)) },
+                    supportingText = { Text(stringResource(R.string.saved_folder_subfolder_hint), fontSize = 11.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

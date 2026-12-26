@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -64,8 +65,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -211,14 +214,25 @@ internal class PersistentBrowserTab(
     fun ensureWebView(
         context: Context,
         externalBlockedMessage: String,
+        backgroundColor: Int,
         onStateChanged: () -> Unit,
     ): WebView {
         webView?.let { existing ->
             (existing.parent as? ViewGroup)?.removeView(existing)
+            existing.setBackgroundColor(backgroundColor)
+            runCatching {
+                existing.onResume()
+                existing.resumeTimers()
+            }
+            if (existing.url.isNullOrBlank() || existing.url == "about:blank") {
+                val target = url.ifBlank { DEFAULT_BROWSER_HOME_URL }
+                url = target
+                existing.loadUrl(target)
+            }
             return existing
         }
-        val appContext = context.applicationContext
-        val created = WebView(appContext).apply {
+        val created = WebView(context).apply {
+            setBackgroundColor(backgroundColor)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -422,9 +436,9 @@ internal class InAppBrowserController(private val appContext: Context) {
         }
     }
 
-    fun ensureActiveWebView(context: Context): WebView? {
+    fun ensureActiveWebView(context: Context, backgroundColor: Int): WebView? {
         val tab = activeTab ?: return null
-        return tab.ensureWebView(context, externalBlockedMessage, ::persistTabs)
+        return tab.ensureWebView(context, externalBlockedMessage, backgroundColor, ::persistTabs)
     }
 
     fun openUrl(url: String) {
@@ -792,11 +806,44 @@ internal fun InAppBrowserTab(controller: InAppBrowserController) {
                 }
             }
         }
-        if (activeTab != null) {
-            androidx.compose.runtime.key(activeTab.id) {
+        val bgColorArgb = MaterialTheme.colorScheme.background.toArgb()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clipToBounds(),
+        ) {
+            if (activeTab != null) {
                 AndroidView(
                     factory = { ctx ->
-                        controller.ensureActiveWebView(ctx) ?: WebView(context.applicationContext)
+                        FrameLayout(ctx).apply {
+                            setBackgroundColor(bgColorArgb)
+                            controller.ensureActiveWebView(ctx, bgColorArgb)?.let { view ->
+                                (view.parent as? ViewGroup)?.removeView(view)
+                                addView(
+                                    view,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                    update = { container ->
+                        container.setBackgroundColor(bgColorArgb)
+                        val desired = controller.ensureActiveWebView(container.context, bgColorArgb)
+                        if (desired != null && (container.childCount != 1 || container.getChildAt(0) !== desired)) {
+                            container.removeAllViews()
+                            (desired.parent as? ViewGroup)?.removeView(desired)
+                            container.addView(
+                                desired,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                ),
+                            )
+                        }
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
