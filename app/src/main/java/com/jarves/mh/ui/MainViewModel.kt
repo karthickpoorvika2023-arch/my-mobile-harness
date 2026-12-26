@@ -6694,7 +6694,112 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private var activeStandaloneSessionId: String? = null
+    private var standaloneStreamCallback: ((delta: String?, status: String?, error: String?, done: Boolean) -> Unit)? = null
+
+    fun startStandaloneAgentChat(
+        prompt: String,
+        chatGptModel: String,
+        history: List<ChatMessage>,
+        onUpdate: (delta: String?, status: String?, error: String?, done: Boolean) -> Unit,
+    ) {
+        val currentState = _state.value
+        val agent = currentState.agentKind
+        val sessionId = UUID.randomUUID().toString()
+        activeStandaloneSessionId = sessionId
+        standaloneStreamCallback = onUpdate
+        val projectId = "standalone-chat"
+        val projectSlug = "standalone-chat"
+        runCatching { java.io.File(getApplication<Application>().filesDir, "workspaces/$projectId").mkdirs() }
+        val providerForRun = if (agent == AgentKind.CHATGPT) {
+            currentState.provider.copy(model = chatGptModel.ifBlank { "gpt-4o-mini" })
+        } else {
+            currentState.provider
+        }
+        val conversationalPrompt = "Respond conversationally as a helpful assistant (no project editing needed unless asked). Reply in the user's language (Tamil or English).\n\n$prompt"
+        viewModelScope.launch {
+            when (agent) {
+                AgentKind.ANTIGRAVITY -> {
+                    val savedId = preferences.loadAgentConversation(AgentKind.ANTIGRAVITY, projectId, "default")
+                    antigravityRuntime.startSessionForChat(
+                        sessionId = sessionId,
+                        projectId = projectId,
+                        projectSlug = projectSlug,
+                        projectKind = ProjectKind.QUICK_PROJECT,
+                        prompt = conversationalPrompt,
+                        conversationHistory = history,
+                        provider = providerForRun,
+                        selectedSkill = null,
+                        initialConversationId = savedId,
+                        onConversationId = { id ->
+                            preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, projectId, "default", id)
+                        },
+                    )
+                }
+                AgentKind.CHATGPT -> {
+                    chatGptRuntime.startSessionWithId(
+                        sessionId = sessionId,
+                        projectId = projectId,
+                        projectSlug = projectSlug,
+                        prompt = prompt,
+                        conversationHistory = history,
+                        provider = providerForRun,
+                    )
+                }
+                else -> {
+                    val actualId = activeRuntime().startSession(
+                        projectId,
+                        projectSlug,
+                        ProjectKind.QUICK_PROJECT,
+                        conversationalPrompt,
+                        history,
+                        providerForRun,
+                        null,
+                    )
+                    if (actualId != sessionId) {
+                        activeStandaloneSessionId = actualId
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopStandaloneAgentChat() {
+        val sid = activeStandaloneSessionId ?: return
+        activeStandaloneSessionId = null
+        standaloneStreamCallback?.invoke(null, null, null, true)
+        standaloneStreamCallback = null
+        viewModelScope.launch { activeRuntime().stopSession(sid) }
+    }
+
+    private fun handleStandaloneRuntimeEvent(event: RuntimeEvent) {
+        val cb = standaloneStreamCallback ?: return
+        when (event) {
+            is RuntimeEvent.AssistantDelta -> cb(event.text, null, null, false)
+            is RuntimeEvent.ReasoningSummary -> cb(null, "யோசிக்கிறேன்…", null, false)
+            is RuntimeEvent.ToolStarted -> cb(null, "${event.toolName}…", null, false)
+            is RuntimeEvent.ToolRequested -> {
+                viewModelScope.launch { activeRuntime().respondToApproval(event.request, true) }
+            }
+            is RuntimeEvent.SessionCompleted -> {
+                activeStandaloneSessionId = null
+                standaloneStreamCallback = null
+                cb(null, null, null, true)
+            }
+            is RuntimeEvent.SessionFailed -> {
+                activeStandaloneSessionId = null
+                standaloneStreamCallback = null
+                cb(null, null, event.reason, true)
+            }
+            else -> Unit
+        }
+    }
+
     private fun onRuntimeEvent(event: RuntimeEvent) {
+        if (activeStandaloneSessionId != null && event.sessionId == activeStandaloneSessionId) {
+            handleStandaloneRuntimeEvent(event)
+            return
+        }
         val isTerminal = event is RuntimeEvent.SessionCompleted || event is RuntimeEvent.SessionFailed
         val eventKey = sessionToKey[event.sessionId]
         val activeKey = currentChatKey(_state.value)

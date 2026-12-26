@@ -2638,10 +2638,16 @@ private fun RootScreenHost(
                     onInstallUpdate = viewModel::installAppUpdate,
                 )
                 RootScreen.CHATGPT -> ChatGptScreen(
+                    activeAgent = state.agentKind,
+                    antigravityModel = state.antigravityModel,
+                    installedAgents = state.installedAgentVersions.keys,
+                    onSelectAgent = viewModel::selectAgent,
                     themeMode = state.themeMode,
                     getOpenAiApiKey = { viewModel.getSavedApiKey(ProviderKind.OPENAI) },
                     onSaveOpenAiApiKey = { key -> viewModel.addApiKey(ProviderKind.OPENAI, "OpenAI", key) },
                     onToggleTheme = viewModel::toggleTheme,
+                    onSendWithAgent = viewModel::startStandaloneAgentChat,
+                    onStopAgent = viewModel::stopStandaloneAgentChat,
                 )
                 RootScreen.AGENT -> AgentScreen(
                     state = state,

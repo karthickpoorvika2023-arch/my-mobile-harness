@@ -3,11 +3,8 @@ package com.jarves.mh.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.speech.RecognizerIntent
-import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,6 +42,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -96,16 +96,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarves.mh.R
+import com.jarves.mh.model.AgentKind
+import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.ui.theme.AppThemeMode
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -123,12 +118,18 @@ private val STANDALONE_MODELS = listOf(
     "o3-mini",
 )
 
+private val STANDALONE_AGENT_OPTIONS = listOf(
+    AgentKind.ANTIGRAVITY to "Antigravity",
+    AgentKind.CHATGPT to "ChatGPT",
+    AgentKind.CLAUDE_CODE to "Claude",
+    AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
+)
+
 private data class StandaloneMessage(
     val id: String = UUID.randomUUID().toString(),
     val fromUser: Boolean,
     val text: String,
     val attachmentLabel: String? = null,
-    val imageDataUrl: String? = null,
 )
 
 private data class SavedStandaloneChat(
@@ -214,101 +215,23 @@ private class StandaloneChatStore(context: Context) {
     }
 }
 
-private fun encodeImageToDataUrl(context: Context, uri: Uri): Pair<String, String>? = runCatching {
-    val label = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "image.jpg" } ?: "image.jpg"
-    val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-    val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return@runCatching null
-    val maxDim = 1024
-    val scale = if (maxOf(bitmap.width, bitmap.height) > maxDim) {
-        maxDim.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat()
-    } else {
-        1f
-    }
-    val scaled = if (scale < 1f) {
-        Bitmap.createScaledBitmap(
-            bitmap,
-            (bitmap.width * scale).toInt().coerceAtLeast(1),
-            (bitmap.height * scale).toInt().coerceAtLeast(1),
-            true,
-        )
-    } else {
-        bitmap
-    }
-    val out = ByteArrayOutputStream()
-    scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-    label to "data:image/jpeg;base64,$b64"
-}.getOrNull()
-
-private suspend fun callOpenAiChat(
-    apiKey: String,
-    model: String,
-    history: List<StandaloneMessage>,
-): String = withContext(Dispatchers.IO) {
-    val messagesArr = JSONArray().apply {
-        put(
-            JSONObject()
-                .put("role", "system")
-                .put("content", "You are ChatGPT, a helpful, conversational AI assistant. Answer clearly in the user's language (Tamil or English)."),
-        )
-        history.takeLast(24).forEach { msg ->
-            val role = if (msg.fromUser) "user" else "assistant"
-            if (msg.fromUser && !msg.imageDataUrl.isNullOrBlank()) {
-                val contentArr = JSONArray()
-                    .put(JSONObject().put("type", "text").put("text", msg.text.ifBlank { "Describe this image." }))
-                    .put(
-                        JSONObject()
-                            .put("type", "image_url")
-                            .put("image_url", JSONObject().put("url", msg.imageDataUrl)),
-                    )
-                put(JSONObject().put("role", role).put("content", contentArr))
-            } else {
-                put(JSONObject().put("role", role).put("content", msg.text))
-            }
-        }
-    }
-    val body = JSONObject()
-        .put("model", model)
-        .put("messages", messagesArr)
-    if (!model.startsWith("o3") && !model.startsWith("o4")) {
-        body.put("temperature", 0.7)
-    }
-    val conn = (URL("https://api.openai.com/v1/chat/completions").openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = 20_000
-        readTimeout = 90_000
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json")
-        setRequestProperty("Authorization", "Bearer $apiKey")
-    }
-    try {
-        conn.outputStream.bufferedWriter().use { it.write(body.toString()) }
-        val status = conn.responseCode
-        val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (status !in 200..299) {
-            val apiMsg = runCatching { JSONObject(text).optJSONObject("error")?.optString("message").orEmpty() }.getOrDefault("")
-            throw IllegalStateException(apiMsg.ifBlank { "OpenAI API error (HTTP $status)" })
-        }
-        val json = JSONObject(text)
-        json.optJSONArray("choices")
-            ?.optJSONObject(0)
-            ?.optJSONObject("message")
-            ?.optString("content")
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("Empty response from OpenAI")
-    } finally {
-        conn.disconnect()
-    }
-}
-
 @Composable
 internal fun ChatGptScreen(
+    activeAgent: AgentKind = AgentKind.ANTIGRAVITY,
+    antigravityModel: String = "",
+    installedAgents: Set<AgentKind> = emptySet(),
+    onSelectAgent: (AgentKind) -> Unit = {},
     themeMode: AppThemeMode,
     getOpenAiApiKey: () -> String,
     onSaveOpenAiApiKey: (String) -> Unit,
     onToggleTheme: () -> Unit,
+    onSendWithAgent: (
+        prompt: String,
+        chatGptModel: String,
+        history: List<ChatMessage>,
+        onUpdate: (delta: String?, status: String?, error: String?, done: Boolean) -> Unit,
+    ) -> Unit = { _, _, _, cb -> cb(null, null, "Agent bridge unavailable", true) },
+    onStopAgent: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -325,9 +248,9 @@ internal fun ChatGptScreen(
 
     val messages = remember { mutableStateListOf<StandaloneMessage>() }
     var promptDraft by remember { mutableStateOf("") }
-    var pendingImage by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingAttachmentLabel by remember { mutableStateOf<String?>(null) }
     var isSending by remember { mutableStateOf(false) }
-    var sendJob by remember { mutableStateOf<Job?>(null) }
+    var liveStatus by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var showMenuDialog by remember { mutableStateOf(false) }
@@ -341,22 +264,15 @@ internal fun ChatGptScreen(
     var showCreateFolderRow by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, isSending) {
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length, isSending) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
-            scope.launch {
-                val encoded = withContext(Dispatchers.IO) { encodeImageToDataUrl(context, uri) }
-                if (encoded != null) {
-                    pendingImage = encoded
-                } else {
-                    Toast.makeText(context, "Could not attach image", Toast.LENGTH_SHORT).show()
-                }
-            }
+            pendingAttachmentLabel = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "attachment" } ?: "attachment"
         }
     }
 
@@ -368,12 +284,23 @@ internal fun ChatGptScreen(
         }
     }
 
+    val activeAgentLabel = STANDALONE_AGENT_OPTIONS.firstOrNull { it.first == activeAgent }?.second ?: "AI"
+    val headerLabel = when (activeAgent) {
+        AgentKind.CHATGPT -> if (temporaryMode) "ChatGPT · $selectedModel · Temp" else "ChatGPT · $selectedModel"
+        AgentKind.ANTIGRAVITY -> {
+            val short = antigravityModel.substringAfterLast('/').ifBlank { "Antigravity" }
+            if (temporaryMode) "$short · Temp" else short
+        }
+        else -> if (temporaryMode) "$activeAgentLabel · Temp" else activeAgentLabel
+    }
+
     fun startNewChat() {
-        sendJob?.cancel()
+        if (isSending) onStopAgent()
         isSending = false
+        liveStatus = null
         errorMessage = null
         messages.clear()
-        pendingImage = null
+        pendingAttachmentLabel = null
         promptDraft = ""
         activeSavedChatId = null
         activeSavedFolder = null
@@ -409,48 +336,53 @@ internal fun ChatGptScreen(
 
     fun sendMessage(overrideText: String? = null) {
         val text = (overrideText ?: promptDraft).trim()
-        val img = pendingImage
-        if (text.isBlank() && img == null) return
-        val key = getOpenAiApiKey().trim()
-        if (key.isBlank()) {
+        val attLabel = pendingAttachmentLabel
+        if (text.isBlank() && attLabel == null) return
+        if (activeAgent == AgentKind.CHATGPT && getOpenAiApiKey().trim().isBlank()) {
             apiKeyDraft = ""
             showKeyDialog = true
             return
         }
         errorMessage = null
-        val userMsg = StandaloneMessage(
-            fromUser = true,
-            text = text,
-            attachmentLabel = img?.first,
-            imageDataUrl = img?.second,
-        )
+        val userMsg = StandaloneMessage(fromUser = true, text = text, attachmentLabel = attLabel)
         messages.add(userMsg)
+        val assistantMsgId = UUID.randomUUID().toString()
+        val historyForAgent = messages.dropLast(1).map { ChatMessage(fromUser = it.fromUser, text = it.text) }
         promptDraft = ""
-        pendingImage = null
+        pendingAttachmentLabel = null
         isSending = true
-        val historySnapshot = messages.toList()
-        sendJob = scope.launch {
-            try {
-                val reply = callOpenAiChat(key, selectedModel, historySnapshot)
-                messages.add(StandaloneMessage(fromUser = false, text = reply))
-                // Only update storage if the user ALREADY explicitly saved this chat and is NOT in temporary mode
-                val existingId = activeSavedChatId
-                val existingFolder = activeSavedFolder
-                if (!temporaryMode && existingId != null && existingFolder != null) {
-                    saveCurrentChatToFolder(existingFolder)
+        liveStatus = "யோசிக்கிறேன்…"
+
+        onSendWithAgent(text, selectedModel, historyForAgent) { delta, status, error, done ->
+            scope.launch {
+                if (status != null) liveStatus = status
+                if (!delta.isNullOrEmpty()) {
+                    val idx = messages.indexOfFirst { it.id == assistantMsgId }
+                    if (idx >= 0) {
+                        val existing = messages[idx]
+                        messages[idx] = existing.copy(text = existing.text + delta)
+                    } else {
+                        messages.add(StandaloneMessage(id = assistantMsgId, fromUser = false, text = delta))
+                    }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: Exception) {
-                errorMessage = err.localizedMessage ?: "Request failed"
-            } finally {
-                isSending = false
+                if (!error.isNullOrBlank()) {
+                    errorMessage = error
+                }
+                if (done) {
+                    isSending = false
+                    liveStatus = null
+                    val existingId = activeSavedChatId
+                    val existingFolder = activeSavedFolder
+                    if (!temporaryMode && existingId != null && existingFolder != null) {
+                        saveCurrentChatToFolder(existingFolder)
+                    }
+                }
             }
         }
     }
 
     val isDark = themeMode == AppThemeMode.DARK ||
-        (themeMode == AppThemeMode.SYSTEM && androidx.compose.foundation.isSystemInDarkTheme())
+        (themeMode == AppThemeMode.SYSTEM && isSystemInDarkTheme())
     val bgColor = if (isDark) Color(0xFF0E0E10) else Color(0xFFFFFFFF)
     val surfaceColor = if (isDark) Color(0xFF1C1C1F) else Color(0xFFF3F4F6)
     val chatGptBlue = Color(0xFF2563EB)
@@ -465,7 +397,7 @@ internal fun ChatGptScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("ChatGPT", fontWeight = FontWeight.Bold)
+                    Text(activeAgentLabel, fontWeight = FontWeight.Bold)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(
                             if (isDark) Icons.Default.DarkMode else Icons.Default.LightMode,
@@ -490,8 +422,10 @@ internal fun ChatGptScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("New chat", maxLines = 1)
                         }
-                        OutlinedButton(onClick = { showKeyDialog = true }) {
-                            Text("API Key", maxLines = 1)
+                        if (activeAgent == AgentKind.CHATGPT) {
+                            OutlinedButton(onClick = { showKeyDialog = true }) {
+                                Text("API Key", maxLines = 1)
+                            }
                         }
                     }
                     Row(
@@ -659,7 +593,7 @@ internal fun ChatGptScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Paste your OpenAI API key (sk-…) to chat right here, or open chatgpt.com in your browser.",
+                        "Paste your OpenAI API key (sk-…) to chat with ChatGPT, or switch the top selector to Antigravity to chat with your logged-in Google account.",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -701,9 +635,10 @@ internal fun ChatGptScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(bgColor)
+            .statusBarsPadding()
             .imePadding(),
     ) {
-        // Minimal ChatGPT-style top bar matching Screenshot_20261226_143355.jpg
+        // Minimal ChatGPT-style top bar cleanly below Android status bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -728,23 +663,47 @@ internal fun ChatGptScreen(
                     modifier = Modifier.clickable { showModelMenu = true },
                 ) {
                     Text(
-                        text = if (temporaryMode) "$selectedModel · Temp" else selectedModel,
+                        text = headerLabel,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (temporaryMode) chatGptBlue else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 200.dp).padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
                 DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
-                    STANDALONE_MODELS.forEach { model ->
+                    STANDALONE_AGENT_OPTIONS.forEach { (kind, label) ->
+                        val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
                         DropdownMenuItem(
-                            text = { Text(model, fontWeight = if (model == selectedModel) FontWeight.Bold else FontWeight.Normal) },
+                            enabled = available,
+                            text = {
+                                Text(
+                                    label,
+                                    fontWeight = if (kind == activeAgent) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            trailingIcon = {
+                                if (kind == activeAgent) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = chatGptBlue)
+                            },
                             onClick = {
-                                selectedModel = model
-                                store.selectedModel = model
+                                onSelectAgent(kind)
                                 showModelMenu = false
                             },
                         )
+                    }
+                    if (activeAgent == AgentKind.CHATGPT) {
+                        HorizontalDivider()
+                        STANDALONE_MODELS.forEach { model ->
+                            DropdownMenuItem(
+                                text = { Text(model, fontWeight = if (model == selectedModel) FontWeight.Bold else FontWeight.Normal) },
+                                onClick = {
+                                    selectedModel = model
+                                    store.selectedModel = model
+                                    showModelMenu = false
+                                },
+                            )
+                        }
                     }
                     HorizontalDivider()
                     DropdownMenuItem(
@@ -844,7 +803,7 @@ internal fun ChatGptScreen(
                             )
                         }
                     }
-                    if (getOpenAiApiKey().isBlank()) {
+                    if (activeAgent == AgentKind.CHATGPT && getOpenAiApiKey().isBlank()) {
                         OutlinedButton(
                             onClick = {
                                 apiKeyDraft = ""
@@ -922,7 +881,11 @@ internal fun ChatGptScreen(
                             modifier = Modifier.padding(vertical = 4.dp),
                         ) {
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = chatGptBlue)
-                            Text("Thinking…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                liveStatus ?: "யோசிக்கிறேன்…",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -945,8 +908,7 @@ internal fun ChatGptScreen(
             }
         }
 
-        // Pending image badge
-        pendingImage?.let { (label, _) ->
+        pendingAttachmentLabel?.let { label ->
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -956,8 +918,8 @@ internal fun ChatGptScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("🖼️ $label", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        IconButton(onClick = { pendingImage = null }, modifier = Modifier.size(20.dp)) {
+                        Text("📎 $label", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = { pendingAttachmentLabel = null }, modifier = Modifier.size(20.dp)) {
                             Icon(Icons.Default.Close, null, Modifier.size(14.dp))
                         }
                     }
@@ -996,7 +958,7 @@ internal fun ChatGptScreen(
                     ) {
                         if (promptDraft.isEmpty()) {
                             Text(
-                                "Ask ChatGPT",
+                                "Ask $activeAgentLabel",
                                 fontSize = 15.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1030,7 +992,7 @@ internal fun ChatGptScreen(
                     }
                 }
             }
-            val canSend = promptDraft.isNotBlank() || pendingImage != null
+            val canSend = promptDraft.isNotBlank() || pendingAttachmentLabel != null
             Surface(
                 shape = CircleShape,
                 color = chatGptBlue,
@@ -1038,8 +1000,9 @@ internal fun ChatGptScreen(
                     .size(46.dp)
                     .clickable {
                         if (isSending) {
-                            sendJob?.cancel()
+                            onStopAgent()
                             isSending = false
+                            liveStatus = null
                         } else if (canSend) {
                             sendMessage()
                         } else {
