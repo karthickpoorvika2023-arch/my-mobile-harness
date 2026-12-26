@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.Button
@@ -273,6 +274,15 @@ internal fun AttachmentImagePreviewDialog(
     var isCropping by remember(attachment.id, attachment.relativePath) { mutableStateOf(false) }
     var cropRect by remember(attachment.id, attachment.relativePath) { mutableStateOf(NormalizedCropRect.Full) }
     var cropSaving by remember(attachment.id, attachment.relativePath) { mutableStateOf(false) }
+    var showRedactEditor by remember(attachment.id, attachment.relativePath) { mutableStateOf(false) }
+
+    if (showRedactEditor && previewBitmap != null) {
+        ImageRedactEditorDialog(
+            sourceBitmap = previewBitmap,
+            defaultFileName = attachment.displayName,
+            onDismiss = { showRedactEditor = false },
+        )
+    }
 
     Dialog(
         onDismissRequest = { if (!cropSaving) onDismiss() },
@@ -485,20 +495,46 @@ internal fun AttachmentImagePreviewDialog(
                             }
                         }
                     }
-                } else if (canCrop && previewBitmap != null && onApplyCrop != null) {
+                } else if (previewBitmap != null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.Center,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                     ) {
+                        if (canCrop && onApplyCrop != null) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.clickable {
+                                    cropRect = NormalizedCropRect.Full
+                                    isCropping = true
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Crop,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.crop_action),
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
                         Surface(
-                            color = Color.White.copy(alpha = 0.14f),
+                            color = Color(0xFFFF9800).copy(alpha = 0.24f),
                             shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.clickable {
-                                cropRect = NormalizedCropRect.Full
-                                isCropping = true
-                            },
+                            modifier = Modifier.clickable { showRedactEditor = true },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
@@ -506,13 +542,13 @@ internal fun AttachmentImagePreviewDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Crop,
+                                    imageVector = Icons.Default.Edit,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = Color(0xFFFFB74D),
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
-                                    text = stringResource(R.string.crop_action),
+                                    text = "Edit / Hide",
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,

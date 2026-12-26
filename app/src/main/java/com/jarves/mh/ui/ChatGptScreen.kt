@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
@@ -81,7 +82,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import com.jarves.mh.model.Project
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -1101,7 +1104,7 @@ internal fun ChatGptScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 200.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.widthIn(max = 155.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
                 DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
@@ -1148,6 +1151,22 @@ internal fun ChatGptScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = CircleShape,
+                    color = surfaceColor,
+                    modifier = Modifier.size(40.dp).clickable {
+                        showEmbeddedBrowser = true
+                    },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Language,
+                            contentDescription = "In-App Browser",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
                 Surface(
                     shape = CircleShape,
                     color = if (!isInTemporaryFolder) chatGptBlue.copy(alpha = 0.16f) else surfaceColor,
@@ -1303,12 +1322,24 @@ internal fun ChatGptScreen(
                                 }
                             }
                         } else {
-                            Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
-                                MarkdownText(
-                                    markdown = msg.text,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    onOpenUrl = { url -> pendingLinkUrl = url },
+                            val standaloneProject = remember {
+                                Project(
+                                    id = "standalone-chat",
+                                    name = "ChatGPT",
+                                    description = "",
+                                    language = "General",
+                                    slug = "standalone-chat",
                                 )
+                            }
+                            Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
+                                CompositionLocalProvider(LocalActiveProject provides standaloneProject) {
+                                    MarkdownText(
+                                        markdown = msg.text,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        onOpenUrl = { url -> pendingLinkUrl = url },
+                                        project = standaloneProject,
+                                    )
+                                }
                             }
                         }
 

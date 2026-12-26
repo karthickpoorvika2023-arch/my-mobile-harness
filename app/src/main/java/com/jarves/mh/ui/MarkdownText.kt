@@ -61,9 +61,12 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.asAndroidBitmap
+import kotlinx.coroutines.launch
 import com.jarves.mh.model.Project
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -194,6 +197,15 @@ private fun resolveMarkdownImageFile(context: Context, project: Project?, rawSou
             val root = if (project.rootPath.isBlank()) base else File(base, project.rootPath)
             add(File(root, pathPart.removePrefix("/")))
             add(File(base, pathPart.removePrefix("/")))
+            val leaf = pathPart.substringAfterLast('/').trim()
+            if (leaf.isNotBlank()) {
+                add(File(root, leaf))
+                add(File(base, leaf))
+                add(File(root, "images/$leaf"))
+                add(File(root, "attachments/$leaf"))
+                add(File(base, "images/$leaf"))
+                add(File(base, "attachments/$leaf"))
+            }
             val guestPrefix = "/workspace/${project.slug}/"
             if (pathPart.startsWith(guestPrefix)) {
                 add(File(root, pathPart.removePrefix(guestPrefix)))
@@ -268,6 +280,7 @@ private fun InlineMarkdownImageBlock(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var fullScreen by remember { mutableStateOf(false) }
+    var showRedactEditor by remember { mutableStateOf(false) }
     var saveMenuOpen by remember { mutableStateOf(false) }
     val bitmapState = produceState<Pair<Boolean, ImageBitmap?>>(
         initialValue = false to null,
@@ -366,6 +379,25 @@ private fun InlineMarkdownImageBlock(
                             Text(stringResource(R.string.inline_image_save), fontSize = 11.sp)
                         }
                         DropdownMenu(expanded = saveMenuOpen, onDismissRequest = { saveMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Save to Gallery") },
+                                onClick = {
+                                    saveMenuOpen = false
+                                    scope.launch {
+                                        val localFile = withContext(Dispatchers.IO) { resolveMarkdownImageFile(context, project, source) }
+                                        val saved = if (localFile != null && localFile.isFile) {
+                                            saveImageFileToGallery(context, localFile, safeFilename)
+                                        } else {
+                                            saveBitmapToGallery(context, bitmap.asAndroidBitmap(), safeFilename)
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            if (saved) "Saved to Gallery (Pictures/MH Custom)" else "Failed to save",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                },
+                            )
                             if (project != null) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.inline_image_save_project)) },
@@ -381,6 +413,13 @@ private fun InlineMarkdownImageBlock(
                 }
             }
         }
+        if (showRedactEditor) {
+            ImageRedactEditorDialog(
+                sourceBitmap = bitmap,
+                defaultFileName = safeFilename,
+                onDismiss = { showRedactEditor = false },
+            )
+        }
         if (fullScreen) {
             Dialog(
                 onDismissRequest = { fullScreen = false },
@@ -394,14 +433,47 @@ private fun InlineMarkdownImageBlock(
                             modifier = Modifier.fillMaxSize().padding(12.dp),
                             contentScale = ContentScale.Fit,
                         )
-                        IconButton(
-                            onClick = { fullScreen = false },
+                        Row(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(16.dp)
-                                .background(Color.Black.copy(alpha = 0.6f), CircleShape),
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = null, tint = Color.White)
+                            IconButton(
+                                onClick = {
+                                    fullScreen = false
+                                    showRedactEditor = true
+                                },
+                                modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape),
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit / Hide", tint = Color(0xFFFFB74D))
+                            }
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        val localFile = withContext(Dispatchers.IO) { resolveMarkdownImageFile(context, project, source) }
+                                        val saved = if (localFile != null && localFile.isFile) {
+                                            saveImageFileToGallery(context, localFile, safeFilename)
+                                        } else {
+                                            saveBitmapToGallery(context, bitmap.asAndroidBitmap(), safeFilename)
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            if (saved) "Saved to Gallery (Pictures/MH Custom)" else "Failed to save",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape),
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = "Save to Gallery", tint = Color.White)
+                            }
+                            IconButton(
+                                onClick = { fullScreen = false },
+                                modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape),
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = null, tint = Color.White)
+                            }
                         }
                     }
                 }
