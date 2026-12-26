@@ -657,8 +657,9 @@ class AppPreferences(private val context: Context) {
         preferences.edit().putString("saved_message_folders", arr.toString()).apply()
     }
 
-    fun loadPinnedChatFolders(): List<String> {
-        val raw = preferences.getString("pinned_chat_folders", null) ?: return emptyList()
+    fun loadPinnedChatFolders(projectId: String? = null): List<String> {
+        val key = if (!projectId.isNullOrBlank()) "pinned_chat_folders_$projectId" else "pinned_chat_folders"
+        val raw = preferences.getString(key, null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { index ->
@@ -667,10 +668,11 @@ class AppPreferences(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun savePinnedChatFolders(folders: List<String>) {
+    fun savePinnedChatFolders(folders: List<String>, projectId: String? = null) {
+        val key = if (!projectId.isNullOrBlank()) "pinned_chat_folders_$projectId" else "pinned_chat_folders"
         val arr = JSONArray()
         folders.map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }.forEach(arr::put)
-        preferences.edit().putString("pinned_chat_folders", arr.toString()).apply()
+        preferences.edit().putString(key, arr.toString()).apply()
     }
 
     var permissionMode: String

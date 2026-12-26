@@ -5244,6 +5244,7 @@ private fun WorkspaceScreen(
                         pinnedChatFolders = state.pinnedChatFolders,
                         onPinMessageToFolder = onPinMessageToFolder,
                         onUnpinMessage = onUnpinMessage,
+                        onDeletePinFolder = onDeletePinFolder,
                         savedFolders = state.savedFolders,
                         savedMessagesInProject = state.savedMessagesInProject,
                         onSaveMessageToFolder = onSaveMessageToFolder,
@@ -6821,6 +6822,7 @@ private fun ChatTab(
     pinnedChatFolders: List<String> = emptyList(),
     onPinMessageToFolder: (String, String?) -> Unit = { _, _ -> },
     onUnpinMessage: (String) -> Unit = {},
+    onDeletePinFolder: (String) -> Unit = {},
     savedFolders: List<String> = emptyList(),
     savedMessagesInProject: List<SavedMessageEntry> = emptyList(),
     onSaveMessageToFolder: (String, String) -> Unit = { _, _ -> },
@@ -7026,6 +7028,7 @@ private fun ChatTab(
             onDismiss = { pinTargetMessage = null },
             onPinToFolder = { folder -> onPinMessageToFolder(target.id, folder) },
             onUnpin = { onUnpinMessage(target.id) },
+            onDeleteFolder = onDeletePinFolder,
         )
     }
     shareTargetMessage?.let { target ->
@@ -8646,157 +8649,176 @@ private fun MessageActionRow(
             justCopied = false
         }
     }
-    Row(
+    val pinFolderLabel = message.pinFolder?.takeIf { message.isPinned && it.isNotBlank() }
+    val savedFolderLabel = message.savedFolder?.takeIf { message.isSaved && it.isNotBlank() }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 2.dp, start = 4.dp, end = 4.dp),
-        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
     ) {
-        IconButton(
-            onClick = {
-                onCopy()
-                justCopied = true
-            },
-            modifier = Modifier.size(34.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = if (justCopied) Icons.Default.Check else Icons.Default.ContentCopy,
-                contentDescription = stringResource(R.string.chat_action_copy),
-                modifier = Modifier.size(17.dp),
-                tint = if (justCopied) savedTint else muted,
-            )
-        }
-        IconButton(
-            onClick = onReload,
-            enabled = !readOnly,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Refresh,
-                contentDescription = stringResource(R.string.chat_action_reload),
-                modifier = Modifier.size(18.dp),
-                tint = if (!readOnly) muted else disabledTint,
-            )
-        }
-        IconButton(
-            onClick = onShowTiming,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.History,
-                contentDescription = stringResource(R.string.chat_action_timing),
-                modifier = Modifier.size(18.dp),
-                tint = muted,
-            )
-        }
-        IconButton(
-            onClick = onToggleSave,
-            enabled = !readOnly,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Icon(
-                imageVector = if (message.isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                contentDescription = stringResource(
-                    if (message.isSaved) R.string.chat_action_unsave else R.string.chat_action_save,
-                ),
-                modifier = Modifier.size(18.dp),
-                tint = when {
-                    readOnly -> disabledTint
-                    message.isSaved -> savedTint
-                    else -> muted
+            IconButton(
+                onClick = {
+                    onCopy()
+                    justCopied = true
                 },
-            )
-        }
-        IconButton(
-            onClick = onPin,
-            enabled = !readOnly,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Icon(
-                imageVector = if (message.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                contentDescription = stringResource(R.string.chat_action_pin),
-                modifier = Modifier.size(17.dp),
-                tint = when {
-                    readOnly -> disabledTint
-                    message.isPinned -> savedTint
-                    else -> muted
-                },
-            )
-        }
-        val pinFolderLabel = message.pinFolder
-        if (message.isPinned && !pinFolderLabel.isNullOrBlank()) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = savedTint.copy(alpha = 0.14f),
-                modifier = Modifier
-                    .padding(horizontal = 2.dp)
-                    .clickable(enabled = !readOnly, onClick = onPin),
+                modifier = Modifier.size(34.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(10.dp), tint = savedTint)
-                    Text(
-                        text = pinFolderLabel,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = savedTint,
-                        maxLines = 1,
-                    )
-                }
+                Icon(
+                    imageVector = if (justCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                    contentDescription = stringResource(R.string.chat_action_copy),
+                    modifier = Modifier.size(17.dp),
+                    tint = if (justCopied) savedTint else muted,
+                )
+            }
+            IconButton(
+                onClick = onReload,
+                enabled = !readOnly,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = stringResource(R.string.chat_action_reload),
+                    modifier = Modifier.size(18.dp),
+                    tint = if (!readOnly) muted else disabledTint,
+                )
+            }
+            IconButton(
+                onClick = onShowTiming,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.History,
+                    contentDescription = stringResource(R.string.chat_action_timing),
+                    modifier = Modifier.size(18.dp),
+                    tint = muted,
+                )
+            }
+            IconButton(
+                onClick = onToggleSave,
+                enabled = !readOnly,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = if (message.isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = stringResource(
+                        if (message.isSaved) R.string.chat_action_unsave else R.string.chat_action_save,
+                    ),
+                    modifier = Modifier.size(18.dp),
+                    tint = when {
+                        readOnly -> disabledTint
+                        message.isSaved -> savedTint
+                        else -> muted
+                    },
+                )
+            }
+            IconButton(
+                onClick = onPin,
+                enabled = !readOnly,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = if (message.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = stringResource(R.string.chat_action_pin),
+                    modifier = Modifier.size(17.dp),
+                    tint = when {
+                        readOnly -> disabledTint
+                        message.isPinned -> savedTint
+                        else -> muted
+                    },
+                )
+            }
+            IconButton(
+                onClick = onShare,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Share,
+                    contentDescription = stringResource(R.string.chat_action_share),
+                    modifier = Modifier.size(17.dp),
+                    tint = muted,
+                )
+            }
+            IconButton(
+                onClick = onDelete,
+                enabled = !readOnly,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = stringResource(R.string.action_delete),
+                    modifier = Modifier.size(18.dp),
+                    tint = if (!readOnly) muted else disabledTint,
+                )
             }
         }
-        IconButton(
-            onClick = onShare,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Share,
-                contentDescription = stringResource(R.string.chat_action_share),
-                modifier = Modifier.size(17.dp),
-                tint = muted,
-            )
-        }
-        val savedFolderLabel = message.savedFolder
-        if (message.isSaved && !savedFolderLabel.isNullOrBlank()) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = savedTint.copy(alpha = 0.14f),
+        if (pinFolderLabel != null || savedFolderLabel != null) {
+            Row(
                 modifier = Modifier
-                    .padding(horizontal = 2.dp)
-                    .clickable(enabled = !readOnly, onClick = onToggleSave),
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 2.dp, start = 4.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, if (alignEnd) Alignment.End else Alignment.Start),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(11.dp), tint = savedTint)
-                    Text(
-                        text = savedFolderLabel,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = savedTint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (pinFolderLabel != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = savedTint.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .widthIn(max = 220.dp)
+                            .clickable(enabled = !readOnly, onClick = onPin),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(10.dp), tint = savedTint)
+                            Text(
+                                text = pinFolderLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = savedTint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (savedFolderLabel != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = savedTint.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .widthIn(max = 220.dp)
+                            .clickable(enabled = !readOnly, onClick = onToggleSave),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(11.dp), tint = savedTint)
+                            Text(
+                                text = savedFolderLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = savedTint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
-        }
-        IconButton(
-            onClick = onDelete,
-            enabled = !readOnly,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Delete,
-                contentDescription = stringResource(R.string.action_delete),
-                modifier = Modifier.size(18.dp),
-                tint = if (!readOnly) muted else disabledTint,
-            )
         }
     }
 }

@@ -1162,6 +1162,7 @@ internal fun PinMessageToFolderDialog(
     onDismiss: () -> Unit,
     onPinToFolder: (String?) -> Unit,
     onUnpin: () -> Unit,
+    onDeleteFolder: ((String) -> Unit)? = null,
 ) {
     var draftFolder by remember { mutableStateOf(message.pinFolder.orEmpty()) }
     AlertDialog(
@@ -1207,6 +1208,19 @@ internal fun PinMessageToFolderDialog(
                                 Text(folder, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (message.pinFolder.equals(folder, ignoreCase = true)) {
                                     Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                }
+                                if (onDeleteFolder != null) {
+                                    IconButton(
+                                        onClick = { onDeleteFolder(folder) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.action_delete),
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
