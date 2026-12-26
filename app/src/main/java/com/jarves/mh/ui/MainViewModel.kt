@@ -3750,8 +3750,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clonePublicGitRepository(url: String) {
-        cloneGitRepository(url = url, repositoryName = null, branch = null, useGitHubCli = false)
+    fun clonePublicGitRepository(url: String, customName: String? = null) {
+        cloneGitRepository(url = url, repositoryName = null, branch = null, useGitHubCli = false, customProjectName = customName)
     }
 
     fun cloneGitHubRepository(repository: GitHubRepository) {
@@ -3759,10 +3759,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(githubAuthStatus = GitHubAuthStatus.DISCONNECTED, githubMessage = str(R.string.vm_github_connect_again)) }
             return
         }
-        cloneGitRepository(repository.cloneUrl, repository.fullName, repository.defaultBranch, useGitHubCli = true)
+        cloneGitRepository(repository.cloneUrl, repository.fullName, repository.defaultBranch, useGitHubCli = true, customProjectName = null)
     }
 
-    private fun cloneGitRepository(url: String, repositoryName: String?, branch: String?, useGitHubCli: Boolean) {
+    private fun cloneGitRepository(url: String, repositoryName: String?, branch: String?, useGitHubCli: Boolean, customProjectName: String? = null) {
         if (_state.value.gitCloneRunning || _state.value.projectImporting || _state.value.isRunning || _state.value.projectTerminalRunning || _state.value.androidBuildRunning) return
         val normalized = runCatching { validateGitUrl(url) }.getOrElse { error ->
             _state.update { it.copy(toastMessage = error.message ?: str(R.string.vm_invalid_git_url)) }
@@ -3772,7 +3772,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val identity = generateQuickChatIdentity(_state.value.projects.mapTo(mutableSetOf()) { it.slug })
+                    val repoShortName = repositoryName?.substringAfterLast('/')
+                        ?.trim()
+                        ?.takeIf(String::isNotBlank)
+                        ?: normalized.trimEnd('/').substringAfterLast('/').removeSuffix(".git").trim()
+                    val resolvedProjectName = customProjectName?.trim()?.takeIf(String::isNotBlank)
+                        ?: repoShortName.ifBlank { "git-project" }
+                    val existingSlugs = _state.value.projects.mapTo(mutableSetOf()) { it.slug }
+                    val baseSlug = projectSlug(resolvedProjectName).ifBlank { "git-project" }
+                    var uniqueSlug = baseSlug
+                    var suffix = 2
+                    while (uniqueSlug in existingSlugs) {
+                        uniqueSlug = "$baseSlug-$suffix"
+                        suffix++
+                    }
                     val projectId = UUID.randomUUID().toString()
                     val workspace = File(getApplication<Application>().filesDir, "workspaces/$projectId").apply { mkdirs() }
                     val output = File(getApplication<Application>().cacheDir, "git-clone-${System.nanoTime()}.log")
@@ -3804,7 +3817,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             workspace,
                             environment,
                             command,
-                            guestWorkspacePath = "/workspace/${identity.slug}",
+                            guestWorkspacePath = "/workspace/$uniqueSlug",
                             outputFile = output,
                         )
                         val exit = process.waitFor()
@@ -3813,10 +3826,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val metadata = detectImportedProjectMetadata(workspace)
                         Project(
                             id = projectId,
-                            name = identity.displayName,
+                            name = resolvedProjectName,
                             description = repositoryName?.let { "GitHub · $it" } ?: "Imported Git repository",
                             language = metadata.second,
-                            slug = identity.slug,
+                            slug = uniqueSlug,
                             kind = ProjectKind.QUICK_PROJECT,
                         )
                     } catch (error: Throwable) {

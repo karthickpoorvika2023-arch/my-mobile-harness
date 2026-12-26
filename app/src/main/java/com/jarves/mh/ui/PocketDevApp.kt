@@ -2723,7 +2723,7 @@ private fun RootScreenHost(
                     onCreateAndroid = viewModel::createAndroidProject,
                     onCreateQuickProject = viewModel::createQuickProject,
                     onImportZip = viewModel::importZipProject,
-                    onCloneGit = viewModel::clonePublicGitRepository,
+                    onCloneGit = { url, customName -> viewModel.clonePublicGitRepository(url, customName) },
                     onStartGitHubLogin = viewModel::startGitHubLogin,
                     onGenerateNewGitHubCode = viewModel::generateNewGitHubCode,
                     onRefreshGitHub = viewModel::refreshGitHubRepositories,
@@ -3823,7 +3823,7 @@ private fun ProjectsScreen(
     onCreateAndroid: (String, AndroidTemplate) -> Unit,
     onCreateQuickProject: () -> Unit,
     onImportZip: (Uri) -> Unit,
-    onCloneGit: (String) -> Unit,
+    onCloneGit: (String, String?) -> Unit,
     onStartGitHubLogin: () -> Unit,
     onGenerateNewGitHubCode: () -> Unit,
     onRefreshGitHub: () -> Unit,
@@ -4163,31 +4163,55 @@ private fun ProjectsScreen(
         },
         dismissButton = { TextButton(onClick = { showCreate = false }) { Text(stringResource(R.string.action_cancel)) } },
     )
-    if (showGitDialog) AlertDialog(
-        onDismissRequest = { if (!state.gitCloneRunning) showGitDialog = false },
-        icon = { Icon(Icons.Default.Code, null, tint = PocketOrange) },
-        title = { Text(stringResource(R.string.ws_clone_git_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.ws_clone_git_desc), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp)
-                OutlinedTextField(
-                    value = gitUrl,
-                    onValueChange = { gitUrl = it },
-                    label = { Text(stringResource(R.string.ws_https_git_url)) },
-                    placeholder = { Text("https://github.com/owner/repository.git") },
-                    singleLine = true,
-                )
-                state.gitCloneMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp) }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = gitUrl.isNotBlank() && !state.gitCloneRunning,
-                onClick = { onCloneGit(gitUrl); showGitDialog = false; gitUrl = "" },
-            ) { Text(if (state.gitCloneRunning) stringResource(R.string.projects_cloning) else stringResource(R.string.ws_clone_project)) }
-        },
-        dismissButton = { TextButton(onClick = { showGitDialog = false }, enabled = !state.gitCloneRunning) { Text(stringResource(R.string.action_cancel)) } },
-    )
+    if (showGitDialog) {
+        var gitProjectName by remember(showGitDialog) { mutableStateOf("") }
+        var userEditedGitName by remember(showGitDialog) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!state.gitCloneRunning) showGitDialog = false },
+            icon = { Icon(Icons.Default.Code, null, tint = PocketOrange) },
+            title = { Text(stringResource(R.string.ws_clone_git_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(stringResource(R.string.ws_clone_git_desc), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp)
+                    OutlinedTextField(
+                        value = gitUrl,
+                        onValueChange = { updated ->
+                            gitUrl = updated
+                            if (!userEditedGitName) {
+                                val guessed = updated.trim().trimEnd('/').substringAfterLast('/').removeSuffix(".git").trim()
+                                gitProjectName = if (guessed.isNotBlank() && !guessed.contains("://") && !guessed.contains(' ')) guessed else ""
+                            }
+                        },
+                        label = { Text(stringResource(R.string.ws_https_git_url)) },
+                        placeholder = { Text("https://github.com/owner/repository.git") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = gitProjectName,
+                        onValueChange = {
+                            gitProjectName = it
+                            userEditedGitName = true
+                        },
+                        label = { Text(stringResource(R.string.ws_project_name)) },
+                        placeholder = { Text("Uses repository name by default") },
+                        singleLine = true,
+                    )
+                    state.gitCloneMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = gitUrl.isNotBlank() && !state.gitCloneRunning,
+                    onClick = {
+                        onCloneGit(gitUrl, gitProjectName.trim().takeIf(String::isNotBlank))
+                        showGitDialog = false
+                        gitUrl = ""
+                    },
+                ) { Text(if (state.gitCloneRunning) stringResource(R.string.projects_cloning) else stringResource(R.string.ws_clone_project)) }
+            },
+            dismissButton = { TextButton(onClick = { showGitDialog = false }, enabled = !state.gitCloneRunning) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
     if (showGitHubDialog) {
         val clipboard = LocalClipboardManager.current
         val filteredRepositories = state.githubRepositories.filter { repository ->

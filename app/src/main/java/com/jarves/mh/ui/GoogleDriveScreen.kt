@@ -188,7 +188,7 @@ internal fun GoogleDriveScreen(
     val scope = rememberCoroutineScope()
     val selectedIds = remember { mutableStateMapOf<String, Boolean>() }
     val projectSizes = remember { mutableStateMapOf<String, Long>() }
-    var includeChatGptChats by remember { mutableStateOf(true) }
+    var includeChatGptChats by remember { mutableStateOf(false) }
     var isWorking by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var pendingZipFile by remember { mutableStateOf<File?>(null) }
@@ -198,7 +198,7 @@ internal fun GoogleDriveScreen(
 
     LaunchedEffect(projects) {
         projects.forEach { p ->
-            if (!selectedIds.containsKey(p.id)) selectedIds[p.id] = true
+            if (!selectedIds.containsKey(p.id)) selectedIds[p.id] = false
         }
         withContext(Dispatchers.IO) {
             projects.forEach { p ->
