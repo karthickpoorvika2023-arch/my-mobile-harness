@@ -303,4 +303,7 @@
     <string name="ws_browser_open_downloads">Saved %1$s</string>
     <string name="skills_not_installed">Not installed</string>
     <string name="skills_installing">Installing…</string>
+    <string name="chat_token_usage_title">Token &amp; context usage</string>
+    <string name="chat_token_usage_bar">Context %1$s / compact at %2$s · %3$d%% · Used $%4$s</string>
+    <string name="chat_token_usage_note">Estimated live on-device from this chat (supports Tamil &amp; English). Check your provider dashboard for exact billing.</string>
 </resources>

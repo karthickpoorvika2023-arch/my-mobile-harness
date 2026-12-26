@@ -6968,7 +6968,144 @@ private fun ChatTab(
             !listState.canScrollForward
         }
     }
+    var showTokenUsageDialog by remember { mutableStateOf(false) }
+    val tokenStats = remember(messages, liveProcess, prompt, pendingAttachments, agentKind, modelLabel) {
+        var inputTokens = 0
+        var outputTokens = 0
+        messages.forEach { msg ->
+            if (msg.fromUser) {
+                inputTokens += estimateTokenCount(msg.text)
+                msg.attachments.forEach { att ->
+                    inputTokens += when {
+                        att.mimeType.startsWith("image/") -> 765
+                        att.mimeType.startsWith("audio/") -> 250
+                        att.mimeType.startsWith("video/") -> 1000
+                        else -> 120
+                    }
+                }
+            } else {
+                outputTokens += estimateTokenCount(msg.text)
+                msg.workItems.forEach { item ->
+                    outputTokens += estimateTokenCount(item.title) + estimateTokenCount(item.detail)
+                }
+            }
+        }
+        liveProcess.forEach { item ->
+            outputTokens += estimateTokenCount(item.title) + estimateTokenCount(item.detail)
+        }
+        val draftTokens = estimateTokenCount(prompt) + pendingAttachments.sumOf { att ->
+            when {
+                att.mimeType.startsWith("image/") -> 765
+                att.mimeType.startsWith("audio/") -> 250
+                att.mimeType.startsWith("video/") -> 1000
+                else -> 120
+            }
+        }
+        val totalIn = inputTokens + draftTokens
+        val totalOut = outputTokens
+        val total = totalIn + totalOut
+        val (windowLimit, compactAt) = contextWindowForAgent(agentKind, modelLabel)
+        val pct = if (compactAt > 0) ((total * 100.0) / compactAt).toInt().coerceIn(0, 999) else 0
+        val progress = if (compactAt > 0) (total.toFloat() / compactAt.toFloat()).coerceIn(0f, 1f) else 0f
+        val costUsd = estimateTokenCostUsd(agentKind, modelLabel, totalIn, totalOut)
+        ChatTokenStats(
+            inputTokens = totalIn,
+            outputTokens = totalOut,
+            totalTokens = total,
+            windowLimit = windowLimit,
+            compactAt = compactAt,
+            percent = pct,
+            progress = progress,
+            estimatedCostUsd = costUsd,
+            messageCount = messages.size,
+        )
+    }
+    if (showTokenUsageDialog) {
+        val modelDisplay = modelLabel.ifBlank { stringResource(agentKind.titleRes()) }
+        AlertDialog(
+            onDismissRequest = { showTokenUsageDialog = false },
+            title = { Text(stringResource(R.string.chat_token_usage_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "${stringResource(agentKind.titleRes())} · $modelDisplay",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Context: ${formatTokenCount(tokenStats.totalTokens)} / ${formatTokenCount(tokenStats.windowLimit)} (compact at ${formatTokenCount(tokenStats.compactAt)}, ${tokenStats.percent}%)",
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "Input tokens: ${formatTokenCount(tokenStats.inputTokens)}",
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "Output tokens: ${formatTokenCount(tokenStats.outputTokens)}",
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "Total tokens: ${formatTokenCount(tokenStats.totalTokens)} (${tokenStats.messageCount} messages)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = String.format(Locale.US, "Estimated cost: $%.4f", tokenStats.estimatedCostUsd),
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.chat_token_usage_note),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTokenUsageDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
+        if (!readOnly) {
+            val barColor = when {
+                tokenStats.percent >= 90 -> MaterialTheme.colorScheme.error
+                tokenStats.percent >= 70 -> androidx.compose.ui.graphics.Color(0xFFF59E0B)
+                else -> MaterialTheme.colorScheme.primary
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                    .clickable { showTokenUsageDialog = true },
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.chat_token_usage_bar,
+                        formatTokenCount(tokenStats.totalTokens),
+                        formatTokenCount(tokenStats.compactAt),
+                        tokenStats.percent,
+                        String.format(Locale.US, "%.2f", tokenStats.estimatedCostUsd),
+                    ),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+                LinearProgressIndicator(
+                    progress = { tokenStats.progress },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = barColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                )
+            }
+        }
         Box(Modifier.weight(1f)) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -8061,6 +8198,60 @@ private fun formatDuration(totalSeconds: Long): String = when {
     totalSeconds >= 3_600 -> stringResource(R.string.ws_duration_hm, totalSeconds / 3_600, (totalSeconds % 3_600) / 60)
     totalSeconds >= 60 -> stringResource(R.string.ws_duration_ms, totalSeconds / 60, totalSeconds % 60)
     else -> stringResource(R.string.ws_duration_s, totalSeconds)
+}
+
+private data class ChatTokenStats(
+    val inputTokens: Int,
+    val outputTokens: Int,
+    val totalTokens: Int,
+    val windowLimit: Int,
+    val compactAt: Int,
+    val percent: Int,
+    val progress: Float,
+    val estimatedCostUsd: Double,
+    val messageCount: Int,
+)
+
+private fun estimateTokenCount(text: String): Int {
+    if (text.isBlank()) return 0
+    var ascii = 0
+    var nonAscii = 0
+    for (ch in text) {
+        if (ch.code < 128) ascii++ else nonAscii++
+    }
+    return ((ascii / 4.0) + (nonAscii / 1.8)).toInt().coerceAtLeast(1)
+}
+
+private fun formatTokenCount(tokens: Int): String = when {
+    tokens >= 1_000_000 -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
+    tokens >= 10_000 -> "${tokens / 1_000}k"
+    tokens >= 1_000 -> String.format(Locale.US, "%.1fk", tokens / 1_000.0)
+    else -> "$tokens"
+}
+
+private fun contextWindowForAgent(agentKind: AgentKind, model: String): Pair<Int, Int> {
+    val m = model.lowercase(Locale.US)
+    return when {
+        agentKind == AgentKind.ANTIGRAVITY || m.contains("gemini") || m.contains("gpt-4.1") -> 1_000_000 to 838_000
+        agentKind == AgentKind.CLAUDE_CODE || m.contains("claude") -> 200_000 to 160_000
+        else -> 128_000 to 100_000
+    }
+}
+
+private fun estimateTokenCostUsd(agentKind: AgentKind, model: String, inputTokens: Int, outputTokens: Int): Double {
+    if (agentKind == AgentKind.ANTIGRAVITY) return 0.0
+    val m = model.lowercase(Locale.US)
+    val (inRate, outRate) = when {
+        m.contains("gpt-4.1-mini") -> 0.40 to 1.60
+        m.contains("gpt-4.1") -> 2.00 to 8.00
+        m.contains("gpt-4o-mini") -> 0.15 to 0.60
+        m.contains("gpt-4o") -> 2.50 to 10.00
+        m.contains("o3-mini") || m.contains("o4-mini") -> 1.10 to 4.40
+        m.contains("deepseek") -> 0.27 to 1.10
+        m.contains("claude") || agentKind == AgentKind.CLAUDE_CODE -> 3.00 to 15.00
+        else -> 0.0 to 0.0
+    }
+    return (inputTokens / 1_000_000.0) * inRate + (outputTokens / 1_000_000.0) * outRate
 }
 
 @Composable
