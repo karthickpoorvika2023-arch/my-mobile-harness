@@ -361,6 +361,9 @@ internal fun ChatGptScreen(
     var pinTargetMsgId by remember { mutableStateOf<String?>(null) }
     var timingTargetMsg by remember { mutableStateOf<StandaloneMessage?>(null) }
     var showKeyDialog by remember { mutableStateOf(false) }
+    var pendingLinkUrl by remember { mutableStateOf<String?>(null) }
+    var showEmbeddedBrowser by remember { mutableStateOf(false) }
+    val browserController = rememberInAppBrowserController()
     var apiKeyDraft by remember { mutableStateOf(getOpenAiApiKey()) }
     var saveFolderDraft by remember { mutableStateOf("") }
     var folderFilter by remember { mutableStateOf<String?>(null) }
@@ -867,6 +870,79 @@ internal fun ChatGptScreen(
         )
     }
 
+    // Open Link chooser: In-App Browser OR External Browser (Chrome / default)
+    pendingLinkUrl?.let { clickedUrl ->
+        AlertDialog(
+            onDismissRequest = { pendingLinkUrl = null },
+            title = { Text("Open link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        clickedUrl,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Button(
+                        onClick = {
+                            browserController.openLinkInPersistentTab(clickedUrl)
+                            pendingLinkUrl = null
+                            showEmbeddedBrowser = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Open in In-App Browser")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(clickedUrl))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }.onFailure {
+                                Toast.makeText(context, "No browser app found", Toast.LENGTH_SHORT).show()
+                            }
+                            pendingLinkUrl = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Open in External Browser")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pendingLinkUrl = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
+    if (showEmbeddedBrowser) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showEmbeddedBrowser = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(modifier = Modifier.fillMaxSize().statusBarsPadding(), color = bgColor) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("In-App Browser", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
+                        TextButton(onClick = { showEmbeddedBrowser = false }) {
+                            Text(stringResource(R.string.action_close))
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        InAppBrowserTab(controller = browserController)
+                    }
+                }
+            }
+        }
+    }
+
     // OpenAI API Key dialog
     if (showKeyDialog) {
         AlertDialog(
@@ -1156,6 +1232,7 @@ internal fun ChatGptScreen(
                                 MarkdownText(
                                     markdown = msg.text,
                                     color = MaterialTheme.colorScheme.onBackground,
+                                    onOpenUrl = { url -> pendingLinkUrl = url },
                                 )
                             }
                         }
