@@ -868,6 +868,78 @@ internal fun InAppBrowserTab(
     val activeTab = controller.activeTab
     var addressFocused by remember { mutableStateOf(false) }
     var addressDraft by remember(activeTab?.id) { mutableStateOf(controller.currentUrl) }
+    var showLocalPreviewDialog by remember { mutableStateOf(false) }
+    var customPortDraft by remember { mutableStateOf("3000") }
+
+    if (showLocalPreviewDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showLocalPreviewDialog = false },
+            title = { Text("Localhost Preview") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Tap a port to preview your local dev server inside Browser:",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("3000", "5173", "8080", "8000", "4173", "4200").forEach { port ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = PocketGreen.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, PocketGreen.copy(alpha = 0.5f)),
+                                modifier = Modifier.clickable {
+                                    controller.openLinkInPersistentTab("http://localhost:$port")
+                                    showLocalPreviewDialog = false
+                                },
+                            ) {
+                                Text(
+                                    text = ":$port",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PocketGreen,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = customPortDraft,
+                            onValueChange = { customPortDraft = it.filter(Char::isDigit).take(5) },
+                            label = { Text("Custom port") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        androidx.compose.material3.TextButton(
+                            enabled = customPortDraft.isNotBlank(),
+                            onClick = {
+                                controller.openLinkInPersistentTab("http://localhost:$customPortDraft")
+                                showLocalPreviewDialog = false
+                            },
+                        ) {
+                            Text("Open")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { showLocalPreviewDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
+    }
 
     LaunchedEffect(controller.currentUrl, activeTab?.id, addressFocused) {
         if (!addressFocused) {
@@ -968,22 +1040,31 @@ internal fun InAppBrowserTab(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    if (!localPreviewUrl.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = PocketGreen.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, PocketGreen.copy(alpha = 0.55f)),
-                            modifier = Modifier.clickable { controller.openLinkInPersistentTab(localPreviewUrl) },
-                        ) {
-                            Text(
-                                text = browserTabLabel("", localPreviewUrl),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = PocketGreen,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
+                    // Always-visible Localhost / Preview button right next to +
+                    val hasRunningPreview = !localPreviewUrl.isNullOrBlank()
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (hasRunningPreview) PocketGreen.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasRunningPreview) PocketGreen.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                        modifier = Modifier.clickable {
+                            if (hasRunningPreview) {
+                                controller.openLinkInPersistentTab(localPreviewUrl!!)
+                            } else {
+                                showLocalPreviewDialog = true
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = if (hasRunningPreview) browserTabLabel("", localPreviewUrl!!) else "Localhost",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (hasRunningPreview) PocketGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        )
                     }
                 }
 
