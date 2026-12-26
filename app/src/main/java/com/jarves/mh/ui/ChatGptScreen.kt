@@ -290,6 +290,8 @@ internal fun ChatGptScreen(
         onUpdate: (delta: String?, status: String?, error: String?, done: Boolean) -> Unit,
     ) -> Unit = { _, _, _, _, cb -> cb(null, null, "Agent bridge unavailable", true) },
     onStopAgent: () -> Unit = {},
+    pendingIncomingPrompt: String? = null,
+    onConsumeIncomingPrompt: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -306,6 +308,14 @@ internal fun ChatGptScreen(
 
     val messages = remember { mutableStateListOf<StandaloneMessage>() }
     var promptDraft by remember { mutableStateOf("") }
+    LaunchedEffect(pendingIncomingPrompt) {
+        val incoming = pendingIncomingPrompt?.trim()
+        if (!incoming.isNullOrBlank()) {
+            standaloneAgent = store.loadAgent(activeAgent)
+            promptDraft = if (promptDraft.isBlank()) incoming else "$promptDraft\n$incoming"
+            onConsumeIncomingPrompt()
+        }
+    }
     var pendingAttachmentLabel by remember { mutableStateOf<String?>(null) }
     var pendingAudioFile by remember { mutableStateOf<File?>(null) }
     val voiceRecorder = remember(context) { ChatVoiceRecorder(context) }

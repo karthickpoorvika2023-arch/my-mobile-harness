@@ -345,6 +345,99 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
         }
     }
     BackupRestartEffect()
+    state.pendingShareChoice?.let { choice ->
+        var chosenAgent by remember(choice) { mutableStateOf(state.agentKind) }
+        AlertDialog(
+            onDismissRequest = viewModel::dismissPendingShare,
+            title = { Text("Where should this go?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (!choice.text.isNullOrBlank() || choice.fileCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (!choice.text.isNullOrBlank()) {
+                                    Text(
+                                        choice.text,
+                                        fontSize = 12.sp,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (choice.fileCount > 0) {
+                                    Text(
+                                        "${choice.fileCount} attachment(s)",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text("Choose agent:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            AgentKind.ANTIGRAVITY to "Antigravity",
+                            AgentKind.CHATGPT to "ChatGPT",
+                            AgentKind.CLAUDE_CODE to "Claude",
+                            AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
+                        ).forEach { (kind, label) ->
+                            val selected = chosenAgent == kind
+                            FilterChip(
+                                selected = selected,
+                                onClick = { chosenAgent = kind },
+                                label = { Text(label, fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { viewModel.routePendingShareToChatGpt(chosenAgent) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Open in ChatGPT tab (Normal chat)")
+                    }
+                    if (state.projects.isNotEmpty()) {
+                        Text("Or choose a project:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(state.projects, key = { it.id }) { proj ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        viewModel.routePendingShareToProject(proj, chosenAgent)
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Default.Folder, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Text(proj.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissPendingShare) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
     val navigationState = rememberSaveableStateHolder()
     var showSkills by rememberSaveable { mutableStateOf(false) }
     var showMcpServers by rememberSaveable { mutableStateOf(false) }
@@ -2569,6 +2662,11 @@ private fun RootScreenHost(
     onOpenMcpServers: () -> Unit,
 ) {
     var screen by rememberSaveable { mutableStateOf(RootScreen.PROJECTS) }
+    LaunchedEffect(state.pendingShareNavigateToChatGpt) {
+        if (state.pendingShareNavigateToChatGpt) {
+            screen = RootScreen.CHATGPT
+        }
+    }
     var showQuickTerminal by rememberSaveable { mutableStateOf(false) }
 
     if (state.showWhatsNew) {
@@ -2649,6 +2747,8 @@ private fun RootScreenHost(
                     onToggleTheme = viewModel::toggleTheme,
                     onSendWithAgent = viewModel::startStandaloneAgentChat,
                     onStopAgent = viewModel::stopStandaloneAgentChat,
+                    pendingIncomingPrompt = state.pendingChatGptSharePrompt,
+                    onConsumeIncomingPrompt = viewModel::consumePendingChatGptShare,
                 )
                 RootScreen.DRIVE -> GoogleDriveScreen(
                     projects = state.projects,

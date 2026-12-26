@@ -307,6 +307,11 @@ private data class TranscriptWrite(
     val messages: List<ChatMessage>,
 )
 
+data class PendingShareChoice(
+    val text: String? = null,
+    val fileCount: Int = 0,
+)
+
 private data class ImportedZipProject(
     val project: Project,
     val sourceAttachment: ChatAttachment,
@@ -367,6 +372,9 @@ data class AppUiState(
     ),
     val pendingAttachments: List<ChatAttachment> = emptyList(),
     val pendingSharedPrompt: String? = null,
+    val pendingShareChoice: PendingShareChoice? = null,
+    val pendingChatGptSharePrompt: String? = null,
+    val pendingShareNavigateToChatGpt: Boolean = false,
     val pendingApproval: ToolRequest? = null,
     val changes: List<ChangeItem> = emptyList(),
     val activity: List<ActivityItem> = emptyList(),
@@ -5729,6 +5737,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(pendingSharedPrompt = null) }
     }
 
+    fun consumePendingChatGptShare() {
+        _state.update { it.copy(pendingChatGptSharePrompt = null, pendingShareNavigateToChatGpt = false) }
+    }
+
+    fun dismissPendingShare() {
+        stagedSharedFiles.forEach { runCatching { it.file.delete() } }
+        stagedSharedFiles = emptyList()
+        _state.update { it.copy(pendingShareChoice = null, pendingSharedPrompt = null) }
+    }
+
+    fun routePendingShareToProject(project: Project, chosenAgent: AgentKind?) {
+        val choice = _state.value.pendingShareChoice ?: return
+        if (chosenAgent != null && chosenAgent != _state.value.agentKind && !_state.value.isRunning) {
+            selectAgent(chosenAgent)
+        }
+        _state.update { state ->
+            state.copy(
+                pendingShareChoice = null,
+                pendingSharedPrompt = choice.text,
+            )
+        }
+        openProject(project)
+    }
+
+    fun routePendingShareToChatGpt(chosenAgent: AgentKind?) {
+        val choice = _state.value.pendingShareChoice ?: return
+        if (chosenAgent != null) {
+            getApplication<Application>().getSharedPreferences("standalone_chatgpt_chats", android.content.Context.MODE_PRIVATE)
+                .edit().putString("selected_agent", chosenAgent.name).apply()
+        }
+        val fileNames = stagedSharedFiles.map { it.displayName }
+        stagedSharedFiles.forEach { runCatching { it.file.delete() } }
+        stagedSharedFiles = emptyList()
+        val combined = buildString {
+            if (!choice.text.isNullOrBlank()) append(choice.text)
+            if (fileNames.isNotEmpty()) {
+                if (isNotEmpty()) append("\n")
+                append("Shared files: ${fileNames.joinToString(", ")}")
+            }
+        }.trim().ifBlank { null }
+        _state.update {
+            it.copy(
+                pendingShareChoice = null,
+                pendingSharedPrompt = null,
+                pendingChatGptSharePrompt = combined,
+                pendingShareNavigateToChatGpt = true,
+                workspaceVisible = false,
+            )
+        }
+    }
+
     fun handleIncomingShare(uris: List<Uri>, sharedText: String?) {
         val trimmedText = sharedText?.trim()?.takeIf { it.isNotBlank() }
         if (uris.isEmpty() && trimmedText == null) return
@@ -5747,25 +5806,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (staged.isNotEmpty()) {
                 stagedSharedFiles = stagedSharedFiles + staged
             }
+            // Always let the user choose which Project (or ChatGPT tab) & Agent receives the share!
             _state.update { state ->
-                val combinedPrompt = listOfNotNull(
-                    state.pendingSharedPrompt?.takeIf { it.isNotBlank() },
+                val combinedText = listOfNotNull(
+                    state.pendingShareChoice?.text?.takeIf { it.isNotBlank() },
                     trimmedText,
                 ).joinToString("\n").ifBlank { null }
                 state.copy(
-                    pendingSharedPrompt = combinedPrompt,
+                    pendingShareChoice = PendingShareChoice(
+                        text = combinedText,
+                        fileCount = stagedSharedFiles.size,
+                    ),
                     toastMessage = errors.firstOrNull() ?: state.toastMessage,
                 )
-            }
-            val current = _state.value
-            val activeProject = current.activeProject
-            val activeChatId = current.activeChatId
-            if (activeProject != null && activeChatId != null && current.workspaceVisible) {
-                flushStagedSharedFiles(activeProject, activeChatId)
-            } else if (current.onboardingComplete && current.projects.isNotEmpty()) {
-                openProject(current.projects.first())
-            } else if (staged.isNotEmpty() || trimmedText != null) {
-                _state.update { it.copy(toastMessage = "Shared item ready — open a project to attach it.") }
             }
         }
     }
