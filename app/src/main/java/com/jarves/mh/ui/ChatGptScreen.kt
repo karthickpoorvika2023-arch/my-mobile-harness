@@ -317,6 +317,7 @@ internal fun ChatGptScreen(
         }
     }
     var pendingAttachmentLabel by remember { mutableStateOf<String?>(null) }
+    var pendingAttachmentMime by remember { mutableStateOf<String?>(null) }
     var pendingAudioFile by remember { mutableStateOf<File?>(null) }
     val voiceRecorder = remember(context) { ChatVoiceRecorder(context) }
     var isRecordingVoice by remember { mutableStateOf(false) }
@@ -346,11 +347,13 @@ internal fun ChatGptScreen(
             val recorded = voiceRecorder.stop()
             isRecordingVoice = false
             if (recorded != null) {
-                val audioDir = File(context.filesDir, "standalone_audio").apply { mkdirs() }
-                val permanent = File(audioDir, "voice_${System.currentTimeMillis()}.m4a")
+                // Save straight inside the mounted standalone-chat workspace so AI agents can inspect/listen to it!
+                val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+                val permanent = File(attachDir, "voice_${System.currentTimeMillis()}.m4a")
                 runCatching { recorded.copyTo(permanent, overwrite = true); recorded.delete() }
                 pendingAudioFile = if (permanent.isFile) permanent else recorded
                 pendingAttachmentLabel = permanent.name
+                pendingAttachmentMime = "audio/mp4"
                 Toast.makeText(context, context.getString(R.string.voice_attached), Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, context.getString(R.string.voice_too_short), Toast.LENGTH_SHORT).show()
@@ -389,7 +392,31 @@ internal fun ChatGptScreen(
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
-            pendingAttachmentLabel = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "attachment" } ?: "attachment"
+            val mime = context.contentResolver.getType(uri) ?: "image/*"
+            val ext = when {
+                mime.contains("png") -> "png"
+                mime.contains("webp") -> "webp"
+                mime.contains("gif") -> "gif"
+                else -> "jpg"
+            }
+            val safeName = (uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+                ?.takeIf { it.isNotBlank() && it.contains('.') }
+                ?: "image_${System.currentTimeMillis()}.$ext"
+            val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+            val dest = File(attachDir, safeName)
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                dest.isFile && dest.length() > 0L
+            }.getOrDefault(false)
+            if (copied) {
+                pendingAudioFile = dest
+                pendingAttachmentLabel = dest.name
+                pendingAttachmentMime = mime
+            } else {
+                Toast.makeText(context, "Could not attach file", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -445,39 +472,75 @@ internal fun ChatGptScreen(
         activeChatFolder = TEMPORARY_FOLDER
     }
 
-    fun sendMessage(overrideText: String? = null, appendUserBubble: Boolean = true) {
+    fun sendMessage(
+        overrideText: String? = null,
+        appendUserBubble: Boolean = true,
+        overrideAttachmentFile: File? = null,
+        overrideAttachmentMime: String? = null,
+    ) {
         val text = (overrideText ?: promptDraft).trim()
-        val attLabel = pendingAttachmentLabel
-        if (text.isBlank() && attLabel == null) return
+        val attFile = overrideAttachmentFile ?: pendingAudioFile
+        val attLabel = attFile?.name ?: pendingAttachmentLabel
+        val attMime = overrideAttachmentMime ?: pendingAttachmentMime ?: if (attLabel?.endsWith(".m4a", true) == true) "audio/mp4" else "application/octet-stream"
+        if (text.isBlank() && attFile == null && attLabel == null) return
         if (standaloneAgent == AgentKind.CHATGPT && getOpenAiApiKey().trim().isBlank()) {
             apiKeyDraft = ""
             showKeyDialog = true
             return
         }
         errorMessage = null
+
+        // Ensure attached file lives inside mounted /workspace/standalone-chat/attachments/
+        val guestAttachFile = attFile?.takeIf { it.isFile }?.let { src ->
+            val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+            if (src.parentFile?.canonicalPath == attachDir.canonicalPath) {
+                src
+            } else {
+                val dest = File(attachDir, src.name)
+                runCatching { src.copyTo(dest, overwrite = true) }
+                if (dest.isFile) dest else src
+            }
+        }
+
         if (appendUserBubble) {
-            val attachedAudioPath = pendingAudioFile?.absolutePath
+            val attachedPath = guestAttachFile?.absolutePath
             messages.add(
                 StandaloneMessage(
                     fromUser = true,
                     text = text,
                     attachmentLabel = attLabel,
-                    audioPath = attachedAudioPath,
+                    audioPath = attachedPath,
                     timestampMillis = System.currentTimeMillis(),
                 ),
             )
             promptDraft = ""
             pendingAttachmentLabel = null
+            pendingAttachmentMime = null
             pendingAudioFile = null
             persistCurrentChat()
         }
+
+        val runtimePrompt = if (guestAttachFile == null) {
+            text
+        } else {
+            val requestText = text.ifBlank { "Please listen to or inspect the attached file and respond directly to the user's request." }
+            buildString {
+                appendLine(requestText)
+                appendLine()
+                appendLine("<attached_files>")
+                appendLine("- ${guestAttachFile.name}: /workspace/standalone-chat/attachments/${guestAttachFile.name} ($attMime)")
+                appendLine("These files were explicitly attached by the user. Inspect them and respond directly to the user's voice message or request.")
+                appendLine("</attached_files>")
+            }
+        }
+
         val assistantMsgId = UUID.randomUUID().toString()
         val startedAt = System.currentTimeMillis()
         val historyForAgent = messages.map { ChatMessage(fromUser = it.fromUser, text = it.text) }
         isSending = true
         liveStatus = "யோசிக்கிறேன்…"
 
-        onSendWithAgent(standaloneAgent, text, selectedModel, historyForAgent) { delta, status, error, done ->
+        onSendWithAgent(standaloneAgent, runtimePrompt, selectedModel, historyForAgent) { delta, status, error, done ->
             scope.launch {
                 if (status != null) liveStatus = status
                 if (!delta.isNullOrEmpty()) {
@@ -519,14 +582,15 @@ internal fun ChatGptScreen(
         val idx = messages.indexOfFirst { it.id == msg.id }
         if (idx < 0) return
         if (msg.fromUser) {
-            // Drop everything after this user message and regenerate
             while (messages.size > idx + 1) messages.removeAt(messages.lastIndex)
-            sendMessage(overrideText = msg.text, appendUserBubble = false)
+            val attach = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
+            sendMessage(overrideText = msg.text, appendUserBubble = false, overrideAttachmentFile = attach)
         } else {
             val prevUserIdx = (idx - 1 downTo 0).firstOrNull { messages[it].fromUser } ?: return
-            val promptText = messages[prevUserIdx].text
+            val prevMsg = messages[prevUserIdx]
+            val attach = prevMsg.audioPath?.let { File(it) }?.takeIf { it.isFile }
             while (messages.size > prevUserIdx + 1) messages.removeAt(messages.lastIndex)
-            sendMessage(overrideText = promptText, appendUserBubble = false)
+            sendMessage(overrideText = prevMsg.text, appendUserBubble = false, overrideAttachmentFile = attach)
         }
     }
 
@@ -1217,13 +1281,14 @@ internal fun ChatGptScreen(
                                 modifier = Modifier.widthIn(max = 300.dp),
                             ) {
                                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    val audioFile = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
-                                    if (audioFile != null) {
+                                    val attachedFile = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
+                                    val isAudio = attachedFile != null && attachedFile.extension.lowercase(Locale.US) in setOf("m4a", "mp3", "wav", "ogg", "aac", "flac")
+                                    if (attachedFile != null && isAudio) {
                                         InlineAudioPlayer(
                                             playbackKey = "cgpt:${msg.id}",
-                                            audioFile = audioFile,
-                                            displayName = msg.attachmentLabel ?: audioFile.name,
-                                            sizeLabel = "${(audioFile.length() / 1024L).coerceAtLeast(1L)} KB",
+                                            audioFile = attachedFile,
+                                            displayName = msg.attachmentLabel ?: attachedFile.name,
+                                            sizeLabel = "${(attachedFile.length() / 1024L).coerceAtLeast(1L)} KB",
                                         )
                                         if (msg.text.isNotBlank()) Spacer(Modifier.height(6.dp))
                                     } else {
@@ -1395,7 +1460,11 @@ internal fun ChatGptScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("📎 $label", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        IconButton(onClick = { pendingAttachmentLabel = null }, modifier = Modifier.size(20.dp)) {
+                        IconButton(onClick = {
+                            pendingAttachmentLabel = null
+                            pendingAttachmentMime = null
+                            pendingAudioFile = null
+                        }, modifier = Modifier.size(20.dp)) {
                             Icon(Icons.Default.Close, null, Modifier.size(14.dp))
                         }
                     }
