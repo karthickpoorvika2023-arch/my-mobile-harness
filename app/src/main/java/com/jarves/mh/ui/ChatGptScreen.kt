@@ -116,6 +116,7 @@ private const val CGPT_PREFS = "standalone_chatgpt_chats"
 private const val CGPT_KEY_FOLDERS = "folders_json"
 private const val CGPT_KEY_CHATS = "saved_chats_json"
 private const val CGPT_KEY_MODEL = "selected_model"
+private const val CGPT_KEY_AGENT = "selected_agent"
 private const val TEMPORARY_FOLDER = "Temporary"
 
 private val STANDALONE_MODELS = listOf(
@@ -172,6 +173,15 @@ private class StandaloneChatStore(context: Context) {
     var selectedModel: String
         get() = prefs.getString(CGPT_KEY_MODEL, STANDALONE_MODELS.first()) ?: STANDALONE_MODELS.first()
         set(value) = prefs.edit().putString(CGPT_KEY_MODEL, value).apply()
+
+    fun loadAgent(fallback: AgentKind): AgentKind {
+        val raw = prefs.getString(CGPT_KEY_AGENT, null) ?: return fallback
+        return runCatching { AgentKind.valueOf(raw) }.getOrDefault(fallback)
+    }
+
+    fun saveAgent(agent: AgentKind) {
+        prefs.edit().putString(CGPT_KEY_AGENT, agent.name).apply()
+    }
 
     fun loadFolders(): List<String> {
         val raw = prefs.getString(CGPT_KEY_FOLDERS, null) ?: return listOf(TEMPORARY_FOLDER, "General")
@@ -265,11 +275,12 @@ internal fun ChatGptScreen(
     onSaveOpenAiApiKey: (String) -> Unit,
     onToggleTheme: () -> Unit,
     onSendWithAgent: (
+        agent: AgentKind,
         prompt: String,
         chatGptModel: String,
         history: List<ChatMessage>,
         onUpdate: (delta: String?, status: String?, error: String?, done: Boolean) -> Unit,
-    ) -> Unit = { _, _, _, cb -> cb(null, null, "Agent bridge unavailable", true) },
+    ) -> Unit = { _, _, _, _, cb -> cb(null, null, "Agent bridge unavailable", true) },
     onStopAgent: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -278,6 +289,7 @@ internal fun ChatGptScreen(
     val scope = rememberCoroutineScope()
     val store = remember(context) { StandaloneChatStore(context) }
 
+    var standaloneAgent by remember { mutableStateOf(store.loadAgent(activeAgent)) }
     var folders by remember { mutableStateOf(store.loadFolders()) }
     var savedChats by remember { mutableStateOf(store.loadChats()) }
     var selectedModel by remember { mutableStateOf(store.selectedModel) }
@@ -325,9 +337,9 @@ internal fun ChatGptScreen(
         }
     }
 
-    val activeAgentLabel = STANDALONE_AGENT_OPTIONS.firstOrNull { it.first == activeAgent }?.second ?: "AI"
+    val activeAgentLabel = STANDALONE_AGENT_OPTIONS.firstOrNull { it.first == standaloneAgent }?.second ?: "AI"
     val isInTemporaryFolder = activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
-    val headerLabel = when (activeAgent) {
+    val headerLabel = when (standaloneAgent) {
         AgentKind.CHATGPT -> if (isInTemporaryFolder) "ChatGPT · $selectedModel" else "ChatGPT · $activeChatFolder"
         AgentKind.ANTIGRAVITY -> antigravityModel.substringAfterLast('/').ifBlank { "Antigravity" }
         else -> activeAgentLabel
@@ -373,7 +385,7 @@ internal fun ChatGptScreen(
         val text = (overrideText ?: promptDraft).trim()
         val attLabel = pendingAttachmentLabel
         if (text.isBlank() && attLabel == null) return
-        if (activeAgent == AgentKind.CHATGPT && getOpenAiApiKey().trim().isBlank()) {
+        if (standaloneAgent == AgentKind.CHATGPT && getOpenAiApiKey().trim().isBlank()) {
             apiKeyDraft = ""
             showKeyDialog = true
             return
@@ -398,7 +410,7 @@ internal fun ChatGptScreen(
         isSending = true
         liveStatus = "யோசிக்கிறேன்…"
 
-        onSendWithAgent(text, selectedModel, historyForAgent) { delta, status, error, done ->
+        onSendWithAgent(standaloneAgent, text, selectedModel, historyForAgent) { delta, status, error, done ->
             scope.launch {
                 if (status != null) liveStatus = status
                 if (!delta.isNullOrEmpty()) {
@@ -894,18 +906,19 @@ internal fun ChatGptScreen(
                         DropdownMenuItem(
                             enabled = available,
                             text = {
-                                Text(label, fontWeight = if (kind == activeAgent) FontWeight.Bold else FontWeight.Normal)
+                                Text(label, fontWeight = if (kind == standaloneAgent) FontWeight.Bold else FontWeight.Normal)
                             },
                             trailingIcon = {
-                                if (kind == activeAgent) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = chatGptBlue)
+                                if (kind == standaloneAgent) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = chatGptBlue)
                             },
                             onClick = {
-                                onSelectAgent(kind)
+                                standaloneAgent = kind
+                                store.saveAgent(kind)
                                 showModelMenu = false
                             },
                         )
                     }
-                    if (activeAgent == AgentKind.CHATGPT) {
+                    if (standaloneAgent == AgentKind.CHATGPT) {
                         HorizontalDivider()
                         STANDALONE_MODELS.forEach { model ->
                             DropdownMenuItem(
@@ -1032,7 +1045,7 @@ internal fun ChatGptScreen(
                             )
                         }
                     }
-                    if (activeAgent == AgentKind.CHATGPT && getOpenAiApiKey().isBlank()) {
+                    if (standaloneAgent == AgentKind.CHATGPT && getOpenAiApiKey().isBlank()) {
                         OutlinedButton(
                             onClick = {
                                 apiKeyDraft = ""

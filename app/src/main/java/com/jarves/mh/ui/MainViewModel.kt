@@ -6695,18 +6695,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var activeStandaloneSessionId: String? = null
+    private var activeStandaloneAgent: AgentKind? = null
     private var standaloneStreamCallback: ((delta: String?, status: String?, error: String?, done: Boolean) -> Unit)? = null
 
     fun startStandaloneAgentChat(
+        agent: AgentKind,
         prompt: String,
         chatGptModel: String,
         history: List<ChatMessage>,
         onUpdate: (delta: String?, status: String?, error: String?, done: Boolean) -> Unit,
     ) {
         val currentState = _state.value
-        val agent = currentState.agentKind
         val sessionId = UUID.randomUUID().toString()
         activeStandaloneSessionId = sessionId
+        activeStandaloneAgent = agent
         standaloneStreamCallback = onUpdate
         val projectId = "standalone-chat"
         val projectSlug = "standalone-chat"
@@ -6717,6 +6719,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             currentState.provider
         }
         val conversationalPrompt = "Respond conversationally as a helpful assistant (no project editing needed unless asked). Reply in the user's language (Tamil or English).\n\n$prompt"
+        val targetRuntime = agentRegistry.require(agent).runtime
         viewModelScope.launch {
             when (agent) {
                 AgentKind.ANTIGRAVITY -> {
@@ -6747,7 +6750,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 else -> {
-                    val actualId = activeRuntime().startSession(
+                    val actualId = targetRuntime.startSession(
                         projectId,
                         projectSlug,
                         ProjectKind.QUICK_PROJECT,
@@ -6766,28 +6769,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopStandaloneAgentChat() {
         val sid = activeStandaloneSessionId ?: return
+        val agent = activeStandaloneAgent ?: _state.value.agentKind
         activeStandaloneSessionId = null
+        activeStandaloneAgent = null
         standaloneStreamCallback?.invoke(null, null, null, true)
         standaloneStreamCallback = null
-        viewModelScope.launch { activeRuntime().stopSession(sid) }
+        viewModelScope.launch { agentRegistry.require(agent).runtime.stopSession(sid) }
     }
 
     private fun handleStandaloneRuntimeEvent(event: RuntimeEvent) {
         val cb = standaloneStreamCallback ?: return
+        val agent = activeStandaloneAgent ?: _state.value.agentKind
         when (event) {
             is RuntimeEvent.AssistantDelta -> cb(event.text, null, null, false)
             is RuntimeEvent.ReasoningSummary -> cb(null, "யோசிக்கிறேன்…", null, false)
             is RuntimeEvent.ToolStarted -> cb(null, "${event.toolName}…", null, false)
             is RuntimeEvent.ToolRequested -> {
-                viewModelScope.launch { activeRuntime().respondToApproval(event.request, true) }
+                viewModelScope.launch { agentRegistry.require(agent).runtime.respondToApproval(event.request, true) }
             }
             is RuntimeEvent.SessionCompleted -> {
                 activeStandaloneSessionId = null
+                activeStandaloneAgent = null
                 standaloneStreamCallback = null
                 cb(null, null, null, true)
             }
             is RuntimeEvent.SessionFailed -> {
                 activeStandaloneSessionId = null
+                activeStandaloneAgent = null
                 standaloneStreamCallback = null
                 cb(null, null, event.reason, true)
             }
