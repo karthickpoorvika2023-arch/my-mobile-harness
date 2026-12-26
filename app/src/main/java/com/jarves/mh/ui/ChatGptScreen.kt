@@ -1,11 +1,15 @@
 package com.jarves.mh.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.speech.RecognizerIntent
 import android.widget.Toast
+import java.io.File
+import kotlinx.coroutines.delay
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
@@ -140,6 +145,7 @@ private data class StandaloneMessage(
     val fromUser: Boolean,
     val text: String,
     val attachmentLabel: String? = null,
+    val audioPath: String? = null,
     val timestampMillis: Long = System.currentTimeMillis(),
     val durationMillis: Long? = null,
     val isPinned: Boolean = false,
@@ -213,6 +219,7 @@ private class StandaloneChatStore(context: Context) {
                         fromUser = m.optBoolean("fromUser"),
                         text = m.optString("text"),
                         attachmentLabel = m.optString("attachmentLabel").takeIf(String::isNotBlank),
+                        audioPath = m.optString("audioPath").takeIf(String::isNotBlank),
                         timestampMillis = m.optLong("timestampMillis", System.currentTimeMillis()),
                         durationMillis = m.optLong("durationMillis", -1L).takeIf { it >= 0L },
                         isPinned = m.optBoolean("isPinned", false),
@@ -243,6 +250,7 @@ private class StandaloneChatStore(context: Context) {
                         .put("fromUser", m.fromUser)
                         .put("text", m.text)
                         .put("attachmentLabel", m.attachmentLabel.orEmpty())
+                        .put("audioPath", m.audioPath.orEmpty())
                         .put("timestampMillis", m.timestampMillis)
                         .put("durationMillis", m.durationMillis ?: -1L)
                         .put("isPinned", m.isPinned)
@@ -299,6 +307,49 @@ internal fun ChatGptScreen(
     val messages = remember { mutableStateListOf<StandaloneMessage>() }
     var promptDraft by remember { mutableStateOf("") }
     var pendingAttachmentLabel by remember { mutableStateOf<String?>(null) }
+    var pendingAudioFile by remember { mutableStateOf<File?>(null) }
+    val voiceRecorder = remember(context) { ChatVoiceRecorder(context) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableStateOf(0L) }
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            recordingSeconds = 0L
+            while (isRecordingVoice) {
+                delay(1_000)
+                recordingSeconds += 1L
+            }
+        }
+    }
+    val startVoiceRecord: () -> Unit = {
+        voiceRecorder.start().onSuccess {
+            isRecordingVoice = true
+        }.onFailure {
+            Toast.makeText(context, context.getString(R.string.voice_failed), Toast.LENGTH_LONG).show()
+        }
+    }
+    val recordPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVoiceRecord()
+        else Toast.makeText(context, context.getString(R.string.voice_permission_denied), Toast.LENGTH_LONG).show()
+    }
+    val onRecordToggle: () -> Unit = {
+        if (isRecordingVoice) {
+            val recorded = voiceRecorder.stop()
+            isRecordingVoice = false
+            if (recorded != null) {
+                val audioDir = File(context.filesDir, "standalone_audio").apply { mkdirs() }
+                val permanent = File(audioDir, "voice_${System.currentTimeMillis()}.m4a")
+                runCatching { recorded.copyTo(permanent, overwrite = true); recorded.delete() }
+                pendingAudioFile = if (permanent.isFile) permanent else recorded
+                pendingAttachmentLabel = permanent.name
+                Toast.makeText(context, context.getString(R.string.voice_attached), Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, context.getString(R.string.voice_too_short), Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (granted) startVoiceRecord() else recordPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
     var isSending by remember { mutableStateOf(false) }
     var liveStatus by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -392,16 +443,19 @@ internal fun ChatGptScreen(
         }
         errorMessage = null
         if (appendUserBubble) {
+            val attachedAudioPath = pendingAudioFile?.absolutePath
             messages.add(
                 StandaloneMessage(
                     fromUser = true,
                     text = text,
                     attachmentLabel = attLabel,
+                    audioPath = attachedAudioPath,
                     timestampMillis = System.currentTimeMillis(),
                 ),
             )
             promptDraft = ""
             pendingAttachmentLabel = null
+            pendingAudioFile = null
             persistCurrentChat()
         }
         val assistantMsgId = UUID.randomUUID().toString()
@@ -1077,9 +1131,20 @@ internal fun ChatGptScreen(
                                 modifier = Modifier.widthIn(max = 300.dp),
                             ) {
                                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    msg.attachmentLabel?.let { lbl ->
-                                        Text("📎 $lbl", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.height(2.dp))
+                                    val audioFile = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
+                                    if (audioFile != null) {
+                                        InlineAudioPlayer(
+                                            playbackKey = "cgpt:${msg.id}",
+                                            audioFile = audioFile,
+                                            displayName = msg.attachmentLabel ?: audioFile.name,
+                                            sizeLabel = "${(audioFile.length() / 1024L).coerceAtLeast(1L)} KB",
+                                        )
+                                        if (msg.text.isNotBlank()) Spacer(Modifier.height(6.dp))
+                                    } else {
+                                        msg.attachmentLabel?.let { lbl ->
+                                            Text("📎 $lbl", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                            Spacer(Modifier.height(2.dp))
+                                        }
                                     }
                                     if (msg.text.isNotBlank()) {
                                         Text(msg.text, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
@@ -1264,7 +1329,16 @@ internal fun ChatGptScreen(
                 color = surfaceColor,
                 modifier = Modifier.weight(1f),
             ) {
-                Row(
+                if (isRecordingVoice) {
+                    VoiceRecordingBar(
+                        elapsedSeconds = recordingSeconds,
+                        onCancel = {
+                            voiceRecorder.cancel()
+                            isRecordingVoice = false
+                        },
+                        onStopAndAttach = onRecordToggle,
+                    )
+                } else Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -1300,19 +1374,35 @@ internal fun ChatGptScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ta-IN")
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Tamil or English…")
-                            }
-                            runCatching { speechLauncher.launch(intent) }
-                                .onFailure { Toast.makeText(context, "Speech recognition unavailable", Toast.LENGTH_SHORT).show() }
-                        },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(Icons.Default.Mic, contentDescription = "Dictate", modifier = Modifier.size(20.dp))
+                    var micMenuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(
+                            onClick = { micMenuOpen = true },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(Icons.Default.Mic, contentDescription = "Voice options", modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(expanded = micMenuOpen, onDismissRequest = { micMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.voice_record)) },
+                                leadingIcon = { Icon(Icons.Default.Mic, null) },
+                                onClick = { micMenuOpen = false; onRecordToggle() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.voice_dictate)) },
+                                leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                onClick = {
+                                    micMenuOpen = false
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ta-IN")
+                                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Tamil or English…")
+                                    }
+                                    runCatching { speechLauncher.launch(intent) }
+                                        .onFailure { Toast.makeText(context, "Speech recognition unavailable", Toast.LENGTH_SHORT).show() }
+                                },
+                            )
+                        }
                     }
                 }
             }

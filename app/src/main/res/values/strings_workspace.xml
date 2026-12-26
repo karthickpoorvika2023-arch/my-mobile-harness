@@ -309,5 +309,6 @@
     <string name="chat_token_remaining_summary">%1$s left · $%2$s</string>
     <string name="chat_token_exhausted">Token limit reached</string>
     <string name="tab_chatgpt">ChatGPT</string>
+    <string name="tab_drive">Drive</string>
     <string name="chat_token_usage_note">Estimated live on-device from this chat (supports Tamil &amp; English). Check your provider dashboard for exact billing.</string>
 </resources>

@@ -320,6 +320,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 private enum class RootScreen(@StringRes val labelRes: Int, val icon: ImageVector) {
     PROJECTS(R.string.tab_projects, Icons.Default.Folder),
     CHATGPT(R.string.tab_chatgpt, Icons.Default.AutoAwesome),
+    DRIVE(R.string.tab_drive, Icons.Default.CloudUpload),
     AGENT(R.string.tab_agent, Icons.Default.SmartToy),
     SETTINGS(R.string.tab_settings, Icons.Default.Settings),
 }
@@ -2648,6 +2649,10 @@ private fun RootScreenHost(
                     onToggleTheme = viewModel::toggleTheme,
                     onSendWithAgent = viewModel::startStandaloneAgentChat,
                     onStopAgent = viewModel::stopStandaloneAgentChat,
+                )
+                RootScreen.DRIVE -> GoogleDriveScreen(
+                    projects = state.projects,
+                    onImportZip = viewModel::importZipProject,
                 )
                 RootScreen.AGENT -> AgentScreen(
                     state = state,
