@@ -239,6 +239,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jarves.mh.model.ActivityItem
 import com.jarves.mh.model.AgentKind
+import com.jarves.mh.model.AgentPermissionMode
 import com.jarves.mh.model.ChangeItem
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.ChatAttachment
@@ -495,6 +496,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onDeletePinFolder = viewModel::deletePinnedChatFolder,
                 onOpenBackgroundChat = viewModel::openBackgroundChat,
                 onSelectAgent = viewModel::selectAgent,
+                onSelectPermissionMode = viewModel::selectPermissionMode,
                 onTerminalRun = viewModel::requestProjectTerminalCommand,
                 onTerminalInput = viewModel::sendProjectTerminalInput,
                 onTerminalInterrupt = viewModel::interruptProjectTerminalCommand,
@@ -4549,6 +4551,7 @@ private fun WorkspaceScreen(
     onDeletePinFolder: (String) -> Unit = {},
     onOpenBackgroundChat: () -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit = {},
+    onSelectPermissionMode: (AgentPermissionMode) -> Unit = {},
     onTerminalRun: (String) -> Unit,
     onTerminalInput: (String) -> Unit,
     onTerminalInterrupt: () -> Unit,
@@ -5036,6 +5039,13 @@ private fun WorkspaceScreen(
                         agentKind = state.agentKind,
                         installedAgents = state.installedAgentVersions.keys,
                         onSwitchAgent = onSelectAgent,
+                        modelLabel = if (state.agentKind == AgentKind.ANTIGRAVITY) {
+                            state.antigravityModel.ifBlank { state.agentKind.localizedTitle() }
+                        } else {
+                            state.provider.model.ifBlank { state.agentKind.localizedTitle() }
+                        },
+                        permissionMode = state.permissionMode,
+                        onSelectPermissionMode = onSelectPermissionMode,
                         pendingAttachments = state.pendingAttachments,
                         selectedSkill = selectedSkill,
                         skillProjectId = state.activeProject?.id,
@@ -6677,6 +6687,9 @@ private fun ChatTab(
     backgroundRunningChatTitle: String? = null,
     onOpenBackgroundChat: () -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit = {},
+    modelLabel: String = "",
+    permissionMode: AgentPermissionMode = AgentPermissionMode.AUTO,
+    onSelectPermissionMode: (AgentPermissionMode) -> Unit = {},
     readOnly: Boolean = false,
     readOnlyBlocked: Boolean = false,
     onContinueHere: () -> Unit = {},
@@ -7435,6 +7448,148 @@ private fun ChatTab(
                                     tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                     modifier = Modifier.size(19.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Footer status bar: model · approval mode · live elapsed timer
+                if (!readOnly) {
+                    var permissionMenuOpen by remember { mutableStateOf(false) }
+                    val displayModel = modelLabel.ifBlank { stringResource(agentKind.titleRes()) }
+                    val liveSeconds: Long? = when {
+                        isRunning && taskStartedAtMillis != null ->
+                            rememberLiveElapsedSeconds(taskStartedAtMillis).toLong()
+                        taskStartedAtMillis != null && taskFinishedAtMillis != null && taskFinishedAtMillis > taskStartedAtMillis ->
+                            ((taskFinishedAtMillis - taskStartedAtMillis) / 1000L).coerceAtLeast(1L)
+                        else -> null
+                    }
+                    val modeLabelRes = when (permissionMode) {
+                        AgentPermissionMode.ASK_EACH_TIME -> R.string.perm_ask_each_time
+                        AgentPermissionMode.AUTO_ACCEPT_EDITS -> R.string.perm_auto_accept_edits
+                        AgentPermissionMode.PLAN_ONLY -> R.string.perm_plan_only
+                        AgentPermissionMode.AUTO -> R.string.perm_auto
+                        AgentPermissionMode.ALLOW_EVERYTHING -> R.string.perm_allow_everything
+                    }
+                    val modeTint = if (permissionMode == AgentPermissionMode.ALLOW_EVERYTHING) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, start = 4.dp, end = 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = displayModel,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 160.dp),
+                        )
+                        Text(
+                            text = " · ",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        )
+                        Text(
+                            text = stringResource(modeLabelRes),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = modeTint,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { permissionMenuOpen = true }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                        if (liveSeconds != null) {
+                            Text(
+                                text = " · ",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            )
+                            Text(
+                                text = formatDuration(liveSeconds),
+                                fontSize = 11.sp,
+                                fontWeight = if (isRunning) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (permissionMenuOpen) {
+                        Dialog(
+                            onDismissRequest = { permissionMenuOpen = false },
+                            properties = DialogProperties(usePlatformDefaultWidth = false),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable(onClick = { permissionMenuOpen = false })
+                                    .padding(horizontal = 16.dp, vertical = 28.dp),
+                                contentAlignment = Alignment.BottomCenter,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 6.dp,
+                                    shadowElevation = 10.dp,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = false, onClick = {}),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                    ) {
+                                        val options = listOf(
+                                            Triple(AgentPermissionMode.ASK_EACH_TIME, R.string.perm_ask_each_time, R.string.perm_ask_each_time_desc),
+                                            Triple(AgentPermissionMode.AUTO_ACCEPT_EDITS, R.string.perm_auto_accept_edits, R.string.perm_auto_accept_edits_desc),
+                                            Triple(AgentPermissionMode.PLAN_ONLY, R.string.perm_plan_only, R.string.perm_plan_only_desc),
+                                            Triple(AgentPermissionMode.AUTO, R.string.perm_auto, R.string.perm_auto_desc),
+                                            Triple(AgentPermissionMode.ALLOW_EVERYTHING, R.string.perm_allow_everything, R.string.perm_allow_everything_desc),
+                                        )
+                                        options.forEach { (mode, titleRes, descRes) ->
+                                            val isSelected = permissionMode == mode
+                                            val isDangerous = mode == AgentPermissionMode.ALLOW_EVERYTHING
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (isSelected) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f) else Color.Transparent,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        onSelectPermissionMode(mode)
+                                                        permissionMenuOpen = false
+                                                    },
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(titleRes),
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (isDangerous) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                    Text(
+                                                        text = stringResource(descRes),
+                                                        fontSize = 12.sp,
+                                                        lineHeight = 16.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

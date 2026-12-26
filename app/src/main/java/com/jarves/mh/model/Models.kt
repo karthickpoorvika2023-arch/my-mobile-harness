@@ -295,6 +295,43 @@ data class WorkspaceEntry(
 
 enum class RiskLevel { SAFE, REVIEW, HIGH }
 
+enum class AgentPermissionMode(
+    val id: String,
+    val label: String,
+    val description: String,
+) {
+    ASK_EACH_TIME(
+        "ask_each_time",
+        "Ask each time",
+        "Reads freely; asks before editing files, running commands or going online",
+    ),
+    AUTO_ACCEPT_EDITS(
+        "auto_accept_edits",
+        "Auto-accept edits",
+        "Edits without asking; still asks before running commands",
+    ),
+    PLAN_ONLY(
+        "plan_only",
+        "Plan only",
+        "Read-only and planning; acts after you approve the plan",
+    ),
+    AUTO(
+        "auto",
+        "Auto",
+        "Classifier decides what needs asking (experimental)",
+    ),
+    ALLOW_EVERYTHING(
+        "allow_everything",
+        "Allow everything",
+        "Never asks. Agent can delete files and run any command without your OK",
+    );
+
+    companion object {
+        fun fromId(id: String?): AgentPermissionMode =
+            entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 /**
  * Optional development toolchains the user can pick during onboarding.
  * Node.js, npm, Git, and Claude Code itself are always installed because the

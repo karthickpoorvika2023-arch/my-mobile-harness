@@ -32,7 +32,9 @@ import com.jarves.mh.data.ApiKeyInfo
 import com.jarves.mh.data.AppPreferences
 import com.jarves.mh.model.ActivityItem
 import com.jarves.mh.model.AgentKind
+import com.jarves.mh.model.AgentPermissionMode
 import com.jarves.mh.model.ChangeItem
+import com.jarves.mh.model.RiskLevel
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.ChatAttachment
 import com.jarves.mh.model.DevStack
@@ -407,6 +409,7 @@ data class AppUiState(
     val devStackBytesPerSecond: Long? = null,
     val agentKind: AgentKind = AgentKind.CLAUDE_CODE,
     val primaryAgentKind: AgentKind = AgentKind.CLAUDE_CODE,
+    val permissionMode: AgentPermissionMode = AgentPermissionMode.AUTO,
     val installedAgentVersions: Map<AgentKind, String> = emptyMap(),
     val agentInstalling: AgentKind? = null,
     val agentMessage: String? = null,
@@ -582,6 +585,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             projects = preferences.loadProjects(),
             savedFolders = preferences.loadSavedFolders(),
             pinnedChatFolders = preferences.loadPinnedChatFolders(),
+            permissionMode = AgentPermissionMode.fromId(preferences.permissionMode),
             githubAuthStatus = GitHubAuthStatus.DISCONNECTED,
             githubLogin = preferences.githubLogin.takeIf(String::isNotBlank),
             selectedDevStacks = preferences.selectedDevStacks.mapNotNull { name ->
@@ -6247,7 +6251,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isTargetDifferent = (project.id != _state.value.activeProject?.id) ||
             (_state.value.activeChatId != effectiveChatId)
         val requestText = prompt.trim().ifBlank { "Please review the attached files." }
-        val runtimePrompt = if (attachments.isEmpty()) requestText else buildString {
+        val mode = _state.value.permissionMode
+        val modeNote = when (mode) {
+            AgentPermissionMode.PLAN_ONLY -> "\n\n<permission_mode>Plan only: stay read-only, do NOT edit files or run mutating commands. Present a clear plan and wait for user approval.</permission_mode>"
+            AgentPermissionMode.ASK_EACH_TIME -> "\n\n<permission_mode>Ask each time: read freely, ask the user before editing files, running commands, or going online.</permission_mode>"
+            AgentPermissionMode.AUTO_ACCEPT_EDITS -> "\n\n<permission_mode>Auto-accept edits: you may edit files directly, still ask before running shell commands.</permission_mode>"
+            AgentPermissionMode.ALLOW_EVERYTHING -> "\n\n<permission_mode>Allow everything: proceed directly without asking for confirmations.</permission_mode>"
+            AgentPermissionMode.AUTO -> ""
+        }
+        val basePrompt = if (attachments.isEmpty()) requestText else buildString {
             appendLine(requestText)
             appendLine()
             appendLine("<attached_files>")
@@ -6257,6 +6269,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             appendLine("These files were explicitly attached by the user. Inspect them only as needed for the request.")
             appendLine("</attached_files>")
         }
+        val runtimePrompt = basePrompt + modeNote
 
         val startedAt = System.currentTimeMillis()
         if (isTargetDifferent) {
@@ -6460,6 +6473,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun answerApproval(approved: Boolean) {
         val request = state.value.pendingApproval ?: return
         viewModelScope.launch { activeRuntime().respondToApproval(request, approved) }
+    }
+
+    fun selectPermissionMode(mode: AgentPermissionMode) {
+        preferences.permissionMode = mode.id
+        _state.update { it.copy(permissionMode = mode) }
+    }
+
+    private fun shouldAutoApprove(request: ToolRequest, mode: AgentPermissionMode): Boolean = when (mode) {
+        AgentPermissionMode.ALLOW_EVERYTHING -> true
+        AgentPermissionMode.AUTO_ACCEPT_EDITS -> {
+            val toolLower = request.toolName.lowercase()
+            request.commandPreview.isNullOrBlank() &&
+                !toolLower.contains("bash") &&
+                !toolLower.contains("command") &&
+                !toolLower.contains("shell") &&
+                !toolLower.contains("terminal") &&
+                !toolLower.contains("fetch") &&
+                !toolLower.contains("web")
+        }
+        AgentPermissionMode.AUTO -> request.risk == RiskLevel.SAFE
+        AgentPermissionMode.PLAN_ONLY,
+        AgentPermissionMode.ASK_EACH_TIME -> false
     }
 
     fun stopTask() {
@@ -6914,10 +6949,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     current.copy(activity = listOf(ActivityItem(event.title, event.detail)) + current.activity),
                     ActivityItem(event.title, event.detail),
                 )
-                is RuntimeEvent.ToolRequested -> appendWorkItem(current.copy(
-                    pendingApproval = event.request,
-                    activity = listOf(ActivityItem(str(R.string.vm_waiting_approval), event.request.explanation, false)) + current.activity,
-                ), ActivityItem(str(R.string.vm_waiting_approval), event.request.explanation, false))
+                is RuntimeEvent.ToolRequested -> {
+                    if (shouldAutoApprove(event.request, current.permissionMode)) {
+                        viewModelScope.launch { activeRuntime().respondToApproval(event.request, true) }
+                        appendWorkItem(
+                            current.copy(
+                                pendingApproval = null,
+                                activity = listOf(ActivityItem(str(R.string.vm_action_approved), event.request.explanation, false)) + current.activity,
+                            ),
+                            ActivityItem(str(R.string.vm_action_approved), event.request.explanation, false),
+                        )
+                    } else {
+                        appendWorkItem(current.copy(
+                            pendingApproval = event.request,
+                            activity = listOf(ActivityItem(str(R.string.vm_waiting_approval), event.request.explanation, false)) + current.activity,
+                        ), ActivityItem(str(R.string.vm_waiting_approval), event.request.explanation, false))
+                    }
+                }
                 is RuntimeEvent.ToolApproved -> appendWorkItem(current.copy(
                     pendingApproval = null,
                     activity = listOf(ActivityItem(str(R.string.vm_applying_approved), str(R.string.vm_editing_project_files), false)) + current.activity,

@@ -673,6 +673,12 @@ class AppPreferences(private val context: Context) {
         preferences.edit().putString("pinned_chat_folders", arr.toString()).apply()
     }
 
+    var permissionMode: String
+        get() = preferences.getString("agent_permission_mode", "auto") ?: "auto"
+        set(value) {
+            preferences.edit().putString("agent_permission_mode", value).apply()
+        }
+
     private fun String.toChatTitle(): String {
         val clean = replace(Regex("\\s+"), " ").trim()
         return if (clean.length <= 42) clean else clean.take(39).trimEnd() + "…"

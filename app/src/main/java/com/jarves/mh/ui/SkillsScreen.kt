@@ -1056,21 +1056,106 @@ internal fun slashSkillQuery(draft: String): String? {
 @Composable
 internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String) -> Unit) {
     val context = LocalContext.current.applicationContext
+    val library = remember(context) { SkillLibrary(context) }
+    val rea = remember(context) { OnDeviceRea(context) }
+    val scope = rememberCoroutineScope()
     var skills by remember(projectId) { mutableStateOf<List<InstalledSkill>?>(null) }
     var failed by remember(projectId) { mutableStateOf(false) }
+    var installingSkillName by remember { mutableStateOf<String?>(null) }
+    var installError by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(context, projectId) {
         try {
-            skills = withContext(Dispatchers.IO) { SkillLibrary(context).installed() }
+            skills = withContext(Dispatchers.IO) { library.installed() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             failed = true
         }
     }
-    val matches = skills.orEmpty().filter { skill ->
-        val title = featuredSkills.find { it.name == skill.name }?.title.orEmpty()
-        skill.name.contains(query, ignoreCase = true) || title.contains(query, ignoreCase = true)
+
+    data class PickerSkillItem(
+        val name: String,
+        val title: String,
+        val description: String,
+        val installed: InstalledSkill?,
+        val featured: com.jarves.mh.runtime.FeaturedSkill?,
+    )
+
+    val installedList = skills.orEmpty()
+    val installedByName = installedList.associateBy { it.name }
+    val combined = remember(installedList) {
+        val list = mutableListOf<PickerSkillItem>()
+        val seen = mutableSetOf<String>()
+        // Show all Discover (featured) skills first so both installed and not-installed appear
+        featuredSkills.forEach { feature ->
+            if (seen.add(feature.name)) {
+                list += PickerSkillItem(
+                    name = feature.name,
+                    title = feature.title,
+                    description = feature.description,
+                    installed = installedByName[feature.name],
+                    featured = feature,
+                )
+            }
+        }
+        // Append any custom/user-installed skills not in featuredSkills
+        installedList.forEach { skill ->
+            if (seen.add(skill.name)) {
+                list += PickerSkillItem(
+                    name = skill.name,
+                    title = skill.name,
+                    description = skill.description,
+                    installed = skill,
+                    featured = null,
+                )
+            }
+        }
+        list
     }
+    val matches = combined.filter { item ->
+        query.isBlank() ||
+            item.name.contains(query, ignoreCase = true) ||
+            item.title.contains(query, ignoreCase = true) ||
+            item.description.contains(query, ignoreCase = true)
+    }
+
+    fun installFeaturedSkill(feature: com.jarves.mh.runtime.FeaturedSkill) {
+        if (installingSkillName != null) return
+        installingSkillName = feature.name
+        installError = null
+        scope.launch {
+            try {
+                if (feature.name == REA_SKILL) {
+                    val directory = rea.prepareSkill()
+                    withContext(Dispatchers.IO) {
+                        library.install(directory, feature.url, null)
+                    }
+                } else {
+                    val staged = withContext(Dispatchers.IO) { library.stageGitHub(feature.url) }
+                    withContext(Dispatchers.IO) {
+                        staged.use { source ->
+                            val target = source.choices.firstOrNull { it.name == feature.name } ?: source.choices.first()
+                            library.install(target, source.source, null)
+                        }
+                    }
+                }
+                skills = withContext(Dispatchers.IO) { library.installed() }
+                android.widget.Toast.makeText(
+                    context,
+                    "${feature.title}: ${context.getString(R.string.skills_installed)}",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                installError = failure.localizedMessage ?: context.getString(R.string.skills_failed)
+            } finally {
+                installingSkillName = null
+            }
+        }
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -1083,6 +1168,14 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.labelLarge,
             )
+            installError?.let { msg ->
+                Text(
+                    msg,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             when {
                 failed -> Text(
                     stringResource(R.string.skills_failed),
@@ -1096,13 +1189,17 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                else -> LazyColumn(Modifier.heightIn(max = 168.dp)) {
-                    items(matches, key = { it.name }) { skill ->
-                        val enabled = skill.enabled && (skill.projectId == null || skill.projectId == projectId)
-                        val title = featuredSkills.find { it.name == skill.name }?.title ?: skill.name
+                else -> LazyColumn(Modifier.heightIn(max = 260.dp)) {
+                    items(matches, key = { it.name }) { item ->
+                        val installed = item.installed
+                        val isInstalled = installed != null
+                        val enabled = installed != null && installed.enabled && (installed.projectId == null || installed.projectId == projectId)
+                        val isInstalling = installingSkillName == item.name
                         Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .clickable(enabled = enabled) { onChoose(skill.name) }
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable(enabled = enabled) { onChoose(item.name) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1110,15 +1207,24 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
                             Icon(
                                 Icons.Default.Extension,
                                 contentDescription = null,
-                                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = when {
+                                    enabled -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                },
                                 modifier = Modifier.size(18.dp),
                             )
                             Column(Modifier.weight(1f)) {
-                                Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    item.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 val detail = when {
-                                    !skill.enabled -> stringResource(R.string.skills_disabled)
+                                    installed == null -> item.description.ifBlank { stringResource(R.string.skills_not_installed) }
+                                    !installed.enabled -> stringResource(R.string.skills_disabled)
                                     !enabled -> stringResource(R.string.skills_other_project)
-                                    else -> skill.description
+                                    else -> item.description
                                 }
                                 Text(
                                     detail,
@@ -1127,6 +1233,34 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                            if (isInstalled) {
+                                Text(
+                                    text = stringResource(
+                                        when {
+                                            enabled -> R.string.skills_installed
+                                            installed?.enabled == false -> R.string.skills_disabled
+                                            else -> R.string.skills_other_project
+                                        },
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (item.featured != null) {
+                                if (isInstalling) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    OutlinedButton(
+                                        enabled = installingSkillName == null,
+                                        onClick = { installFeaturedSkill(item.featured) },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(stringResource(R.string.skills_install), style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                             }
                         }
                     }

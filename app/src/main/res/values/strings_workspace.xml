@@ -281,4 +281,26 @@
     <string name="ws_git_no_diff">This file has no text diff.</string>
     <string name="ws_git_diff_failed">Could not load this file’s Git diff.</string>
     <string name="ws_git_diff_truncated">The diff is too long to show in full.</string>
+    <string name="perm_mode_title">Approval mode</string>
+    <string name="perm_ask_each_time">Ask each time</string>
+    <string name="perm_ask_each_time_desc">Reads freely; asks before editing files, running commands or going online</string>
+    <string name="perm_auto_accept_edits">Auto-accept edits</string>
+    <string name="perm_auto_accept_edits_desc">Edits without asking; still asks before running commands</string>
+    <string name="perm_plan_only">Plan only</string>
+    <string name="perm_plan_only_desc">Read-only and planning; acts after you approve the plan</string>
+    <string name="perm_auto">Auto</string>
+    <string name="perm_auto_desc">Classifier decides what needs asking (experimental)</string>
+    <string name="perm_allow_everything">Allow everything</string>
+    <string name="perm_allow_everything_desc">Never asks. Agent can delete files and run any command without your OK</string>
+    <string name="ws_browser_downloading">Downloading %1$s…</string>
+    <string name="ws_browser_downloading_pct">Downloading %1$s · %2$d%%</string>
+    <string name="ws_browser_download_complete">Downloaded %1$s</string>
+    <string name="ws_browser_download_failed">Download failed: %1$s</string>
+    <string name="ws_browser_download_install">Install</string>
+    <string name="ws_browser_download_extracting">Extracting APK from %1$s…</string>
+    <string name="ws_browser_allow_install">Allow ‘Install unknown apps’ to install %1$s</string>
+    <string name="ws_browser_install_started">Opening Android installer for %1$s…</string>
+    <string name="ws_browser_open_downloads">Saved %1$s</string>
+    <string name="skills_not_installed">Not installed</string>
+    <string name="skills_installing">Installing…</string>
 </resources>

@@ -9,11 +9,22 @@ import android.os.Message
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.zip.ZipFile
+import com.jarves.mh.runtime.AndroidAppInstaller
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -188,6 +199,29 @@ private fun browserTabLabel(title: String, url: String): String {
     return host.removePrefix("www.").ifBlank { "New tab" }
 }
 
+private fun looksLikeDirectApkUrl(url: String): Boolean {
+    val path = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault(url.substringBefore('?').substringBefore('#'))
+    return path.lowercase(Locale.US).endsWith(".apk")
+}
+
+private fun formatByteCount(bytes: Long): String = when {
+    bytes >= 1_048_576L -> String.format(Locale.US, "%.1f MB", bytes / 1_048_576.0)
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
+}
+
+@Stable
+internal data class BrowserDownloadState(
+    val fileName: String,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val isDownloading: Boolean = true,
+    val isExtracting: Boolean = false,
+    val completedApkFile: File? = null,
+    val savedFile: File? = null,
+    val error: String? = null,
+)
+
 @Stable
 internal class PersistentBrowserTab(
     val id: String,
@@ -216,6 +250,7 @@ internal class PersistentBrowserTab(
         externalBlockedMessage: String,
         backgroundColor: Int,
         onStateChanged: () -> Unit,
+        onDownloadRequest: (url: String, userAgent: String, contentDisposition: String?, mimeType: String?) -> Unit,
     ): WebView {
         webView?.let { existing ->
             (existing.parent as? ViewGroup)?.removeView(existing)
@@ -256,6 +291,11 @@ internal class PersistentBrowserTab(
             }
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            setDownloadListener { dlUrl, userAgent, contentDisposition, mimeType, _ ->
+                if (!dlUrl.isNullOrBlank()) {
+                    onDownloadRequest(dlUrl, userAgent.orEmpty(), contentDisposition, mimeType)
+                }
+            }
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -291,7 +331,11 @@ internal class PersistentBrowserTab(
                         ): Boolean {
                             val targetUrl = request?.url?.toString()
                             if (targetUrl != null) {
-                                handleNavigation(mainView, targetUrl, request.url?.scheme, externalBlockedMessage)
+                                if (looksLikeDirectApkUrl(targetUrl)) {
+                                    onDownloadRequest(targetUrl, mainView.settings.userAgentString.orEmpty(), null, "application/vnd.android.package-archive")
+                                } else {
+                                    handleNavigation(mainView, targetUrl, request.url?.scheme, externalBlockedMessage, onDownloadRequest)
+                                }
                             }
                             popupView?.destroy()
                             return true
@@ -318,7 +362,7 @@ internal class PersistentBrowserTab(
                 ): Boolean {
                     val uri = request?.url ?: return true
                     val hostView = view ?: return true
-                    return handleNavigation(hostView, uri.toString(), uri.scheme, externalBlockedMessage)
+                    return handleNavigation(hostView, uri.toString(), uri.scheme, externalBlockedMessage, onDownloadRequest)
                 }
 
                 override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
@@ -375,8 +419,20 @@ internal class PersistentBrowserTab(
         targetUrl: String,
         scheme: String?,
         externalBlockedMessage: String,
+        onDownloadRequest: (url: String, userAgent: String, contentDisposition: String?, mimeType: String?) -> Unit,
     ): Boolean {
-        if (isInAppAllowedScheme(scheme)) return false
+        if (isInAppAllowedScheme(scheme)) {
+            if (looksLikeDirectApkUrl(targetUrl)) {
+                onDownloadRequest(
+                    targetUrl,
+                    targetView.settings.userAgentString.orEmpty(),
+                    null,
+                    "application/vnd.android.package-archive",
+                )
+                return true
+            }
+            return false
+        }
         if (scheme.equals("intent", ignoreCase = true)) {
             val fallback = runCatching {
                 Intent.parseUri(targetUrl, Intent.URI_INTENT_SCHEME).getStringExtra("browser_fallback_url")
@@ -403,6 +459,9 @@ internal class InAppBrowserController(private val appContext: Context) {
     val tabs = mutableStateListOf<PersistentBrowserTab>()
     var activeTabId by mutableStateOf("")
         private set
+    var downloadState by mutableStateOf<BrowserDownloadState?>(null)
+        private set
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     val activeTab: PersistentBrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
@@ -438,11 +497,222 @@ internal class InAppBrowserController(private val appContext: Context) {
 
     fun ensureActiveWebView(context: Context, backgroundColor: Int): WebView? {
         val tab = activeTab ?: return null
-        return tab.ensureWebView(context, externalBlockedMessage, backgroundColor, ::persistTabs)
+        return tab.ensureWebView(
+            context = context,
+            externalBlockedMessage = externalBlockedMessage,
+            backgroundColor = backgroundColor,
+            onStateChanged = ::persistTabs,
+            onDownloadRequest = { url, ua, cd, mime -> startDownload(url, ua, cd, mime) },
+        )
+    }
+
+    fun dismissDownload() {
+        downloadState = null
+    }
+
+    fun installApk(apkFile: File) {
+        if (!apkFile.isFile) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appContext.packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(
+                appContext,
+                appContext.getString(R.string.ws_browser_allow_install, apkFile.name),
+                Toast.LENGTH_LONG,
+            ).show()
+            runCatching {
+                appContext.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${appContext.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            return
+        }
+        Toast.makeText(
+            appContext,
+            appContext.getString(R.string.ws_browser_install_started, apkFile.name),
+            Toast.LENGTH_SHORT,
+        ).show()
+        runCatching {
+            AndroidAppInstaller.install(appContext, apkFile, launchAfterInstall = false)
+        }.onFailure { err ->
+            Toast.makeText(
+                appContext,
+                appContext.getString(R.string.ws_browser_download_failed, err.localizedMessage ?: "install error"),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    fun startDownload(
+        url: String,
+        userAgent: String = "",
+        contentDisposition: String? = null,
+        mimeType: String? = null,
+    ) {
+        val sanitized = sanitizeClickableUrl(url) ?: return
+        val guessed = URLUtil.guessFileName(sanitized, contentDisposition, mimeType)
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifBlank { if (looksLikeDirectApkUrl(sanitized)) "update.apk" else "download.bin" }
+        val fileName = if (looksLikeDirectApkUrl(sanitized) && !guessed.lowercase(Locale.US).endsWith(".apk")) {
+            "$guessed.apk"
+        } else {
+            guessed
+        }
+        downloadState = BrowserDownloadState(fileName = fileName, isDownloading = true)
+        Toast.makeText(
+            appContext,
+            appContext.getString(R.string.ws_browser_downloading, fileName),
+            Toast.LENGTH_SHORT,
+        ).show()
+
+        Thread {
+            val updatesDir = File(appContext.filesDir, "updates").apply { mkdirs() }
+            val destFile = File(updatesDir, fileName)
+            try {
+                var currentUrl = sanitized
+                val initialHost = runCatching { URL(sanitized).host }.getOrNull()
+                var conn: HttpURLConnection? = null
+                for (hop in 0 until 8) {
+                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 15_000
+                        readTimeout = 60_000
+                        if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
+                        val hostNow = runCatching { URL(currentUrl).host }.getOrNull()
+                        if (hostNow == initialHost) {
+                            CookieManager.getInstance().getCookie(currentUrl)?.takeIf { it.isNotBlank() }?.let {
+                                setRequestProperty("Cookie", it)
+                            }
+                        }
+                    }
+                    val code = c.responseCode
+                    if (code in listOf(301, 302, 303, 307, 308)) {
+                        val next = c.getHeaderField("Location")
+                        c.disconnect()
+                        if (next.isNullOrBlank()) throw IllegalStateException("Empty redirect")
+                        currentUrl = URL(URL(currentUrl), next).toString()
+                        continue
+                    }
+                    conn = c
+                    break
+                }
+                val finalConn = conn ?: throw IllegalStateException("Too many redirects")
+                try {
+                    val status = finalConn.responseCode
+                    if (status !in 200..299) {
+                        throw IllegalStateException("HTTP $status")
+                    }
+                    val total = finalConn.contentLengthLong
+                    var downloaded = 0L
+                    var lastReportAt = 0L
+                    finalConn.inputStream.buffered().use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportAt >= 200L) {
+                                    lastReportAt = now
+                                    val snapshot = downloaded
+                                    mainHandler.post {
+                                        downloadState = BrowserDownloadState(
+                                            fileName = fileName,
+                                            bytesDownloaded = snapshot,
+                                            totalBytes = total,
+                                            isDownloading = true,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    finalConn.disconnect()
+                }
+
+                // Detect APK directly OR extract an APK inside a downloaded ZIP (e.g. GitHub Actions artifact)
+                var apkToInstall: File? = null
+                if (fileName.lowercase(Locale.US).endsWith(".apk") ||
+                    mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+                ) {
+                    apkToInstall = destFile
+                } else if (fileName.lowercase(Locale.US).endsWith(".zip") ||
+                    mimeType.equals("application/zip", ignoreCase = true)
+                ) {
+                    mainHandler.post {
+                        downloadState = BrowserDownloadState(
+                            fileName = fileName,
+                            bytesDownloaded = destFile.length(),
+                            totalBytes = destFile.length(),
+                            isDownloading = false,
+                            isExtracting = true,
+                        )
+                    }
+                    runCatching {
+                        ZipFile(destFile).use { zf ->
+                            val entry = zf.entries().asSequence().firstOrNull { !it.isDirectory && it.name.lowercase(Locale.US).endsWith(".apk") }
+                            if (entry != null) {
+                                val extractedName = entry.name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                val extractedFile = File(updatesDir, extractedName.ifBlank { "update.apk" })
+                                zf.getInputStream(entry).use { zin ->
+                                    FileOutputStream(extractedFile).use { out -> zin.copyTo(out) }
+                                }
+                                apkToInstall = extractedFile
+                            }
+                        }
+                    }
+                }
+
+                val readyApk = apkToInstall
+                mainHandler.post {
+                    downloadState = BrowserDownloadState(
+                        fileName = readyApk?.name ?: fileName,
+                        bytesDownloaded = destFile.length(),
+                        totalBytes = destFile.length(),
+                        isDownloading = false,
+                        isExtracting = false,
+                        completedApkFile = readyApk,
+                        savedFile = destFile,
+                    )
+                    if (readyApk != null) {
+                        installApk(readyApk)
+                    } else {
+                        Toast.makeText(
+                            appContext,
+                            appContext.getString(R.string.ws_browser_download_complete, fileName),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            } catch (err: Exception) {
+                runCatching { destFile.delete() }
+                mainHandler.post {
+                    val reason = err.localizedMessage ?: err.javaClass.simpleName
+                    downloadState = BrowserDownloadState(
+                        fileName = fileName,
+                        isDownloading = false,
+                        error = reason,
+                    )
+                    Toast.makeText(
+                        appContext,
+                        appContext.getString(R.string.ws_browser_download_failed, reason),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }.start()
     }
 
     fun openUrl(url: String) {
         val target = normalizeBrowserInput(url)
+        if (looksLikeDirectApkUrl(target)) {
+            startDownload(target, activeTab?.webView?.settings?.userAgentString.orEmpty(), null, "application/vnd.android.package-archive")
+            return
+        }
         val tab = activeTab ?: run {
             openNewTab(target)
             return
@@ -453,6 +723,10 @@ internal class InAppBrowserController(private val appContext: Context) {
 
     fun openLinkInPersistentTab(url: String) {
         val target = normalizeBrowserInput(url)
+        if (looksLikeDirectApkUrl(target)) {
+            startDownload(target, activeTab?.webView?.settings?.userAgentString.orEmpty(), null, "application/vnd.android.package-archive")
+            return
+        }
         val existing = tabs.firstOrNull { it.url == target }
         if (existing != null) {
             activeTabId = existing.id
@@ -803,6 +1077,74 @@ internal fun InAppBrowserTab(controller: InAppBrowserController) {
                         progress = { normalizedProgress },
                         modifier = Modifier.fillMaxWidth().height(2.dp),
                     )
+                }
+                controller.downloadState?.let { dl ->
+                    Surface(
+                        color = if (dl.error != null) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = when {
+                                        dl.error != null -> stringResource(R.string.ws_browser_download_failed, dl.error)
+                                        dl.isExtracting -> stringResource(R.string.ws_browser_download_extracting, dl.fileName)
+                                        dl.isDownloading && dl.totalBytes > 0L -> {
+                                            val pct = ((dl.bytesDownloaded * 100L) / dl.totalBytes).toInt().coerceIn(0, 100)
+                                            "${stringResource(R.string.ws_browser_downloading_pct, dl.fileName, pct)} (${formatByteCount(dl.bytesDownloaded)} / ${formatByteCount(dl.totalBytes)})"
+                                        }
+                                        dl.isDownloading -> "${stringResource(R.string.ws_browser_downloading, dl.fileName)} (${formatByteCount(dl.bytesDownloaded)})"
+                                        else -> stringResource(R.string.ws_browser_download_complete, dl.fileName)
+                                    },
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (dl.error != null) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                dl.completedApkFile?.takeIf { !dl.isDownloading && !dl.isExtracting }?.let { apk ->
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { controller.installApk(apk) },
+                                    ) {
+                                        Text(stringResource(R.string.ws_browser_download_install), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                    }
+                                }
+                                if (!dl.isDownloading && !dl.isExtracting) {
+                                    IconButton(
+                                        onClick = { controller.dismissDownload() },
+                                        modifier = Modifier.size(24.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.action_clear),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            if (dl.isDownloading || dl.isExtracting) {
+                                if (dl.totalBytes > 0L && dl.isDownloading) {
+                                    LinearProgressIndicator(
+                                        progress = { (dl.bytesDownloaded.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
