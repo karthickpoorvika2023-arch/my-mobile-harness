@@ -4844,7 +4844,10 @@ private fun WorkspaceScreen(
 
     // If a file is open, show the FileViewerScreen on top
     if (state.openedFile != null) {
-        CompositionLocalProvider(LocalInAppBrowserOpener provides openInBrowser) {
+        CompositionLocalProvider(
+        LocalInAppBrowserOpener provides openInBrowser,
+        LocalActiveProject provides state.activeProject,
+    ) {
             FileViewerScreen(
                 file = state.openedFile,
                 editingAllowed = !isRunningInActiveProject && !state.projectTerminalRunning && !state.androidBuildRunning,
@@ -4932,7 +4935,10 @@ private fun WorkspaceScreen(
             dismissButton = { TextButton(onClick = onTerminalCancel) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
-    CompositionLocalProvider(LocalInAppBrowserOpener provides openInBrowser) {
+    CompositionLocalProvider(
+        LocalInAppBrowserOpener provides openInBrowser,
+        LocalActiveProject provides state.activeProject,
+    ) {
     Scaffold(
         topBar = {
             TopAppBar(

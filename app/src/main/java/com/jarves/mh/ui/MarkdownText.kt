@@ -1,15 +1,24 @@
 package com.jarves.mh.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.util.LruCache
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,8 +27,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,8 +38,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -36,7 +49,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.jarves.mh.model.Project
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.res.stringResource
@@ -55,12 +81,23 @@ import com.jarves.mh.ui.theme.PocketOrange
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+val LocalActiveProject = compositionLocalOf<Project?> { null }
+
+private val MARKDOWN_IMAGE_REGEX = Regex("""!\[([^\]]*)]\(([^)]+)\)""")
+private val INLINE_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+
+private val inlineMarkdownImageCache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        (value.width * value.height * 4).coerceAtLeast(1)
+}
+
 private sealed interface MarkdownBlock {
     data class Header(val level: Int, val text: String) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class BulletItem(val depth: Int, val text: String) : MarkdownBlock
     data class NumberedItem(val number: String, val text: String) : MarkdownBlock
     data class BlockQuote(val text: String) : MarkdownBlock
+    data class Image(val alt: String, val source: String) : MarkdownBlock
     object HorizontalRule : MarkdownBlock
     data class Paragraph(val text: String) : MarkdownBlock
 }
@@ -72,6 +109,7 @@ fun MarkdownText(
     color: Color = Color.Unspecified,
     onRunCode: ((String) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)? = LocalInAppBrowserOpener.current,
+    project: Project? = LocalActiveProject.current,
 ) {
     val blocks = remember(markdown) { parseMarkdown(markdown) }
 
@@ -83,6 +121,7 @@ fun MarkdownText(
                 is MarkdownBlock.BulletItem -> BulletBlock(block, color, onOpenUrl)
                 is MarkdownBlock.NumberedItem -> NumberedBlock(block, color, onOpenUrl)
                 is MarkdownBlock.BlockQuote -> QuoteBlock(block, onOpenUrl)
+                is MarkdownBlock.Image -> InlineMarkdownImageBlock(block.alt, block.source, project)
                 is MarkdownBlock.HorizontalRule -> HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -97,6 +136,193 @@ fun MarkdownText(
             }
         }
     }
+}
+
+private fun resolveMarkdownImageFile(context: Context, project: Project?, rawSource: String): File? {
+    val cleaned = rawSource.trim().removePrefix("<").removeSuffix(">")
+    if (cleaned.startsWith("http://", ignoreCase = true) || cleaned.startsWith("https://", ignoreCase = true)) {
+        return null
+    }
+    val pathPart = when {
+        cleaned.startsWith("file://", ignoreCase = true) -> {
+            runCatching { Uri.parse(cleaned).path.orEmpty() }.getOrDefault(cleaned.removePrefix("file://"))
+        }
+        else -> cleaned
+    }
+    if (pathPart.isBlank()) return null
+
+    val candidates = buildList {
+        if (pathPart.startsWith("/")) add(File(pathPart))
+        if (project != null) {
+            val base = File(context.filesDir, "workspaces/${project.id}")
+            val root = if (project.rootPath.isBlank()) base else File(base, project.rootPath)
+            add(File(root, pathPart.removePrefix("/")))
+            add(File(base, pathPart.removePrefix("/")))
+            val guestPrefix = "/workspace/${project.slug}/"
+            if (pathPart.startsWith(guestPrefix)) {
+                add(File(root, pathPart.removePrefix(guestPrefix)))
+                add(File(base, pathPart.removePrefix(guestPrefix)))
+            }
+            if (pathPart.startsWith("/workspace/")) {
+                val afterWorkspace = pathPart.removePrefix("/workspace/").substringAfter('/', "")
+                if (afterWorkspace.isNotBlank()) {
+                    add(File(root, afterWorkspace))
+                    add(File(base, afterWorkspace))
+                }
+            }
+        }
+    }
+    return candidates.firstOrNull { candidate ->
+        runCatching {
+            val canonical = candidate.canonicalFile
+            canonical.isFile && (
+                canonical.toPath().startsWith(context.filesDir.canonicalFile.toPath()) ||
+                    canonical.toPath().startsWith(context.cacheDir.canonicalFile.toPath())
+                )
+        }.getOrDefault(false)
+    }?.canonicalFile
+}
+
+private fun loadMarkdownImageBitmap(context: Context, project: Project?, rawSource: String): ImageBitmap? {
+    val cacheKey = "${project?.id.orEmpty()}:${rawSource.trim()}"
+    inlineMarkdownImageCache.get(cacheKey)?.let { return it }
+    val bitmap = runCatching {
+        val localFile = resolveMarkdownImageFile(context, project, rawSource)
+        if (localFile != null) {
+            val source = ImageDecoder.createSource(localFile)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = maxOf(info.size.width, info.size.height)
+                if (longest > 1080) {
+                    val scale = 1080f / longest.toFloat()
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1),
+                    )
+                }
+            }.asImageBitmap()
+        } else if (rawSource.startsWith("http://", ignoreCase = true) || rawSource.startsWith("https://", ignoreCase = true)) {
+            val conn = (URL(rawSource.trim()).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                instanceFollowRedirects = true
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                conn.inputStream.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                }
+            } finally {
+                conn.disconnect()
+            }
+        } else {
+            null
+        }
+    }.getOrNull() ?: return null
+    inlineMarkdownImageCache.put(cacheKey, bitmap)
+    return bitmap
+}
+
+@Composable
+private fun InlineMarkdownImageBlock(
+    alt: String,
+    source: String,
+    project: Project?,
+) {
+    val context = LocalContext.current
+    var fullScreen by remember { mutableStateOf(false) }
+    val bitmapState = produceState<Pair<Boolean, ImageBitmap?>>(
+        initialValue = false to null,
+        key1 = project?.id,
+        key2 = source,
+    ) {
+        val decoded = withContext(Dispatchers.IO) { loadMarkdownImageBitmap(context, project, source) }
+        value = true to decoded
+    }
+    val (loaded, bitmap) = bitmapState.value
+    val label = alt.ifBlank { source.substringAfterLast('/').substringBefore('?').ifBlank { "Image" } }
+
+    if (bitmap != null) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { fullScreen = true },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = label,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 320.dp),
+                    contentScale = ContentScale.Crop,
+                )
+                Text(
+                    text = label,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+        if (fullScreen) {
+            Dialog(
+                onDismissRequest = { fullScreen = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+                    Box(Modifier.fillMaxSize()) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = label,
+                            modifier = Modifier.fillMaxSize().padding(12.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                        IconButton(
+                            onClick = { fullScreen = false },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(16.dp)
+                                .background(Color.Black.copy(alpha = 0.6f), CircleShape),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = null, tint = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+    } else if (!loaded) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+    }
+}
+
+private fun looksLikeStandaloneImageSource(line: String): Boolean {
+    val trimmed = line.trim().removeSurrounding("`")
+    if (trimmed.isEmpty() || trimmed.contains(' ')) return false
+    val pathWithoutQuery = trimmed.substringBefore('?').substringBefore('#')
+    val ext = pathWithoutQuery.substringAfterLast('.', "").lowercase()
+    return ext in INLINE_IMAGE_EXTENSIONS && (
+        trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("file://", ignoreCase = true) ||
+            trimmed.startsWith("/") ||
+            trimmed.contains('/')
+        )
 }
 
 @Composable
@@ -523,6 +749,30 @@ private fun parseMarkdown(raw: String): List<MarkdownBlock> {
 
         if (trimmed.isEmpty()) {
             flushParagraph()
+            continue
+        }
+
+        // Markdown images: ![alt](path_or_url)
+        val mdImgMatches = MARKDOWN_IMAGE_REGEX.findAll(trimmed).toList()
+        if (mdImgMatches.isNotEmpty()) {
+            flushParagraph()
+            var cursor = 0
+            mdImgMatches.forEach { match ->
+                val before = trimmed.substring(cursor, match.range.first).trim()
+                if (before.isNotEmpty()) blocks.add(MarkdownBlock.Paragraph(before))
+                blocks.add(MarkdownBlock.Image(match.groupValues[1].trim(), match.groupValues[2].trim()))
+                cursor = match.range.last + 1
+            }
+            val after = trimmed.substring(cursor).trim()
+            if (after.isNotEmpty()) blocks.add(MarkdownBlock.Paragraph(after))
+            continue
+        }
+
+        // Standalone local or remote image path/URL line
+        if (looksLikeStandaloneImageSource(trimmed)) {
+            flushParagraph()
+            val cleaned = trimmed.removeSurrounding("`")
+            blocks.add(MarkdownBlock.Image(cleaned.substringAfterLast('/'), cleaned))
             continue
         }
 
