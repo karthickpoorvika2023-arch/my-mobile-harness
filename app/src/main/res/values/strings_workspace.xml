@@ -252,6 +252,10 @@
     <string name="voice_dictate_prompt">Speak in Tamil or English…</string>
     <string name="voice_dictate_unavailable">Speech recognition is not available on this device.</string>
     <string name="saved_folder_subfolder_hint">Tip: Use / for subfolders (e.g. Ideas/UI)</string>
+    <string name="inline_image_save">Save</string>
+    <string name="inline_image_save_project">Save to project images/</string>
+    <string name="inline_image_save_choose">Save to custom folder…</string>
+    <string name="inline_image_saved">Saved image to %1$s</string>
     <string name="rea_on_phone">On this phone</string>
     <string name="rea_companion">Companion</string>
     <string name="rea_on_phone_help">REA analyzes the selected file on your phone. The first run downloads the REA tools.</string>

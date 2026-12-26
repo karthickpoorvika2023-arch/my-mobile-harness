@@ -494,6 +494,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onRenamePinFolder = viewModel::renamePinnedChatFolder,
                 onDeletePinFolder = viewModel::deletePinnedChatFolder,
                 onOpenBackgroundChat = viewModel::openBackgroundChat,
+                onSelectAgent = viewModel::selectAgent,
                 onTerminalRun = viewModel::requestProjectTerminalCommand,
                 onTerminalInput = viewModel::sendProjectTerminalInput,
                 onTerminalInterrupt = viewModel::interruptProjectTerminalCommand,
@@ -4547,6 +4548,7 @@ private fun WorkspaceScreen(
     onRenamePinFolder: (String, String) -> Unit = { _, _ -> },
     onDeletePinFolder: (String) -> Unit = {},
     onOpenBackgroundChat: () -> Unit = {},
+    onSelectAgent: (AgentKind) -> Unit = {},
     onTerminalRun: (String) -> Unit,
     onTerminalInput: (String) -> Unit,
     onTerminalInterrupt: () -> Unit,
@@ -4958,7 +4960,7 @@ private fun WorkspaceScreen(
                         )
                         // Agent first so it always stays visible; a long chat title is cut with "…".
                         Text(
-                            "${if (state.agentKind == AgentKind.ANTIGRAVITY) state.agentKind.localizedTitle() else state.provider.kind.localizedTitle()} · ${activeChat?.localizedTitle() ?: stringResource(R.string.tab_chat)}",
+                            "${if (state.agentKind == AgentKind.ANTIGRAVITY || state.agentKind == AgentKind.CHATGPT) state.agentKind.localizedTitle() else state.provider.kind.localizedTitle()} · ${activeChat?.localizedTitle() ?: stringResource(R.string.tab_chat)}",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -5032,6 +5034,8 @@ private fun WorkspaceScreen(
                         taskFinishedAtMillis = state.taskFinishedAtMillis,
                         thinkingActive = state.liveThinking,
                         agentKind = state.agentKind,
+                        installedAgents = state.installedAgentVersions.keys,
+                        onSwitchAgent = onSelectAgent,
                         pendingAttachments = state.pendingAttachments,
                         selectedSkill = selectedSkill,
                         skillProjectId = state.activeProject?.id,
@@ -6633,6 +6637,8 @@ private fun ChatTab(
     taskFinishedAtMillis: Long?,
     thinkingActive: Boolean,
     agentKind: AgentKind,
+    installedAgents: Set<AgentKind> = emptySet(),
+    onSwitchAgent: ((AgentKind) -> Unit)? = null,
     pendingAttachments: List<ChatAttachment>,
     onAttach: () -> Unit,
     onUploadLocal: () -> Unit = onAttach,
@@ -6670,6 +6676,7 @@ private fun ChatTab(
     onRemoveFollowUp: (String) -> Unit = {},
     backgroundRunningChatTitle: String? = null,
     onOpenBackgroundChat: () -> Unit = {},
+    onSelectAgent: (AgentKind) -> Unit = {},
     readOnly: Boolean = false,
     readOnlyBlocked: Boolean = false,
     onContinueHere: () -> Unit = {},
@@ -7189,6 +7196,49 @@ private fun ChatTab(
                 }
 
                 val canSend = (prompt.isNotBlank() && prompt != "/") || pendingAttachments.isNotEmpty()
+
+                if (onSwitchAgent != null && !readOnly) {
+                    val agentOptions = remember {
+                        listOf(
+                            AgentKind.ANTIGRAVITY to "Antigravity",
+                            AgentKind.CHATGPT to "ChatGPT",
+                            AgentKind.CLAUDE_CODE to "Claude",
+                            AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        agentOptions.forEach { (kind, label) ->
+                            val selected = agentKind == kind
+                            val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
+                                modifier = Modifier.clickable(enabled = available && !selected) { onSwitchAgent(kind) },
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = when {
+                                        selected -> MaterialTheme.colorScheme.primary
+                                        available -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                    },
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Surface(
                     shape = RoundedCornerShape(26.dp),

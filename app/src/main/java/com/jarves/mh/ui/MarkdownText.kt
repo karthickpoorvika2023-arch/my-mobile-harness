@@ -57,6 +57,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
 import com.jarves.mh.model.Project
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,7 +91,32 @@ import kotlinx.coroutines.launch
 val LocalActiveProject = compositionLocalOf<Project?> { null }
 
 private val MARKDOWN_IMAGE_REGEX = Regex("""!\[([^\]]*)]\(([^)]+)\)""")
+private val MARKDOWN_IMAGE_LINK_REGEX = Regex("""(?<!\!)\[([^\]]*)]\(([^)]+)\)""")
+private val BARE_IMAGE_FILENAME_REGEX = Regex("""(?<![A-Za-z0-9_./:-])([A-Za-z0-9_.-]+\.(?:png|jpe?g|webp|gif|bmp))(?![A-Za-z0-9_])""", setOf(RegexOption.IGNORE_CASE))
 private val INLINE_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+
+private fun extractEmbeddedImageRefs(text: String): List<Pair<String, String>> {
+    val found = mutableListOf<Pair<String, String>>()
+    val seen = mutableSetOf<String>()
+    fun addIfImage(label: String, rawTarget: String) {
+        val cleaned = rawTarget.trim().removePrefix("<").removeSuffix(">")
+        val pathOnly = cleaned.substringBefore('?').substringBefore('#')
+        val ext = pathOnly.substringAfterLast('.', "").lowercase()
+        if (ext in INLINE_IMAGE_EXTENSIONS && seen.add(cleaned)) {
+            found += (label.ifBlank { pathOnly.substringAfterLast('/') }) to cleaned
+        }
+    }
+    MARKDOWN_IMAGE_LINK_REGEX.findAll(text).forEach { m ->
+        addIfImage(m.groupValues[1], m.groupValues[2])
+    }
+    BARE_IMAGE_FILENAME_REGEX.findAll(text).forEach { m ->
+        val filename = m.groupValues[1]
+        if (seen.none { it.endsWith(filename, ignoreCase = true) }) {
+            addIfImage(filename, filename)
+        }
+    }
+    return found
+}
 
 private val inlineMarkdownImageCache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
     override fun sizeOf(key: String, value: ImageBitmap): Int =
@@ -132,6 +164,10 @@ fun MarkdownText(
                         style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                         color = color,
                     )
+                    val embeddedImages = remember(block.text) { extractEmbeddedImageRefs(block.text) }
+                    embeddedImages.forEach { (alt, src) ->
+                        InlineMarkdownImageBlock(alt, src, project)
+                    }
                 }
             }
         }
@@ -230,7 +266,9 @@ private fun InlineMarkdownImageBlock(
     project: Project?,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var fullScreen by remember { mutableStateOf(false) }
+    var saveMenuOpen by remember { mutableStateOf(false) }
     val bitmapState = produceState<Pair<Boolean, ImageBitmap?>>(
         initialValue = false to null,
         key1 = project?.id,
@@ -241,6 +279,55 @@ private fun InlineMarkdownImageBlock(
     }
     val (loaded, bitmap) = bitmapState.value
     val label = alt.ifBlank { source.substringAfterLast('/').substringBefore('?').ifBlank { "Image" } }
+    val safeFilename = remember(label) {
+        label.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "generated-image.png" }
+    }
+    val saveCopyLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/*"),
+    ) { destUri ->
+        if (destUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val localFile = resolveMarkdownImageFile(context, project, source)
+                    context.contentResolver.openOutputStream(destUri)?.use { out ->
+                        if (localFile != null && localFile.isFile) {
+                            localFile.inputStream().use { it.copyTo(out) }
+                        } else {
+                            return@runCatching false
+                        }
+                    } ?: return@runCatching false
+                    true
+                }.getOrDefault(false)
+            }
+            if (saved) {
+                Toast.makeText(context, context.getString(R.string.inline_image_saved, safeFilename), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val saveToProjectImages: () -> Unit = {
+        val activeProject = project
+        if (activeProject != null) {
+            scope.launch {
+                val destName = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val localFile = resolveMarkdownImageFile(context, activeProject, source) ?: return@runCatching null
+                        val base = File(context.filesDir, "workspaces/${activeProject.id}")
+                        val root = if (activeProject.rootPath.isBlank()) base else File(base, activeProject.rootPath)
+                        val imagesDir = File(root, "images").apply { mkdirs() }
+                        var dest = File(imagesDir, safeFilename)
+                        if (dest.canonicalFile != localFile.canonicalFile) {
+                            localFile.copyTo(dest, overwrite = true)
+                        }
+                        "images/${dest.name}"
+                    }.getOrNull()
+                }
+                if (destName != null) {
+                    Toast.makeText(context, context.getString(R.string.inline_image_saved, destName), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     if (bitmap != null) {
         Surface(
@@ -260,14 +347,38 @@ private fun InlineMarkdownImageBlock(
                         .heightIn(min = 120.dp, max = 320.dp),
                     contentScale = ContentScale.Crop,
                 )
-                Text(
-                    text = label,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box {
+                        TextButton(onClick = { saveMenuOpen = true }) {
+                            Icon(Icons.Default.Download, null, Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.inline_image_save), fontSize = 11.sp)
+                        }
+                        DropdownMenu(expanded = saveMenuOpen, onDismissRequest = { saveMenuOpen = false }) {
+                            if (project != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.inline_image_save_project)) },
+                                    onClick = { saveMenuOpen = false; saveToProjectImages() },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.inline_image_save_choose)) },
+                                onClick = { saveMenuOpen = false; saveCopyLauncher.launch(safeFilename) },
+                            )
+                        }
+                    }
+                }
             }
         }
         if (fullScreen) {
@@ -342,44 +453,64 @@ private fun HeaderBlock(header: MarkdownBlock.Header, onOpenUrl: ((String) -> Un
 
 @Composable
 private fun BulletBlock(item: MarkdownBlock.BulletItem, color: Color, onOpenUrl: ((String) -> Unit)?) {
-    Row(
+    val project = LocalActiveProject.current
+    val embeddedImages = remember(item.text) { extractEmbeddedImageRefs(item.text) }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = (item.depth * 14).dp),
-        verticalAlignment = Alignment.Top,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 8.dp, end = 8.dp)
-                .size(5.dp)
-                .background(PocketOrange, CircleShape),
-        )
-        Text(
-            text = formatInlineMarkdown(item.text, onOpenUrl),
-            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-            color = color,
-            modifier = Modifier.weight(1f),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 8.dp, end = 8.dp)
+                    .size(5.dp)
+                    .background(PocketOrange, CircleShape),
+            )
+            Text(
+                text = formatInlineMarkdown(item.text, onOpenUrl),
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                color = color,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        embeddedImages.forEach { (alt, src) ->
+            InlineMarkdownImageBlock(alt, src, project)
+        }
     }
 }
 
 @Composable
 private fun NumberedBlock(item: MarkdownBlock.NumberedItem, color: Color, onOpenUrl: ((String) -> Unit)?) {
-    Row(
+    val project = LocalActiveProject.current
+    val embeddedImages = remember(item.text) { extractEmbeddedImageRefs(item.text) }
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = item.number,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = PocketOrange),
-            modifier = Modifier.padding(end = 6.dp),
-        )
-        Text(
-            text = formatInlineMarkdown(item.text, onOpenUrl),
-            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-            color = color,
-            modifier = Modifier.weight(1f),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Text(
+                text = item.number,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = PocketOrange),
+                modifier = Modifier.padding(end = 6.dp),
+            )
+            Text(
+                text = formatInlineMarkdown(item.text, onOpenUrl),
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                color = color,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        embeddedImages.forEach { (alt, src) ->
+            InlineMarkdownImageBlock(alt, src, project)
+        }
     }
 }
 

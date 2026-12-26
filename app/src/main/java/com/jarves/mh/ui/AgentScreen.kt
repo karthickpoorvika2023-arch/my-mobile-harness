@@ -900,7 +900,7 @@ fun AgentScreen(
                                         .weight(1f)
                                         .clickable(enabled = state.agentInstalling == null) {
                                             viewedAgent = agent
-                                            if (isInstalled) onSelectAgent(agent)
+                                            if (isInstalled && agent != AgentKind.CHATGPT) onSelectAgent(agent)
                                         },
                                 ) {
                                     Box(
@@ -1027,7 +1027,14 @@ fun AgentScreen(
             // ── 2. Primary Configuration Card (Antigravity OR Provider) ──
             item {
                 if (!viewedAgentInstalled || viewedAgent != state.agentKind) {
-                    // Installation/selection guidance is shown directly below the tabs.
+                    if (viewedAgent == AgentKind.CHATGPT && viewedAgentInstalled) {
+                        Button(
+                            onClick = { onSelectAgent(AgentKind.CHATGPT) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        ) {
+                            Text(stringResource(R.string.agent_title_chatgpt), fontWeight = FontWeight.Bold)
+                        }
+                    }
                 } else if (state.agentKind == AgentKind.CHATGPT) {
                     var chatGptKeyDraft by remember { mutableStateOf("") }
                     var showChatGptKey by remember { mutableStateOf(false) }
