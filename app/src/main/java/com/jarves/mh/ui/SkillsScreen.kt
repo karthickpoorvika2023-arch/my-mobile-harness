@@ -1061,8 +1061,24 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
     val scope = rememberCoroutineScope()
     var skills by remember(projectId) { mutableStateOf<List<InstalledSkill>?>(null) }
     var failed by remember(projectId) { mutableStateOf(false) }
-    var installingSkillName by remember { mutableStateOf<String?>(null) }
+    var installingSkillKey by remember { mutableStateOf<String?>(null) }
     var installError by remember { mutableStateOf<String?>(null) }
+
+    // Paginated SkillDirectory catalog (same infinite-scroll source as Skills -> Discover)
+    var catalogResults by remember { mutableStateOf(emptyList<DirectorySkill>()) }
+    var visibleCatalogCount by remember { mutableStateOf(0) }
+    var nextCatalogPage by remember { mutableStateOf<Int?>(0) }
+    var catalogLoading by remember { mutableStateOf(false) }
+    var catalogFailed by remember { mutableStateOf(false) }
+
+    // Online search results when user types >= 2 chars after "/"
+    var searchResults by remember { mutableStateOf<List<DirectorySkill>?>(null) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchFailed by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+    val trimmedQuery = query.trim()
+    val browsingCatalog = trimmedQuery.isEmpty()
 
     LaunchedEffect(context, projectId) {
         try {
@@ -1074,23 +1090,78 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
         }
     }
 
+    suspend fun loadNextCatalogBatch() {
+        if (catalogLoading || (visibleCatalogCount >= catalogResults.size && nextCatalogPage == null)) return
+        catalogLoading = true
+        catalogFailed = false
+        try {
+            val batchEnd = visibleCatalogCount + CATALOG_BATCH_SIZE
+            while (catalogResults.size < batchEnd) {
+                val page = nextCatalogPage ?: break
+                val result = withContext(Dispatchers.IO) { SkillDirectory.browse(page) }
+                catalogResults = (catalogResults + result.skills)
+                    .filterNot { it.id.lowercase() in featuredDirectoryIds }
+                    .distinctBy { it.id.lowercase() }
+                nextCatalogPage = result.nextPage
+            }
+            visibleCatalogCount = minOf(batchEnd, catalogResults.size)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            catalogFailed = true
+        } finally {
+            catalogLoading = false
+        }
+    }
+
+    // Load the first catalog page immediately when "/" popup opens
+    LaunchedEffect(browsingCatalog) {
+        if (browsingCatalog && visibleCatalogCount == 0 && nextCatalogPage != null && !catalogFailed) {
+            loadNextCatalogBatch()
+        }
+    }
+
+    // Search SkillDirectory online when query has >= 2 chars
+    LaunchedEffect(trimmedQuery) {
+        if (trimmedQuery.length < 2) {
+            searchResults = null
+            searchFailed = false
+            searchLoading = false
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(350)
+        searchLoading = true
+        searchFailed = false
+        try {
+            searchResults = withContext(Dispatchers.IO) { SkillDirectory.search(trimmedQuery) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            searchFailed = true
+        } finally {
+            searchLoading = false
+        }
+    }
+
     data class PickerSkillItem(
+        val key: String,
         val name: String,
         val title: String,
         val description: String,
         val installed: InstalledSkill?,
-        val featured: com.jarves.mh.runtime.FeaturedSkill?,
+        val featured: com.jarves.mh.runtime.FeaturedSkill? = null,
+        val directory: DirectorySkill? = null,
     )
 
     val installedList = skills.orEmpty()
     val installedByName = installedList.associateBy { it.name }
-    val combined = remember(installedList) {
+    val localItems = remember(installedList) {
         val list = mutableListOf<PickerSkillItem>()
         val seen = mutableSetOf<String>()
-        // Show all Discover (featured) skills first so both installed and not-installed appear
         featuredSkills.forEach { feature ->
-            if (seen.add(feature.name)) {
+            if (seen.add(feature.name.lowercase())) {
                 list += PickerSkillItem(
+                    key = "feat:${feature.name}",
                     name = feature.name,
                     title = feature.title,
                     description = feature.description,
@@ -1099,51 +1170,96 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
                 )
             }
         }
-        // Append any custom/user-installed skills not in featuredSkills
         installedList.forEach { skill ->
-            if (seen.add(skill.name)) {
+            if (seen.add(skill.name.lowercase())) {
                 list += PickerSkillItem(
+                    key = "inst:${skill.name}",
                     name = skill.name,
                     title = skill.name,
                     description = skill.description,
                     installed = skill,
-                    featured = null,
                 )
             }
         }
         list
     }
-    val matches = combined.filter { item ->
-        query.isBlank() ||
-            item.name.contains(query, ignoreCase = true) ||
-            item.title.contains(query, ignoreCase = true) ||
-            item.description.contains(query, ignoreCase = true)
+    val filteredLocal = localItems.filter { item ->
+        trimmedQuery.isEmpty() ||
+            item.name.contains(trimmedQuery, ignoreCase = true) ||
+            item.title.contains(trimmedQuery, ignoreCase = true) ||
+            item.description.contains(trimmedQuery, ignoreCase = true)
+    }
+    val localNames = localItems.map { it.name.lowercase() }.toSet()
+    val remoteSource = when {
+        browsingCatalog -> catalogResults.take(visibleCatalogCount)
+        trimmedQuery.length >= 2 && !searchFailed -> searchResults.orEmpty()
+        else -> emptyList()
+    }
+    val remoteItems = remoteSource
+        .filterNot { it.name.lowercase() in localNames || it.slug.lowercase() in localNames }
+        .map { dir ->
+            val known = installedList.firstOrNull { it.name == dir.name || it.name == dir.slug }
+            PickerSkillItem(
+                key = "dir:${dir.id}",
+                name = known?.name ?: dir.slug.ifBlank { dir.name },
+                title = dir.name,
+                description = dir.repository,
+                installed = known,
+                directory = dir,
+            )
+        }
+    val matches = filteredLocal + remoteItems
+    val hasMoreCatalog = visibleCatalogCount < catalogResults.size || nextCatalogPage != null
+
+    // Trigger infinite scroll load when scrolling near the bottom of the popup
+    if (browsingCatalog && hasMoreCatalog && !catalogFailed && !catalogLoading) {
+        val prefetchIndex = (matches.size - 3).coerceAtLeast(0)
+        LaunchedEffect(prefetchIndex, matches.size, listState) {
+            snapshotFlow {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                lastVisible != null && lastVisible >= prefetchIndex
+            }.first { it }
+            loadNextCatalogBatch()
+        }
     }
 
-    fun installFeaturedSkill(feature: com.jarves.mh.runtime.FeaturedSkill) {
-        if (installingSkillName != null) return
-        installingSkillName = feature.name
+    fun installItem(item: PickerSkillItem) {
+        if (installingSkillKey != null) return
+        installingSkillKey = item.key
         installError = null
         scope.launch {
             try {
-                if (feature.name == REA_SKILL) {
-                    val directory = rea.prepareSkill()
-                    withContext(Dispatchers.IO) {
-                        library.install(directory, feature.url, null)
+                when {
+                    item.featured?.name == REA_SKILL -> {
+                        val directory = rea.prepareSkill()
+                        withContext(Dispatchers.IO) {
+                            library.install(directory, item.featured.url, null)
+                        }
                     }
-                } else {
-                    val staged = withContext(Dispatchers.IO) { library.stageGitHub(feature.url) }
-                    withContext(Dispatchers.IO) {
-                        staged.use { source ->
-                            val target = source.choices.firstOrNull { it.name == feature.name } ?: source.choices.first()
-                            library.install(target, source.source, null)
+                    item.featured != null -> {
+                        val staged = withContext(Dispatchers.IO) { library.stageGitHub(item.featured.url) }
+                        withContext(Dispatchers.IO) {
+                            staged.use { source ->
+                                val target = source.choices.firstOrNull { it.name == item.featured.name } ?: source.choices.first()
+                                library.install(target, source.source, null)
+                            }
+                        }
+                    }
+                    item.directory != null -> {
+                        val dir = item.directory
+                        val staged = withContext(Dispatchers.IO) { library.stageGitHub(dir.githubUrl, dir.slug) }
+                        withContext(Dispatchers.IO) {
+                            staged.use { source ->
+                                val target = source.choices.firstOrNull { it.name == dir.slug || it.name == dir.name } ?: source.choices.first()
+                                library.install(target, source.source, null)
+                            }
                         }
                     }
                 }
                 skills = withContext(Dispatchers.IO) { library.installed() }
                 android.widget.Toast.makeText(
                     context,
-                    "${feature.title}: ${context.getString(R.string.skills_installed)}",
+                    "${item.title}: ${context.getString(R.string.skills_installed)}",
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
             } catch (cancelled: CancellationException) {
@@ -1151,7 +1267,7 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
             } catch (failure: Exception) {
                 installError = failure.localizedMessage ?: context.getString(R.string.skills_failed)
             } finally {
-                installingSkillName = null
+                installingSkillKey = null
             }
         }
     }
@@ -1183,18 +1299,21 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
                     color = MaterialTheme.colorScheme.error,
                 )
                 skills == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                matches.isEmpty() -> Text(
-                    stringResource(if (query.isEmpty()) R.string.skills_empty else R.string.skills_no_matches),
+                matches.isEmpty() && !catalogLoading && !searchLoading -> Text(
+                    stringResource(if (trimmedQuery.isEmpty()) R.string.skills_empty else R.string.skills_no_matches),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                else -> LazyColumn(Modifier.heightIn(max = 260.dp)) {
-                    items(matches, key = { it.name }) { item ->
+                else -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.heightIn(max = 280.dp),
+                ) {
+                    items(matches, key = { it.key }) { item ->
                         val installed = item.installed
                         val isInstalled = installed != null
                         val enabled = installed != null && installed.enabled && (installed.projectId == null || installed.projectId == projectId)
-                        val isInstalling = installingSkillName == item.name
+                        val isInstalling = installingSkillKey == item.key
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1246,7 +1365,7 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            } else if (item.featured != null) {
+                            } else if (item.featured != null || item.directory != null) {
                                 if (isInstalling) {
                                     androidx.compose.material3.CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
@@ -1254,12 +1373,43 @@ internal fun ChatSkillPicker(projectId: String, query: String, onChoose: (String
                                     )
                                 } else {
                                     OutlinedButton(
-                                        enabled = installingSkillName == null,
-                                        onClick = { installFeaturedSkill(item.featured) },
+                                        enabled = installingSkillKey == null,
+                                        onClick = { installItem(item) },
                                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                     ) {
                                         Text(stringResource(R.string.skills_install), style = MaterialTheme.typography.labelSmall)
                                     }
+                                }
+                            }
+                        }
+                    }
+                    if ((browsingCatalog && catalogLoading) || searchLoading) {
+                        item(key = "picker-loading") {
+                            LinearProgressIndicator(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                    } else if (browsingCatalog && catalogFailed) {
+                        item(key = "picker-retry") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    stringResource(R.string.skills_catalog_failed),
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TextButton(onClick = {
+                                    catalogFailed = false
+                                    scope.launch { loadNextCatalogBatch() }
+                                }) {
+                                    Text(stringResource(R.string.action_retry))
                                 }
                             }
                         }
