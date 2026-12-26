@@ -591,7 +591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .getOrDefault(com.jarves.mh.ui.theme.AppThemeMode.DARK),
             languageCode = preferences.languageCode,
             projects = preferences.loadProjects(),
-            savedFolders = preferences.loadSavedFolders(),
+            savedFolders = emptyList(),
             pinnedChatFolders = emptyList(),
             permissionMode = AgentPermissionMode.fromId(preferences.permissionMode),
             githubAuthStatus = GitHubAuthStatus.DISCONNECTED,
@@ -3326,6 +3326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 readOnlyChatId = null,
                 readOnlyMessages = emptyList(),
                 projectChats = chats,
+                savedFolders = preferences.loadSavedFolders(project.id),
                 pinnedChatFolders = preferences.loadPinnedChatFolders(project.id),
                 activeChatId = activeChat.id,
                 messages = msgs,
@@ -5289,9 +5290,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createSavedFolder(name: String) {
+        val project = _state.value.activeProject ?: return
         val normalized = normalizeSavedFolderName(name) ?: return
         val updated = mergeSavedFolders(_state.value.savedFolders, normalized)
-        preferences.saveSavedFolders(updated)
+        preferences.saveSavedFolders(updated, project.id)
         _state.update { it.copy(savedFolders = updated) }
     }
 
@@ -5366,7 +5368,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val savedMsg = _state.value.messages.firstOrNull { it.id == messageId }
             val activeProject = _state.value.activeProject
             if (savedMsg != null && activeProject != null) {
-                writeMessageToProjectFolder(activeProject, "pinned", canonicalFolder ?: "General", savedMsg)
+                deleteMessageFromProjectFolders(activeProject, messageId, listOf("bookmarks/Pin", "pinned"))
+                writeMessageToProjectFolder(activeProject, "bookmarks/Pin", canonicalFolder ?: "General", savedMsg)
+            }
+        }
+    }
+
+    private fun deleteMessageFromProjectFolders(
+        project: Project,
+        messageId: String,
+        bucketPaths: List<String>,
+    ) {
+        val suffix = "-${messageId.take(6)}.md"
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val root = projectWorkspaceRoot(project).canonicalFile
+                var deletedAny = false
+                for (bucket in bucketPaths) {
+                    val bucketDir = File(root, bucket)
+                    if (!bucketDir.exists()) continue
+                    val canonicalBucket = bucketDir.canonicalFile
+                    if (!canonicalBucket.toPath().startsWith(root.toPath())) continue
+                    val toDelete = canonicalBucket.walkBottomUp().filter { f ->
+                        f.isFile && f.name.endsWith(suffix)
+                    }.toList()
+                    toDelete.forEach { file ->
+                        if (file.delete()) deletedAny = true
+                    }
+                    // Prune empty subfolders while keeping top-level bucket structure tidy
+                    canonicalBucket.walkBottomUp().forEach { dir ->
+                        if (dir.isDirectory && dir != canonicalBucket && dir.listFiles().isNullOrEmpty()) {
+                            dir.delete()
+                        }
+                    }
+                    if (canonicalBucket.isDirectory && canonicalBucket != root && canonicalBucket.listFiles().isNullOrEmpty()) {
+                        canonicalBucket.delete()
+                    }
+                }
+                if (deletedAny) refreshProjectFiles()
             }
         }
     }
@@ -5427,7 +5466,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 toastMessage = if (changed) str(R.string.chat_message_unpinned) else state.toastMessage,
             )
         }
-        if (changed) persistMessages()
+        if (changed) {
+            persistMessages()
+            _state.value.activeProject?.let { project ->
+                deleteMessageFromProjectFolders(project, messageId, listOf("bookmarks/Pin", "pinned"))
+            }
+        }
     }
 
     fun saveChatGptApiKey(apiKey: String) {
@@ -5516,30 +5560,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 val root = projectWorkspaceRoot(project).canonicalFile
-                val pinnedRoot = File(root, "pinned").canonicalFile
                 val safeSegments = folderName.split('/')
                     .map { it.trim().replace(Regex("[^A-Za-z0-9._ -]"), "_").trim('.') }
                     .filter { it.isNotBlank() && it != "." && it != ".." }
                 if (safeSegments.isNotEmpty()) {
-                    var targetDir = pinnedRoot
-                    safeSegments.forEach { seg -> targetDir = File(targetDir, seg) }
-                    val canonicalDir = targetDir.canonicalFile
-                    if (canonicalDir != pinnedRoot &&
-                        canonicalDir.toPath().startsWith(pinnedRoot.toPath()) &&
-                        canonicalDir.exists()
-                    ) {
-                        canonicalDir.deleteRecursively()
+                    listOf("bookmarks/Pin", "pinned").forEach { bucket ->
+                        val bucketRoot = File(root, bucket).canonicalFile
+                        var targetDir = bucketRoot
+                        safeSegments.forEach { seg -> targetDir = File(targetDir, seg) }
+                        val canonicalDir = targetDir.canonicalFile
+                        if (canonicalDir != bucketRoot &&
+                            canonicalDir.toPath().startsWith(bucketRoot.toPath()) &&
+                            canonicalDir.exists()
+                        ) {
+                            canonicalDir.deleteRecursively()
+                        }
                     }
+                    refreshProjectFiles()
                 }
             }
         }
     }
 
     fun saveMessageToFolder(messageId: String, folderName: String) {
+        val project = _state.value.activeProject ?: return
         val normalized = normalizeSavedFolderName(folderName) ?: str(R.string.saved_folder_default)
         val updatedFolders = mergeSavedFolders(_state.value.savedFolders, normalized)
         val canonicalFolder = updatedFolders.firstOrNull { it.equals(normalized, ignoreCase = true) } ?: normalized
-        preferences.saveSavedFolders(updatedFolders)
+        preferences.saveSavedFolders(updatedFolders, project.id)
         var changed = false
         _state.update { state ->
             val updatedMessages = state.messages.map { message ->
@@ -5562,7 +5610,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val savedMsg = _state.value.messages.firstOrNull { it.id == messageId }
             val activeProject = _state.value.activeProject
             if (savedMsg != null && activeProject != null) {
-                writeMessageToProjectFolder(activeProject, "bookmarks", canonicalFolder, savedMsg)
+                deleteMessageFromProjectFolders(activeProject, messageId, listOf("bookmarks/Bookmark"))
+                writeMessageToProjectFolder(activeProject, "bookmarks/Bookmark", canonicalFolder, savedMsg)
             }
         }
     }
@@ -5570,6 +5619,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeMessageFromSaved(chatId: String, messageId: String) {
         val current = _state.value
         val project = current.activeProject ?: return
+        deleteMessageFromProjectFolders(project, messageId, listOf("bookmarks/Bookmark", "bookmarks"))
         if (current.activeChatId == chatId) {
             _state.update { state ->
                 state.copy(
@@ -5610,8 +5660,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSavedFolder(folderName: String) {
         val current = _state.value
+        val project = current.activeProject ?: return
         val remaining = current.savedFolders.filterNot { it.equals(folderName, ignoreCase = true) }
-        preferences.saveSavedFolders(remaining)
+        preferences.saveSavedFolders(remaining, project.id)
         val clearedActive = current.messages.map { message ->
             if (message.savedFolder.equals(folderName, ignoreCase = true)) {
                 message.copy(isSaved = false, savedFolder = null)
@@ -5662,6 +5713,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         preferences.saveMessages(project.id, chat.id, updated)
                     }
                 }
+                val root = projectWorkspaceRoot(project).canonicalFile
+                val safeSegments = folderName.split('/')
+                    .map { it.trim().replace(Regex("[^A-Za-z0-9._ -]"), "_").trim('.') }
+                    .filter { it.isNotBlank() && it != "." && it != ".." }
+                if (safeSegments.isNotEmpty()) {
+                    listOf("bookmarks/Bookmark", "bookmarks").forEach { bucket ->
+                        val bucketRoot = File(root, bucket).canonicalFile
+                        var targetDir = bucketRoot
+                        safeSegments.forEach { seg -> targetDir = File(targetDir, seg) }
+                        val canonicalDir = targetDir.canonicalFile
+                        if (canonicalDir != bucketRoot &&
+                            canonicalDir.toPath().startsWith(bucketRoot.toPath()) &&
+                            canonicalDir.exists()
+                        ) {
+                            canonicalDir.deleteRecursively()
+                        }
+                    }
+                    refreshProjectFiles()
+                }
             }
             refreshSavedMessagesInProject()
         }
@@ -5707,7 +5777,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mergeSavedFolders(acc, entry.folderName)
                 }
                 if (mergedFolders != _state.value.savedFolders) {
-                    preferences.saveSavedFolders(mergedFolders)
+                    preferences.saveSavedFolders(mergedFolders, project.id)
                 }
                 _state.update { it.copy(savedFolders = mergedFolders, savedMessagesInProject = collected) }
             }
@@ -5733,6 +5803,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (removed) {
             persistMessages()
+            _state.value.activeProject?.let { project ->
+                deleteMessageFromProjectFolders(project, messageId, listOf("bookmarks/Bookmark", "bookmarks/Pin", "bookmarks", "pinned"))
+            }
             _state.update { it.copy(toastMessage = str(R.string.chat_message_deleted)) }
         }
     }
@@ -7473,7 +7546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val MEMORY_PRESSURE_LOGCAT_LINES = 500
         private const val MEMORY_PRESSURE_TEXT_CHARS = 64 * 1024
         const val LOGCAT_GRANT_COMMAND = "adb shell pm grant com.jarves.mh android.permission.READ_LOGS"
-        private const val MAX_ATTACHMENTS_PER_MESSAGE = 5
+        private const val MAX_ATTACHMENTS_PER_MESSAGE = 500
         private const val MAX_PROCESS_OUTPUT_BYTES = 512 * 1024
         private const val ANTIGRAVITY_MODELS_TIMEOUT_MS = 90_000L
         private const val ANTIGRAVITY_MODELS_MAX_AGE_MS = 24 * 60 * 60_000L

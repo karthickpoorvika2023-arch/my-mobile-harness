@@ -640,8 +640,9 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    fun loadSavedFolders(): List<String> {
-        val raw = preferences.getString("saved_message_folders", "").orEmpty()
+    fun loadSavedFolders(projectId: String? = null): List<String> {
+        val key = if (!projectId.isNullOrBlank()) "saved_message_folders_$projectId" else "saved_message_folders"
+        val raw = preferences.getString(key, "").orEmpty()
         if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
@@ -651,10 +652,11 @@ class AppPreferences(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun saveSavedFolders(folders: List<String>) {
+    fun saveSavedFolders(folders: List<String>, projectId: String? = null) {
+        val key = if (!projectId.isNullOrBlank()) "saved_message_folders_$projectId" else "saved_message_folders"
         val arr = JSONArray()
         folders.map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }.forEach(arr::put)
-        preferences.edit().putString("saved_message_folders", arr.toString()).apply()
+        preferences.edit().putString(key, arr.toString()).apply()
     }
 
     fun loadPinnedChatFolders(projectId: String? = null): List<String> {

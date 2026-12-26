@@ -13,6 +13,7 @@ import android.util.LruCache
 import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
 import android.provider.Settings
@@ -7326,6 +7327,39 @@ private fun ChatTab(
                 }
             }
         }
+        var searchQuery by remember { mutableStateOf("") }
+        var selectedFilterDate by remember { mutableStateOf<LocalDate?>(null) }
+        var showCalendarPicker by remember { mutableStateOf(false) }
+        val availableDates = remember(messages) {
+            messages.map { instantToLocalDate(it.createdAt) }.toSet()
+        }
+        val filteredMessages = remember(messages, searchQuery, selectedFilterDate) {
+            val q = searchQuery.trim()
+            messages.filter { msg ->
+                val dateOk = selectedFilterDate == null || instantToLocalDate(msg.createdAt) == selectedFilterDate
+                val queryOk = q.isEmpty() || msg.text.contains(q, ignoreCase = true) ||
+                    msg.attachments.any { it.displayName.contains(q, ignoreCase = true) }
+                dateOk && queryOk
+            }
+        }
+        if (messages.size > 1) {
+            ChatSearchAndDateBar(
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                selectedDate = selectedFilterDate,
+                onOpenCalendar = { showCalendarPicker = true },
+                onClearDate = { selectedFilterDate = null },
+                matchCount = filteredMessages.size,
+            )
+        }
+        if (showCalendarPicker) {
+            ChatCalendarPickerDialog(
+                availableDates = availableDates,
+                selectedDate = selectedFilterDate,
+                onSelectDate = { picked -> selectedFilterDate = picked },
+                onDismiss = { showCalendarPicker = false },
+            )
+        }
         Box(Modifier.weight(1f)) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -7333,7 +7367,12 @@ private fun ChatTab(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(messages, key = { it.id }) { message ->
+                itemsIndexed(filteredMessages, key = { _, m -> m.id }) { idx, message ->
+                    val currentDate = instantToLocalDate(message.createdAt)
+                    val prevDate = if (idx > 0) instantToLocalDate(filteredMessages[idx - 1].createdAt) else null
+                    if (prevDate == null || prevDate != currentDate) {
+                        ChatDatePill(chatDateBucketLabel(currentDate))
+                    }
                     if (message.workItems.isNotEmpty()) {
                         WorkBlockCard(
                             message = message,
@@ -7638,7 +7677,7 @@ private fun ChatTab(
                         Box {
                             IconButton(
                                 onClick = { attachMenuOpen = true },
-                                enabled = pendingAttachments.size < 5,
+                                enabled = true,
                                 modifier = Modifier.size(38.dp),
                             ) {
                                 Icon(
@@ -7669,7 +7708,7 @@ private fun ChatTab(
 
                         IconButton(
                             onClick = onUploadLocal,
-                            enabled = pendingAttachments.size < 5,
+                            enabled = true,
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
@@ -7733,7 +7772,7 @@ private fun ChatTab(
                         Box {
                             IconButton(
                                 onClick = { micMenuOpen = true },
-                                enabled = pendingAttachments.size < 5,
+                                enabled = true,
                                 modifier = Modifier.size(38.dp),
                             ) {
                                 Icon(
@@ -8553,16 +8592,26 @@ private fun MessageBubble(
     } else {
         message.text
     }
+    val ageTint = chatBubbleAgeColor(chatAgeTier(message.createdAt), message.fromUser)
+    val msgTimestamp = remember(message.createdAt) {
+        SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault()).format(Date(message.createdAt.toEpochMilli()))
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.fromUser) Alignment.End else Alignment.Start,
     ) {
         Surface(
-            color = if (message.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+            color = ageTint,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(if (message.fromUser) .82f else .92f),
         ) {
             Column(Modifier.padding(top = 12.dp)) {
+                Text(
+                    text = msgTimestamp,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 4.dp),
+                )
                 if (displayedText.isNotBlank()) {
                     SelectionContainer {
                         if (message.fromUser) {
