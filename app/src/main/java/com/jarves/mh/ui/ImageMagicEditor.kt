@@ -466,7 +466,7 @@ internal fun MagicFullscreenImageViewer(
 
     val recordPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) {
-            Toast.makeText(context, context.getString(R.string.voice_mic_denied), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, context.getString(R.string.voice_permission_denied), Toast.LENGTH_SHORT).show()
             return@rememberLauncherForActivityResult
         }
         voiceRecorder.start()
