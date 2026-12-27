@@ -300,6 +300,7 @@ internal fun ChatCalendarPickerDialog(
     var pickedYear by remember { mutableIntStateOf((selectedDate ?: today).year) }
     var pickedMonth by remember { mutableIntStateOf((selectedDate ?: today).monthValue) }
     var decadeStart by remember { mutableIntStateOf(((selectedDate ?: today).year / 10) * 10) }
+    var selectedFolderLabel by remember(candidateDate) { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf("day") } // "day" | "month" | "year"
 
     val monthNames = remember {
@@ -599,25 +600,25 @@ internal fun ChatCalendarPickerDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         dateFolders.forEach { label ->
+                            val isFolderSelected = selectedFolderLabel == label
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = orange.copy(alpha = 0.18f),
-                                modifier = Modifier.clickable {
-                                    if (onSelectFolderOnDate != null) {
-                                        onSelectFolderOnDate(candidateDate, label)
-                                        onDismiss()
-                                    } else {
-                                        onSelectDate(candidateDate)
-                                        onDismiss()
-                                    }
-                                },
+                                color = if (isFolderSelected) orange else orange.copy(alpha = 0.18f),
+                                modifier = Modifier
+                                    .then(
+                                        if (isFolderSelected) Modifier.border(1.dp, Color.White, RoundedCornerShape(8.dp))
+                                        else Modifier,
+                                    )
+                                    .clickable {
+                                        selectedFolderLabel = if (isFolderSelected) null else label
+                                    },
                             ) {
                                 Text(
-                                    text = label,
+                                    text = if (isFolderSelected) "✓ $label" else label,
                                     fontSize = 10.sp,
-                                    color = orange,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    color = if (isFolderSelected) Color.Black else orange,
+                                    fontWeight = if (isFolderSelected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
                         }
@@ -644,7 +645,12 @@ internal fun ChatCalendarPickerDialog(
                     shape = RoundedCornerShape(10.dp),
                     color = orange,
                     modifier = Modifier.clickable {
-                        onSelectDate(candidateDate)
+                        val pickedFolder = selectedFolderLabel
+                        if (pickedFolder != null && onSelectFolderOnDate != null) {
+                            onSelectFolderOnDate(candidateDate, pickedFolder)
+                        } else {
+                            onSelectDate(candidateDate)
+                        }
                         onDismiss()
                     },
                 ) {

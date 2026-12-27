@@ -279,6 +279,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -335,6 +338,7 @@ private enum class WorkspaceTab(@StringRes val labelRes: Int, val icon: ImageVec
     CHANGES(R.string.tab_changes, Icons.Default.Code),
     BROWSER(R.string.tab_browser, Icons.Default.Language),
     SKILLS(R.string.tab_skills, Icons.Default.Extension),
+    NOTES(R.string.tab_chat, Icons.Default.EditNote),
 }
 
 @Composable
@@ -4757,7 +4761,10 @@ private fun WorkspaceScreen(
     onCleanAndroid: () -> Unit,
     onInstallAndroidTools: () -> Unit,
 ) {
+    val view = LocalView.current
     val activeChatKey = state.activeProject?.id?.let { p -> state.activeChatId?.let { c -> "$p::$c" } }
+    var showNotebook by remember { mutableStateOf(false) }
+    var showChatSearchBar by remember { mutableStateOf(false) }
     val isRunningInActiveProject = state.activeProject?.id?.let { projectId ->
         state.runningChatKeys.any { it.startsWith("$projectId::") }
     } == true || (state.isRunning && (state.runningProjectId == null || state.runningProjectId == state.activeProject?.id))
@@ -5143,10 +5150,12 @@ private fun WorkspaceScreen(
                         }
                     }
                     val topBarContext = LocalContext.current
-                    var showNotebook by remember { mutableStateOf(false) }
                     if (showNotebook) {
                         NotebookOverlayDialog(
-                            onDismiss = { showNotebook = false },
+                            onDismiss = {
+                                showNotebook = false
+                                if (selectedTab == WorkspaceTab.NOTES) selectedTab = WorkspaceTab.CHAT
+                            },
                             onSendToChat = { text, files ->
                                 if (files.isNotEmpty()) onAddNotebookFiles(files)
                                 if (text.isNotBlank()) {
@@ -5157,12 +5166,19 @@ private fun WorkspaceScreen(
                                     val merged = if (prev.isBlank()) text else "$prev\n$text"
                                     prefs.edit().putString(key, merged).apply()
                                 }
+                                showNotebook = false
                                 selectedTab = WorkspaceTab.CHAT
                             },
                         )
                     }
-                    IconButton(onClick = { showNotebook = true }) {
-                        Icon(Icons.Default.EditNote, contentDescription = "Notebook", tint = PocketOrange)
+                    if (selectedTab == WorkspaceTab.CHAT) {
+                        IconButton(onClick = { showChatSearchBar = !showChatSearchBar }) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "Search messages",
+                                tint = if (showChatSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                     IconButton(onClick = { showSavedFolders = true }) {
                         Icon(Icons.Outlined.BookmarkBorder, stringResource(R.string.saved_folder_view))
@@ -5179,15 +5195,19 @@ private fun WorkspaceScreen(
                     NavigationBarItem(
                         selected = selectedTab == tab,
                         onClick = {
-                            selectedTab = tab
-                            if (tab == WorkspaceTab.FILES) onRefreshFiles()
-                            if (tab == WorkspaceTab.TERMINAL) onTerminalOpened()
+                            if (tab == WorkspaceTab.NOTES) {
+                                showNotebook = true
+                            } else {
+                                selectedTab = tab
+                                if (tab == WorkspaceTab.FILES) onRefreshFiles()
+                                if (tab == WorkspaceTab.TERMINAL) onTerminalOpened()
+                            }
                         },
-                        icon = { Icon(tab.icon, stringResource(tab.labelRes)) },
+                        icon = { Icon(tab.icon, if (tab == WorkspaceTab.NOTES) "Notes" else stringResource(tab.labelRes)) },
                         label = {
                             Text(
-                                stringResource(tab.labelRes),
-                                fontSize = 10.sp,
+                                if (tab == WorkspaceTab.NOTES) "Notes" else stringResource(tab.labelRes),
+                                fontSize = 9.sp,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
@@ -5268,6 +5288,8 @@ private fun WorkspaceScreen(
                         },
                         onRemoveAttachment = onRemoveAttachment,
                         onMoveAttachment = onMoveAttachment,
+                        showSearchBar = showChatSearchBar,
+                        onCloseSearchBar = { showChatSearchBar = false },
                         onOpenAttachment = onOpenAttachment,
                         onCropAttachment = onCropAttachment,
                         onSaveAttachmentCopy = onSaveAttachmentCopy,
@@ -5386,6 +5408,7 @@ private fun WorkspaceScreen(
                     onSkillUninstalled = { name -> if (selectedSkill == name) onClearSkill() },
                     embedded = true,
                 )
+                WorkspaceTab.NOTES -> Unit
             }
         }
     }
@@ -6848,6 +6871,8 @@ private fun ChatTab(
     onRemoveAttachment: (String) -> Unit,
     onMoveAttachment: (String, Int) -> Unit = { _, _ -> },
     onAddNotebookFiles: (List<File>) -> Unit = {},
+    showSearchBar: Boolean = false,
+    onCloseSearchBar: () -> Unit = {},
     onOpenAttachment: (ChatAttachment) -> Unit,
     onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
     onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
@@ -7409,7 +7434,7 @@ private fun ChatTab(
             }
         }
         var activeMatchCursor by remember(searchQuery, matchIndices.size) { mutableStateOf(0) }
-        if (messages.size > 1) {
+        if (messages.size > 1 && (showSearchBar || searchQuery.isNotEmpty() || selectedFilterDate != null)) {
             ChatSearchAndDateBar(
                 searchQuery = searchQuery,
                 onSearchQueryChange = { searchQuery = it },
@@ -7434,6 +7459,13 @@ private fun ChatTab(
                 },
             )
         }
+        var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(highlightedMessageId) {
+            if (highlightedMessageId != null) {
+                delay(2_400)
+                highlightedMessageId = null
+            }
+        }
         if (showCalendarPicker) {
             ChatCalendarPickerDialog(
                 availableDates = availableDates,
@@ -7441,7 +7473,8 @@ private fun ChatTab(
                 folderLabelsByDate = folderLabelsByDate,
                 onSelectDate = { picked -> selectedFilterDate = picked },
                 onSelectFolderOnDate = { date, label ->
-                    selectedFilterDate = date
+                    selectedFilterDate = null
+                    searchQuery = ""
                     val cleanName = label.removePrefix("📌 ").removePrefix("🔖 ").trim()
                     val hitIdx = messages.indexOfFirst { m ->
                         instantToLocalDate(m.createdAt) == date && (
@@ -7450,7 +7483,8 @@ private fun ChatTab(
                             )
                     }
                     if (hitIdx >= 0) {
-                        chatScope.launch { listState.animateScrollToItem(0) }
+                        highlightedMessageId = messages[hitIdx].id
+                        chatScope.launch { listState.animateScrollToItem(hitIdx) }
                     }
                 },
                 onDismiss = { showCalendarPicker = false },
@@ -7469,6 +7503,16 @@ private fun ChatTab(
                     if (prevDate == null || prevDate != currentDate) {
                         ChatDatePill(chatDateBucketLabel(currentDate))
                     }
+                    val isHighlighted = message.id == highlightedMessageId
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isHighlighted) {
+                                    Modifier.border(2.dp, PocketOrange, RoundedCornerShape(20.dp)).padding(2.dp)
+                                } else Modifier,
+                            ),
+                    ) {
                     if (message.workItems.isNotEmpty()) {
                         WorkBlockCard(
                             message = message,
@@ -7509,6 +7553,7 @@ private fun ChatTab(
                             onShare = { shareTargetMessage = message },
                             onDelete = { deleteCandidate = message },
                         )
+                    }
                     }
                 }
                 if (liveProcess.isNotEmpty() || thinkingActive) {
@@ -7660,30 +7705,52 @@ private fun ChatTab(
                             .padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        pendingAttachments.forEachIndexed { attIdx, attachment ->
+                        val haptic = LocalHapticFeedback.current
+                        pendingAttachments.forEachIndexed { _, attachment ->
+                            var isDragging by remember(attachment.id) { mutableStateOf(false) }
                             var dragAccumPx by remember(attachment.id) { mutableStateOf(0f) }
                             Box(
-                                modifier = Modifier.pointerInput(attachment.id, pendingAttachments.size) {
-                                    if (pendingAttachments.size > 1) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = { dragAccumPx = 0f },
-                                            onDragEnd = { dragAccumPx = 0f },
-                                            onDragCancel = { dragAccumPx = 0f },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragAccumPx += dragAmount.x
-                                                val thresholdPx = 68.dp.toPx()
-                                                if (dragAccumPx >= thresholdPx) {
-                                                    onMoveAttachment(attachment.id, 1)
-                                                    dragAccumPx = 0f
-                                                } else if (dragAccumPx <= -thresholdPx) {
-                                                    onMoveAttachment(attachment.id, -1)
-                                                    dragAccumPx = 0f
-                                                }
-                                            },
-                                        )
+                                modifier = Modifier
+                                    .zIndex(if (isDragging) 10f else 0f)
+                                    .graphicsLayer {
+                                        translationX = if (isDragging) dragAccumPx else 0f
+                                        scaleX = if (isDragging) 1.07f else 1f
+                                        scaleY = if (isDragging) 1.07f else 1f
+                                        alpha = if (isDragging) 0.92f else 1f
                                     }
-                                },
+                                    .pointerInput(attachment.id, pendingAttachments.size) {
+                                        if (pendingAttachments.size > 1) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    isDragging = true
+                                                    dragAccumPx = 0f
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onDragEnd = {
+                                                    isDragging = false
+                                                    dragAccumPx = 0f
+                                                },
+                                                onDragCancel = {
+                                                    isDragging = false
+                                                    dragAccumPx = 0f
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragAccumPx += dragAmount.x
+                                                    val thresholdPx = 42.dp.toPx()
+                                                    if (dragAccumPx >= thresholdPx) {
+                                                        onMoveAttachment(attachment.id, 1)
+                                                        dragAccumPx = 0f
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    } else if (dragAccumPx <= -thresholdPx) {
+                                                        onMoveAttachment(attachment.id, -1)
+                                                        dragAccumPx = 0f
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    },
                             ) {
                                 AttachmentChip(
                                     attachment = attachment,
