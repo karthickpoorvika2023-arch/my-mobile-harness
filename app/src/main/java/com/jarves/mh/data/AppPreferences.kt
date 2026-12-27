@@ -677,6 +677,56 @@ class AppPreferences(private val context: Context) {
         preferences.edit().putString(key, arr.toString()).apply()
     }
 
+    fun loadDraftPrompt(projectId: String, chatId: String): String =
+        preferences.getString("draft_prompt_${projectId}_$chatId", "").orEmpty()
+
+    fun saveDraftPrompt(projectId: String, chatId: String, text: String) {
+        val key = "draft_prompt_${projectId}_$chatId"
+        if (text.isEmpty()) {
+            preferences.edit().remove(key).apply()
+        } else {
+            preferences.edit().putString(key, text).apply()
+        }
+    }
+
+    fun loadPendingAttachments(projectId: String, chatId: String): List<ChatAttachment> {
+        val raw = preferences.getString("pending_attachments_${projectId}_$chatId", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val rel = obj.optString("relativePath").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                ChatAttachment(
+                    id = obj.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                    displayName = obj.optString("displayName").ifBlank { File(rel).name },
+                    relativePath = rel,
+                    mimeType = obj.optString("mimeType").ifBlank { "application/octet-stream" },
+                    sizeBytes = obj.optLong("sizeBytes", 0L),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePendingAttachments(projectId: String, chatId: String, attachments: List<ChatAttachment>) {
+        val key = "pending_attachments_${projectId}_$chatId"
+        if (attachments.isEmpty()) {
+            preferences.edit().remove(key).apply()
+            return
+        }
+        val arr = JSONArray()
+        attachments.forEach { att ->
+            arr.put(
+                JSONObject()
+                    .put("id", att.id)
+                    .put("displayName", att.displayName)
+                    .put("relativePath", att.relativePath)
+                    .put("mimeType", att.mimeType)
+                    .put("sizeBytes", att.sizeBytes),
+            )
+        }
+        preferences.edit().putString(key, arr.toString()).apply()
+    }
+
     var permissionMode: String
         get() = preferences.getString("agent_permission_mode", "auto") ?: "auto"
         set(value) {

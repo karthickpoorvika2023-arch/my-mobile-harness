@@ -3360,7 +3360,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 suggestedProjectRoot = suggestedRoot,
                 previewReady = false,
                 previewUrl = null,
-                pendingAttachments = emptyList(),
+                pendingAttachments = preferences.loadPendingAttachments(project.id, activeChat.id).filter { att ->
+                    runCatching { File(projectWorkspaceRoot(project), att.relativePath).isFile }.getOrDefault(false)
+                },
                 androidBuildRunning = false,
                 androidBuildPhase = androidBuild.phase,
                 androidBuildAction = androidBuild.action,
@@ -5098,7 +5100,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     toastMessage = errors.firstOrNull() ?: if (uris.size > remaining) plural(R.plurals.vm_more_files_can_be_added, remaining, remaining) else null,
                 )
             }
-            if (added.isNotEmpty()) refreshProjectFiles()
+            if (added.isNotEmpty()) {
+                persistPendingAttachments()
+                refreshProjectFiles()
+            }
         }
     }
 
@@ -5134,6 +5139,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         toastMessage = str(R.string.voice_attached),
                     )
                 }
+                persistPendingAttachments()
                 refreshProjectFiles()
             }.onFailure { error ->
                 _state.update { it.copy(toastMessage = error.message ?: str(R.string.voice_failed)) }
@@ -5141,11 +5147,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun persistPendingAttachments() {
+        val current = _state.value
+        val projectId = current.activeProject?.id ?: return
+        val chatId = current.activeChatId ?: return
+        preferences.savePendingAttachments(projectId, chatId, current.pendingAttachments)
+    }
+
     fun removePendingAttachment(attachmentId: String) {
         val current = _state.value
         val project = current.activeProject ?: return
         val attachment = current.pendingAttachments.firstOrNull { it.id == attachmentId } ?: return
         _state.update { it.copy(pendingAttachments = it.pendingAttachments.filterNot { item -> item.id == attachmentId }) }
+        persistPendingAttachments()
         viewModelScope.launch(Dispatchers.IO) {
             val root = projectWorkspaceRoot(project)
             val file = File(root, attachment.relativePath).canonicalFile
@@ -6386,6 +6400,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 toastMessage = toastOverride ?: str(R.string.an_follow_up_queued),
             )
         }
+        persistPendingAttachments()
     }
 
     fun steerQueuedFollowUp(id: String) {
@@ -6586,6 +6601,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         touchProject(project.id)
         persistMessages()
+        persistPendingAttachments()
         val history = state.value.messages
         val providerSnapshot = state.value.provider
         if (isAntigravity) {

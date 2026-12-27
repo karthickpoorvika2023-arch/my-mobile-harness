@@ -242,120 +242,164 @@ internal fun ChatSearchAndDateBar(
 }
 
 /**
- * Interactive Year -> Month -> Day calendar dialog highlighting dates that contain messages.
+ * Dark Orange-themed Calendar Dialog matching the requested design:
+ * - Dark card background (#18181B), white text, PocketOrange (#FF9800) accents
+ * - Orange calendar day badge in header showing selected day number
+ * - Month dropdown pill + Year / 10-year decade zoom picker with < / > arrows
+ * - SUN header in orange, dimmed prev/next-month overflow days
+ * - Shows Pin / Bookmark folder badges for the selected date
+ * - Big orange Confirm button
  */
 @Composable
 internal fun ChatCalendarPickerDialog(
     availableDates: Set<LocalDate>,
     selectedDate: LocalDate?,
+    folderLabelsByDate: Map<LocalDate, List<String>> = emptyMap(),
     onSelectDate: (LocalDate?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val today = remember { LocalDate.now() }
-    val initial = selectedDate ?: today
-    var pickedYear by remember { mutableIntStateOf(initial.year) }
-    var pickedMonth by remember { mutableIntStateOf(initial.monthValue) }
-    var mode by remember { mutableStateOf("day") } // "year" | "month" | "day"
+    val orange = Color(0xFFFF9800)
+    val cardBg = Color(0xFF18181B)
+    val pillBg = Color(0xFF27272A)
+    var candidateDate by remember { mutableStateOf(selectedDate ?: today) }
+    var pickedYear by remember { mutableIntStateOf((selectedDate ?: today).year) }
+    var pickedMonth by remember { mutableIntStateOf((selectedDate ?: today).monthValue) }
+    var decadeStart by remember { mutableIntStateOf(((selectedDate ?: today).year / 10) * 10) }
+    var mode by remember { mutableStateOf("day") } // "day" | "month" | "year"
 
-    val yearOptions = remember(availableDates, today) {
-        val years = (availableDates.map { it.year } + listOf(today.year - 2, today.year - 1, today.year, today.year + 1)).toSortedSet()
-        years.toList()
-    }
     val monthNames = remember {
+        listOf(
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December",
+        )
+    }
+    val shortMonths = remember {
         listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = cardBg,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
         title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Jump to Date", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Select Date",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    // Orange calendar badge showing currently highlighted day number
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (mode == "month") MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        color = orange,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = shortMonths[candidateDate.monthValue - 1].uppercase(Locale.US),
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.Black.copy(alpha = 0.8f),
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%02d", candidateDate.dayOfMonth),
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (mode == "month") orange.copy(alpha = 0.25f) else pillBg,
                         modifier = Modifier.clickable { mode = if (mode == "month") "day" else "month" },
                     ) {
                         Text(
-                            monthNames[pickedMonth - 1],
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            text = "${monthNames[pickedMonth - 1]} ▾",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (mode == "month") orange else Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (mode == "year") MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.clickable { mode = if (mode == "year") "day" else "year" },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (mode == "year") orange.copy(alpha = 0.25f) else pillBg,
+                        modifier = Modifier.clickable {
+                            decadeStart = (pickedYear / 10) * 10
+                            mode = if (mode == "year") "day" else "year"
+                        },
                     ) {
                         Text(
-                            pickedYear.toString(),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            text = if (mode == "year") "$decadeStart–${decadeStart + 9} ▾" else "$pickedYear ▾",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (mode == "year") orange else Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
                 }
             }
         },
         text = {
-            when (mode) {
-                "year" -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        yearOptions.forEach { yr ->
-                            val hasAny = availableDates.any { it.year == yr }
-                            val isSel = yr == pickedYear
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.clickable {
-                                    pickedYear = yr
-                                    mode = "month"
-                                },
-                            ) {
-                                Text(
-                                    text = yr.toString(),
-                                    fontSize = 13.sp,
-                                    fontWeight = if (hasAny || isSel) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (mode) {
+                    "year" -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = { decadeStart -= 10 }) {
+                                Text("‹ ${decadeStart - 10}", color = orange, fontSize = 12.sp)
+                            }
+                            Text(
+                                text = "$decadeStart – ${decadeStart + 9}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            TextButton(onClick = { decadeStart += 10 }) {
+                                Text("${decadeStart + 10} ›", color = orange, fontSize = 12.sp)
                             }
                         }
-                    }
-                }
-                "month" -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (row in 0 until 4) {
+                        val years = (decadeStart..decadeStart + 9).toList()
+                        for (row in 0 until 2) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                for (col in 0 until 3) {
-                                    val m = row * 3 + col + 1
-                                    val hasAny = availableDates.any { it.year == pickedYear && it.monthValue == m }
-                                    val isSel = m == pickedMonth
+                                for (col in 0 until 5) {
+                                    val yr = years[row * 5 + col]
+                                    val isSel = yr == pickedYear
+                                    val hasAny = availableDates.any { it.year == yr }
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        color = if (isSel) orange else if (hasAny) orange.copy(alpha = 0.22f) else pillBg,
                                         modifier = Modifier.weight(1f).clickable {
-                                            pickedMonth = m
-                                            mode = "day"
+                                            pickedYear = yr
+                                            candidateDate = candidateDate.withYear(yr)
+                                            mode = "month"
                                         },
                                     ) {
                                         Text(
-                                            text = monthNames[m - 1],
-                                            fontSize = 13.sp,
+                                            text = yr.toString(),
+                                            fontSize = 12.sp,
                                             textAlign = TextAlign.Center,
-                                            fontWeight = if (hasAny || isSel) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = if (isSel || hasAny) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSel) Color.Black else if (hasAny) orange else Color.White,
                                             modifier = Modifier.padding(vertical = 10.dp),
                                         )
                                     }
@@ -363,72 +407,143 @@ internal fun ChatCalendarPickerDialog(
                             }
                         }
                     }
-                }
-                else -> {
-                    val ym = YearMonth.of(pickedYear, pickedMonth)
-                    val firstDow = ym.atDay(1).dayOfWeek.value % 7 // Sun = 0
-                    val daysInMonth = ym.lengthOfMonth()
-                    val totalCells = ((firstDow + daysInMonth + 6) / 7) * 7
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    "month" -> {
+                        for (row in 0 until 4) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                for (col in 0 until 3) {
+                                    val m = row * 3 + col + 1
+                                    val isSel = m == pickedMonth
+                                    val hasAny = availableDates.any { it.year == pickedYear && it.monthValue == m }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isSel) orange else if (hasAny) orange.copy(alpha = 0.22f) else pillBg,
+                                        modifier = Modifier.weight(1f).clickable {
+                                            pickedMonth = m
+                                            val maxDay = YearMonth.of(pickedYear, m).lengthOfMonth()
+                                            candidateDate = LocalDate.of(pickedYear, m, candidateDate.dayOfMonth.coerceAtMost(maxDay))
+                                            mode = "day"
+                                        },
+                                    ) {
+                                        Text(
+                                            text = shortMonths[m - 1],
+                                            fontSize = 13.sp,
+                                            textAlign = TextAlign.Center,
+                                            fontWeight = if (isSel || hasAny) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSel) Color.Black else if (hasAny) orange else Color.White,
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        val ym = YearMonth.of(pickedYear, pickedMonth)
+                        val prevYm = ym.minusMonths(1)
+                        val firstDow = ym.atDay(1).dayOfWeek.value % 7 // Sun = 0
+                        val daysInMonth = ym.lengthOfMonth()
+                        val daysInPrev = prevYm.lengthOfMonth()
+                        val totalCells = ((firstDow + daysInMonth + 6) / 7) * 7
                         Row(Modifier.fillMaxWidth()) {
-                            listOf("S", "M", "T", "W", "T", "F", "S").forEach { d ->
+                            listOf("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT").forEachIndexed { idx, d ->
                                 Text(
-                                    d,
+                                    text = d,
                                     modifier = Modifier.weight(1f),
                                     textAlign = TextAlign.Center,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (idx == 0) orange else Color.White.copy(alpha = 0.72f),
                                 )
                             }
                         }
                         for (week in 0 until totalCells / 7) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                 for (dow in 0 until 7) {
-                                    val dayNum = week * 7 + dow - firstDow + 1
-                                    if (dayNum in 1..daysInMonth) {
-                                        val date = ym.atDay(dayNum)
-                                        val hasMsg = date in availableDates
-                                        val isSel = date == selectedDate
-                                        val isToday = date == today
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .aspectRatio(1f)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    when {
-                                                        isSel -> MaterialTheme.colorScheme.primary
-                                                        hasMsg -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                                        else -> Color.Transparent
-                                                    },
-                                                )
-                                                .then(
-                                                    if (isToday && !isSel) {
-                                                        Modifier.border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                                    } else Modifier,
-                                                )
-                                                .clickable {
-                                                    onSelectDate(date)
-                                                    onDismiss()
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = dayNum.toString(),
-                                                fontSize = 12.sp,
-                                                fontWeight = if (hasMsg || isSel || isToday) FontWeight.Bold else FontWeight.Normal,
-                                                color = when {
-                                                    isSel -> MaterialTheme.colorScheme.onPrimary
-                                                    hasMsg -> MaterialTheme.colorScheme.primary
-                                                    else -> MaterialTheme.colorScheme.onSurface
+                                    val cellIdx = week * 7 + dow
+                                    val dayNum = cellIdx - firstDow + 1
+                                    val inCurrent = dayNum in 1..daysInMonth
+                                    val cellDate = when {
+                                        dayNum < 1 -> prevYm.atDay(daysInPrev + dayNum)
+                                        dayNum > daysInMonth -> ym.plusMonths(1).atDay(dayNum - daysInMonth)
+                                        else -> ym.atDay(dayNum)
+                                    }
+                                    val hasMsg = cellDate in availableDates
+                                    val hasFolders = !folderLabelsByDate[cellDate].isNullOrEmpty()
+                                    val isSel = cellDate == candidateDate
+                                    val isToday = cellDate == today
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                when {
+                                                    isSel -> orange.copy(alpha = 0.25f)
+                                                    hasMsg && inCurrent -> Color.White.copy(alpha = 0.08f)
+                                                    else -> Color.Transparent
                                                 },
                                             )
+                                            .then(
+                                                if (isSel) Modifier.border(1.5.dp, orange, RoundedCornerShape(8.dp))
+                                                else if (isToday) Modifier.border(1.dp, orange.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                                else Modifier,
+                                            )
+                                            .clickable {
+                                                candidateDate = cellDate
+                                                pickedYear = cellDate.year
+                                                pickedMonth = cellDate.monthValue
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = String.format(Locale.US, "%02d", cellDate.dayOfMonth),
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSel || hasMsg) FontWeight.Bold else FontWeight.Normal,
+                                                color = when {
+                                                    !inCurrent -> Color.White.copy(alpha = 0.28f)
+                                                    isSel -> orange
+                                                    dow == 0 -> orange
+                                                    else -> Color.White
+                                                },
+                                            )
+                                            if (hasFolders || hasMsg) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(4.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (hasFolders) orange else Color.White.copy(alpha = 0.55f)),
+                                                )
+                                            }
                                         }
-                                    } else {
-                                        Spacer(Modifier.weight(1f))
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+                // Show Pin / Bookmark folder labels saved on candidateDate
+                val dateFolders = folderLabelsByDate[candidateDate].orEmpty()
+                if (dateFolders.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        dateFolders.forEach { label ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = orange.copy(alpha = 0.18f),
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    color = orange,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                )
                             }
                         }
                     }
@@ -436,13 +551,37 @@ internal fun ChatCalendarPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onSelectDate(null)
-                onDismiss()
-            }) { Text("Show All") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row {
+                    TextButton(onClick = {
+                        onSelectDate(null)
+                        onDismiss()
+                    }) { Text("Show All", color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp) }
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = orange,
+                    modifier = Modifier.clickable {
+                        onSelectDate(candidateDate)
+                        onDismiss()
+                    },
+                ) {
+                    Text(
+                        text = "Confirm",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp),
+                    )
+                }
+            }
         },
     )
 }

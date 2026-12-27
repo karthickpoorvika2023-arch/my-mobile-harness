@@ -6853,6 +6853,23 @@ private fun ChatTab(
 ) {
     val view = LocalView.current
     val promptState = rememberTextFieldState()
+    val draftContext = LocalContext.current
+    val draftPrefs = remember(draftContext) { draftContext.getSharedPreferences("mh_chat_drafts", Context.MODE_PRIVATE) }
+    val draftKey = remember(project?.id) { "draft_${project?.id.orEmpty()}" }
+    LaunchedEffect(draftKey) {
+        val savedDraft = draftPrefs.getString(draftKey, "").orEmpty()
+        if (savedDraft.isNotEmpty() && promptState.text.isEmpty()) {
+            promptState.setTextAndPlaceCursorAtEnd(savedDraft)
+        }
+    }
+    LaunchedEffect(promptState.text.toString(), draftKey) {
+        val currentDraft = promptState.text.toString()
+        if (currentDraft.isEmpty()) {
+            draftPrefs.edit().remove(draftKey).apply()
+        } else {
+            draftPrefs.edit().putString(draftKey, currentDraft).apply()
+        }
+    }
     LaunchedEffect(pendingSharedPrompt) {
         val incoming = pendingSharedPrompt?.trim()
         if (!incoming.isNullOrBlank()) {
@@ -7333,6 +7350,16 @@ private fun ChatTab(
         val availableDates = remember(messages) {
             messages.map { instantToLocalDate(it.createdAt) }.toSet()
         }
+        val folderLabelsByDate = remember(messages) {
+            messages.groupBy { instantToLocalDate(it.createdAt) }.mapValues { (_, dayMsgs) ->
+                buildList {
+                    dayMsgs.forEach { m ->
+                        if (m.isPinned && !m.pinFolder.isNullOrBlank()) add("📌 ${m.pinFolder}")
+                        if (m.isSaved && !m.savedFolder.isNullOrBlank()) add("🔖 ${m.savedFolder}")
+                    }
+                }.distinct()
+            }
+        }
         val filteredMessages = remember(messages, searchQuery, selectedFilterDate) {
             val q = searchQuery.trim()
             messages.filter { msg ->
@@ -7356,6 +7383,7 @@ private fun ChatTab(
             ChatCalendarPickerDialog(
                 availableDates = availableDates,
                 selectedDate = selectedFilterDate,
+                folderLabelsByDate = folderLabelsByDate,
                 onSelectDate = { picked -> selectedFilterDate = picked },
                 onDismiss = { showCalendarPicker = false },
             )
@@ -8593,9 +8621,6 @@ private fun MessageBubble(
         message.text
     }
     val ageTint = chatBubbleAgeColor(chatAgeTier(message.createdAt), message.fromUser)
-    val msgTimestamp = remember(message.createdAt) {
-        SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault()).format(Date(message.createdAt.toEpochMilli()))
-    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.fromUser) Alignment.End else Alignment.Start,
@@ -8606,12 +8631,6 @@ private fun MessageBubble(
             modifier = Modifier.fillMaxWidth(if (message.fromUser) .82f else .92f),
         ) {
             Column(Modifier.padding(top = 12.dp)) {
-                Text(
-                    text = msgTimestamp,
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 4.dp),
-                )
                 if (displayedText.isNotBlank()) {
                     SelectionContainer {
                         if (message.fromUser) {
@@ -8700,6 +8719,9 @@ private fun MessageActionRow(
     }
     val pinFolderLabel = message.pinFolder?.takeIf { message.isPinned && it.isNotBlank() }
     val savedFolderLabel = message.savedFolder?.takeIf { message.isSaved && it.isNotBlank() }
+    val actionTimestamp = remember(message.createdAt) {
+        SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(message.createdAt.toEpochMilli()))
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -8713,6 +8735,15 @@ private fun MessageActionRow(
             horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (alignEnd) {
+                Text(
+                    text = actionTimestamp,
+                    fontSize = 10.sp,
+                    color = muted,
+                    maxLines = 1,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+            }
             IconButton(
                 onClick = {
                     onCopy()
@@ -8805,6 +8836,15 @@ private fun MessageActionRow(
                     contentDescription = stringResource(R.string.action_delete),
                     modifier = Modifier.size(18.dp),
                     tint = if (!readOnly) muted else disabledTint,
+                )
+            }
+            if (!alignEnd) {
+                Text(
+                    text = actionTimestamp,
+                    fontSize = 10.sp,
+                    color = muted,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 6.dp),
                 )
             }
         }
