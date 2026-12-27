@@ -211,6 +211,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -576,6 +577,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onShareWorkspaceFile = viewModel::shareWorkspaceFile,
                 onSaveWorkspaceFileCopy = viewModel::saveWorkspaceFileCopy,
                 onOpenFile = viewModel::openFile,
+                onClearPendingJumpMessage = viewModel::clearPendingJumpMessage,
                 onReviewGitDiff = viewModel::reviewWorkspaceGitDiff,
                 onCloseGitDiff = viewModel::closeWorkspaceGitDiff,
                 onCloseFile = viewModel::closeFile,
@@ -4687,6 +4689,7 @@ private fun WorkspaceScreen(
     onShareWorkspaceFile: (String) -> Unit,
     onSaveWorkspaceFileCopy: (String, Uri) -> Unit,
     onOpenFile: (WorkspaceEntry) -> Unit,
+    onClearPendingJumpMessage: () -> Unit = {},
     onCloseFile: () -> Unit,
     onReviewGitDiff: (String) -> Unit,
     onCloseGitDiff: () -> Unit,
@@ -4799,6 +4802,11 @@ private fun WorkspaceScreen(
     var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.CHAT) }
     val browserController = rememberInAppBrowserController()
     var lastAutoOpenedPreviewUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.pendingJumpMessageId) {
+        if (state.pendingJumpMessageId != null) {
+            selectedTab = WorkspaceTab.CHAT
+        }
+    }
     LaunchedEffect(state.previewReady, state.previewUrl) {
         val previewUrl = state.previewUrl?.trim()?.takeIf { state.previewReady && it.isNotBlank() } ?: return@LaunchedEffect
         if (previewUrl != lastAutoOpenedPreviewUrl) {
@@ -5311,6 +5319,8 @@ private fun WorkspaceScreen(
                             state.activeChatId?.let { chatId -> onRemoveMessageFromSaved(chatId, messageId) }
                         },
                         onOpenSavedFolders = { showSavedFolders = true },
+                        pendingJumpMessageId = state.pendingJumpMessageId,
+                        onClearPendingJumpMessage = onClearPendingJumpMessage,
                         onDeleteMessage = onDeleteMessage,
                         onEditMessage = onEditMessage,
                         onReloadMessage = onReloadMessage,
@@ -6893,6 +6903,8 @@ private fun ChatTab(
     onSaveMessageToFolder: (String, String) -> Unit = { _, _ -> },
     onRemoveMessageFromSaved: (String) -> Unit = {},
     onOpenSavedFolders: () -> Unit = {},
+    pendingJumpMessageId: String? = null,
+    onClearPendingJumpMessage: () -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
     onEditMessage: (String, String) -> Unit = { _, _ -> },
     onReloadMessage: (String) -> Unit = {},
@@ -6916,6 +6928,18 @@ private fun ChatTab(
     readOnlyBlocked: Boolean = false,
     onContinueHere: () -> Unit = {},
 ) {
+    val chatAgeContext = LocalContext.current
+    val chatPrefs = remember(chatAgeContext) { com.jarves.mh.data.AppPreferences(chatAgeContext) }
+    var chatAgePalette by remember {
+        val (t, y, o) = chatPrefs.loadChatAgeColors()
+        mutableStateOf(
+            ChatAgePalette(
+                today = Color(t.toInt()),
+                yesterday = Color(y.toInt()),
+                older = Color(o.toInt()),
+            ),
+        )
+    }
     val view = LocalView.current
     val promptState = rememberTextFieldState()
     val draftContext = LocalContext.current
@@ -7496,6 +7520,17 @@ private fun ChatTab(
             )
         }
         var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(pendingJumpMessageId, messages) {
+            val targetId = pendingJumpMessageId ?: return@LaunchedEffect
+            val hitIdx = messages.indexOfFirst { it.id == targetId }
+            if (hitIdx >= 0) {
+                selectedFilterDate = null
+                searchQuery = ""
+                highlightedMessageId = targetId
+                chatScope.launch { listState.animateScrollToItem(hitIdx) }
+                onClearPendingJumpMessage()
+            }
+        }
         LaunchedEffect(highlightedMessageId) {
             if (highlightedMessageId != null) {
                 delay(2_400)
@@ -7527,6 +7562,7 @@ private fun ChatTab(
             )
         }
         Box(Modifier.weight(1f)) {
+            CompositionLocalProvider(LocalChatAgePalette provides chatAgePalette) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 state = listState,
@@ -7631,6 +7667,14 @@ private fun ChatTab(
                             chatScope.launch { listState.animateScrollToItem(hitIdx) }
                         }
                     },
+                    onPaletteChanged = { updated ->
+                        chatAgePalette = updated
+                        chatPrefs.saveChatAgeColors(
+                            updated.today.toArgb().toLong() and 0xFFFFFFFFL,
+                            updated.yesterday.toArgb().toLong() and 0xFFFFFFFFL,
+                            updated.older.toArgb().toLong() and 0xFFFFFFFFL,
+                        )
+                    },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 6.dp),
@@ -7671,6 +7715,7 @@ private fun ChatTab(
                         )
                     }
                 }
+            }
             }
         }
         if (readOnly) {

@@ -1,8 +1,10 @@
 package com.jarves.mh.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,11 +23,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +65,36 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal enum class ChatAgeTier { TODAY, YESTERDAY, OLDER }
+
+/** User-customizable accent colors for the 3 chat age groups (Today / Yesterday / Older). */
+internal data class ChatAgePalette(
+    val today: Color = Color(0xFF4CAF50),
+    val yesterday: Color = Color(0xFFFFCA28),
+    val older: Color = Color(0xFFF06292),
+) {
+    fun colorFor(tier: ChatAgeTier): Color = when (tier) {
+        ChatAgeTier.TODAY -> today
+        ChatAgeTier.YESTERDAY -> yesterday
+        ChatAgeTier.OLDER -> older
+    }
+}
+
+internal val LocalChatAgePalette = androidx.compose.runtime.compositionLocalOf { ChatAgePalette() }
+
+internal val CHAT_AGE_COLOR_SWATCHES = listOf(
+    Color(0xFF4CAF50), // Green
+    Color(0xFF26A69A), // Teal
+    Color(0xFF00BCD4), // Cyan
+    Color(0xFF2196F3), // Blue
+    Color(0xFF5C6BC0), // Indigo
+    Color(0xFF9C27B0), // Purple
+    Color(0xFFF06292), // Pink
+    Color(0xFFEF5350), // Red
+    Color(0xFFFF7043), // Deep Orange
+    Color(0xFFFF9800), // Orange
+    Color(0xFFFFCA28), // Yellow
+    Color(0xFF9CCC65), // Lime
+)
 
 internal fun instantToLocalDate(instant: Instant): LocalDate =
     instant.atZone(ZoneId.systemDefault()).toLocalDate()
@@ -98,19 +136,27 @@ internal fun chatDateBucketLabel(date: LocalDate, today: LocalDate = LocalDate.n
  */
 @Composable
 internal fun chatBubbleAgeColor(tier: ChatAgeTier, isUser: Boolean): Color {
+    val palette = LocalChatAgePalette.current
+    val accent = palette.colorFor(tier)
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     return if (isDark) {
-        when (tier) {
-            ChatAgeTier.TODAY -> if (isUser) Color(0xFF1F3828) else Color(0xFF182A1E)
-            ChatAgeTier.YESTERDAY -> if (isUser) Color(0xFF363322) else Color(0xFF28261A)
-            ChatAgeTier.OLDER -> if (isUser) Color(0xFF3A252E) else Color(0xFF2B1C23)
-        }
+        val base = Color(0xFF141417)
+        val amount = if (isUser) 0.24f else 0.14f
+        Color(
+            red = base.red + (accent.red - base.red) * amount,
+            green = base.green + (accent.green - base.green) * amount,
+            blue = base.blue + (accent.blue - base.blue) * amount,
+            alpha = 1f,
+        )
     } else {
-        when (tier) {
-            ChatAgeTier.TODAY -> if (isUser) Color(0xFFD8F3DC) else Color(0xFFEBF9EE)
-            ChatAgeTier.YESTERDAY -> if (isUser) Color(0xFFFFF8DC) else Color(0xFFFFFCEF)
-            ChatAgeTier.OLDER -> if (isUser) Color(0xFFFCE4EC) else Color(0xFFFFF0F5)
-        }
+        val base = Color.White
+        val amount = if (isUser) 0.24f else 0.13f
+        Color(
+            red = base.red + (accent.red - base.red) * amount,
+            green = base.green + (accent.green - base.green) * amount,
+            blue = base.blue + (accent.blue - base.blue) * amount,
+            alpha = 1f,
+        )
     }
 }
 
@@ -668,21 +714,37 @@ internal fun ChatCalendarPickerDialog(
 }
 
 /**
- * Compact floating side button showing the 3 message age color dots (Green / Yellow / Pink).
- * Tapping expands a quick jump menu to scroll directly to the start of Today, Yesterday, or Older messages.
+ * Compact floating side button showing the 3 customizable message age color dots.
+ * - Tap to expand jump menu (Today / Yesterday / Older) + "Colors" customizer.
+ * - Long-press to open the color customizer directly.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatAgeColorJumpButton(
     todayCount: Int,
     yesterdayCount: Int,
     olderCount: Int,
     onJumpToTier: (ChatAgeTier) -> Unit,
+    onPaletteChanged: (ChatAgePalette) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val greenDot = Color(0xFF4CAF50)
-    val yellowDot = Color(0xFFFFCA28)
-    val pinkDot = Color(0xFFF06292)
+    var showColorPicker by remember { mutableStateOf(false) }
+    val palette = LocalChatAgePalette.current
+    val todayDot = palette.today
+    val yesterdayDot = palette.yesterday
+    val olderDot = palette.older
+
+    if (showColorPicker) {
+        ChatAgeColorPickerDialog(
+            initial = palette,
+            onSave = { updated ->
+                onPaletteChanged(updated)
+                showColorPicker = false
+            },
+            onDismiss = { showColorPicker = false },
+        )
+    }
 
     Column(
         modifier = modifier,
@@ -701,9 +763,9 @@ internal fun ChatAgeColorJumpButton(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     val items = listOf(
-                        Triple(ChatAgeTier.TODAY, "Today ($todayCount)", greenDot),
-                        Triple(ChatAgeTier.YESTERDAY, "Yesterday ($yesterdayCount)", yellowDot),
-                        Triple(ChatAgeTier.OLDER, "Older ($olderCount)", pinkDot),
+                        Triple(ChatAgeTier.TODAY, "Today ($todayCount)", todayDot),
+                        Triple(ChatAgeTier.YESTERDAY, "Yesterday ($yesterdayCount)", yesterdayDot),
+                        Triple(ChatAgeTier.OLDER, "Older ($olderCount)", olderDot),
                     )
                     items.forEach { (tier, label, dotColor) ->
                         val count = when (tier) {
@@ -737,6 +799,31 @@ internal fun ChatAgeColorJumpButton(
                             )
                         }
                     }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                expanded = false
+                                showColorPicker = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = "Customize colors",
+                            tint = Color(0xFFFFB74D),
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Colors",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFFB74D),
+                        )
+                    }
                 }
             }
         }
@@ -746,16 +833,116 @@ internal fun ChatAgeColorJumpButton(
             shadowElevation = 4.dp,
             modifier = Modifier
                 .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
-                .clickable { expanded = !expanded },
+                .combinedClickable(
+                    onClick = { expanded = !expanded },
+                    onLongClick = {
+                        expanded = false
+                        showColorPicker = true
+                    },
+                ),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(if (todayCount > 0) greenDot else greenDot.copy(alpha = 0.25f)))
-                Box(Modifier.size(8.dp).clip(CircleShape).background(if (yesterdayCount > 0) yellowDot else yellowDot.copy(alpha = 0.25f)))
-                Box(Modifier.size(8.dp).clip(CircleShape).background(if (olderCount > 0) pinkDot else pinkDot.copy(alpha = 0.25f)))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (todayCount > 0) todayDot else todayDot.copy(alpha = 0.25f)))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (yesterdayCount > 0) yesterdayDot else yesterdayDot.copy(alpha = 0.25f)))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (olderCount > 0) olderDot else olderDot.copy(alpha = 0.25f)))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChatAgeColorPickerDialog(
+    initial: ChatAgePalette,
+    onSave: (ChatAgePalette) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var todayColor by remember { mutableStateOf(initial.today) }
+    var yesterdayColor by remember { mutableStateOf(initial.yesterday) }
+    var olderColor by remember { mutableStateOf(initial.older) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF18181B),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Palette, null, tint = Color(0xFFFFB74D), modifier = Modifier.size(20.dp))
+                Text("Chat Age Colors", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                AgeColorSwatchRow("Today (இன்று)", todayColor) { todayColor = it }
+                AgeColorSwatchRow("Yesterday (நேற்று)", yesterdayColor) { yesterdayColor = it }
+                AgeColorSwatchRow("Older (பழையது)", olderColor) { olderColor = it }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = {
+                        val defaults = ChatAgePalette()
+                        todayColor = defaults.today
+                        yesterdayColor = defaults.yesterday
+                        olderColor = defaults.older
+                    },
+                ) {
+                    Text("Reset", color = Color(0xFFFFB74D))
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = Color.White.copy(alpha = 0.7f))
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(ChatAgePalette(today = todayColor, yesterday = yesterdayColor, older = olderColor)) },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9800), contentColor = Color(0xFF1F1105)),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("Save", fontWeight = FontWeight.Bold)
+            }
+        },
+    )
+}
+
+@Composable
+private fun AgeColorSwatchRow(
+    label: String,
+    selected: Color,
+    onSelect: (Color) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(selected))
+            Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CHAT_AGE_COLOR_SWATCHES.forEach { swatch ->
+                val isSelected = swatch.toArgb() == selected.toArgb()
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(swatch)
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.25f),
+                            shape = CircleShape,
+                        )
+                        .clickable { onSelect(swatch) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Icon(Icons.Default.Check, null, tint = Color.Black, modifier = Modifier.size(15.dp))
+                    }
+                }
             }
         }
     }

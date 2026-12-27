@@ -452,6 +452,7 @@ data class AppUiState(
     val androidBuildApkPath: String? = null,
     val androidBuildApkSizeBytes: Long? = null,
     val androidBuildRecentDurationsMillis: List<Long> = emptyList(),
+    val pendingJumpMessageId: String? = null,
     val androidApkInfo: AndroidApkInfo? = null,
     val androidHealthChecks: List<AndroidHealthCheck> = emptyList(),
     val androidHealthRunning: Boolean = false,
@@ -4586,6 +4587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(filesLoading = true, workspaceGitStatus = emptyMap()) }
         viewModelScope.launch {
             val (entries, suggestedRoot, androidProjectDetected) = withContext(Dispatchers.IO) {
+                syncProjectChatMediaFolders(project)
                 Triple(
                     readWorkspaceDirectory(project, ""),
                     if (project.rootPath.isBlank()) detectNestedProjectRoot(project) else null,
@@ -4668,9 +4670,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearPendingJumpMessage() {
+        _state.update { it.copy(pendingJumpMessageId = null) }
+    }
+
+    private fun chatMediaSubfolder(displayName: String, mimeType: String): String? {
+        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val mime = mimeType.lowercase(Locale.ROOT)
+        return when {
+            mime.startsWith("audio/") || ext in setOf("m4a", "mp3", "wav", "ogg", "aac", "opus", "amr") -> "Voice"
+            mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic") -> "Images"
+            mime.startsWith("video/") || ext in setOf("mp4", "mov", "mkv", "webm", "3gp", "avi") -> "Videos"
+            else -> null
+        }
+    }
+
+    /**
+     * Ensures every project (new or existing) has Chat/Voice, Chat/Images, and Chat/Videos
+     * populated from chat attachments, plus Chat/.media_index.json for jumping back to the exact message.
+     */
+    private fun syncProjectChatMediaFolders(project: Project) {
+        runCatching {
+            val root = projectWorkspaceRoot(project)
+            val chatDir = File(root, "Chat").apply { mkdirs() }
+            File(chatDir, "Voice").mkdirs()
+            File(chatDir, "Images").mkdirs()
+            File(chatDir, "Videos").mkdirs()
+
+            val indexObj = org.json.JSONObject()
+            val chats = preferences.loadProjectChats(project.id)
+            chats.forEach { chat ->
+                val msgs = preferences.loadMessages(project.id, chat.id)
+                msgs.forEach { msg ->
+                    msg.attachments.forEach { att ->
+                        val subfolder = chatMediaSubfolder(att.displayName, att.mimeType) ?: return@forEach
+                        val src = File(root, att.relativePath)
+                        if (!src.isFile) return@forEach
+                        val safeName = sanitizeAttachmentName(att.displayName)
+                        val destDir = File(chatDir, subfolder).apply { mkdirs() }
+                        val dest = File(destDir, safeName)
+                        if (!dest.isFile || dest.length() != src.length()) {
+                            runCatching { src.copyTo(dest, overwrite = true) }
+                        }
+                        val relPath = "Chat/$subfolder/$safeName"
+                        indexObj.put(
+                            relPath,
+                            org.json.JSONObject()
+                                .put("chatId", chat.id)
+                                .put("messageId", msg.id)
+                                .put("displayName", att.displayName)
+                                .put("createdAt", msg.createdAt.toEpochMilli()),
+                        )
+                    }
+                }
+            }
+            File(chatDir, ".media_index.json").writeText(indexObj.toString())
+        }
+    }
+
+    private fun lookupChatMediaJumpTarget(project: Project, relativePath: String): Pair<String, String>? {
+        val normalized = relativePath.replace('\\', '/').trimStart('/')
+        if (!normalized.startsWith("Chat/")) return null
+        return runCatching {
+            val indexFile = File(projectWorkspaceRoot(project), "Chat/.media_index.json")
+            if (!indexFile.isFile) return null
+            val obj = org.json.JSONObject(indexFile.readText())
+            val entry = obj.optJSONObject(normalized) ?: return null
+            val chatId = entry.optString("chatId").takeIf(String::isNotBlank) ?: return null
+            val messageId = entry.optString("messageId").takeIf(String::isNotBlank) ?: return null
+            chatId to messageId
+        }.getOrNull()
+    }
+
     fun openFile(entry: WorkspaceEntry) {
         if (entry.isDirectory) return
         val project = _state.value.activeProject ?: return
+        // Tapping a voice/image/video inside Chat/{Voice,Images,Videos} jumps straight to that message in Chat!
+        lookupChatMediaJumpTarget(project, entry.path)?.let { (chatId, messageId) ->
+            if (_state.value.activeChatId != chatId) {
+                switchChat(chatId)
+            }
+            _state.update {
+                it.copy(
+                    pendingJumpMessageId = messageId,
+                    toastMessage = "சாட் மெசேஜுக்குச் செல்கிறது…",
+                )
+            }
+            return
+        }
         _state.update { it.copy(openedFile = OpenedFileState(path = entry.path)) }
         loadOpenedFile(project, entry.path)
     }
@@ -6810,6 +6897,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         touchProject(project.id)
         persistMessages()
+        if (attachments.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) { syncProjectChatMediaFolders(project) }
+        }
         if (!preservePendingAttachments) persistPendingAttachments()
         val history = state.value.messages
         val providerSnapshot = state.value.provider

@@ -803,6 +803,20 @@ class AppPreferences(private val context: Context) {
             preferences.edit().putString("agent_permission_mode", value).apply()
         }
 
+    fun loadChatAgeColors(): Triple<Long, Long, Long> = Triple(
+        preferences.getLong("chat_age_today_color", 0xFF4CAF50L),
+        preferences.getLong("chat_age_yesterday_color", 0xFFFFCA28L),
+        preferences.getLong("chat_age_older_color", 0xFFF06292L),
+    )
+
+    fun saveChatAgeColors(todayArgb: Long, yesterdayArgb: Long, olderArgb: Long) {
+        preferences.edit()
+            .putLong("chat_age_today_color", todayArgb)
+            .putLong("chat_age_yesterday_color", yesterdayArgb)
+            .putLong("chat_age_older_color", olderArgb)
+            .apply()
+    }
+
     private fun String.toChatTitle(): String {
         val clean = replace(Regex("\\s+"), " ").trim()
         return if (clean.length <= 42) clean else clean.take(39).trimEnd() + "…"
