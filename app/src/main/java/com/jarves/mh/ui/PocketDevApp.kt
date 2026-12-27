@@ -283,6 +283,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -7439,6 +7440,19 @@ private fun ChatTab(
                 selectedDate = selectedFilterDate,
                 folderLabelsByDate = folderLabelsByDate,
                 onSelectDate = { picked -> selectedFilterDate = picked },
+                onSelectFolderOnDate = { date, label ->
+                    selectedFilterDate = date
+                    val cleanName = label.removePrefix("📌 ").removePrefix("🔖 ").trim()
+                    val hitIdx = messages.indexOfFirst { m ->
+                        instantToLocalDate(m.createdAt) == date && (
+                            (m.isPinned && m.pinFolder.equals(cleanName, ignoreCase = true)) ||
+                                (m.isSaved && m.savedFolder.equals(cleanName, ignoreCase = true))
+                            )
+                    }
+                    if (hitIdx >= 0) {
+                        chatScope.launch { listState.animateScrollToItem(0) }
+                    }
+                },
                 onDismiss = { showCalendarPicker = false },
             )
         }
@@ -7647,7 +7661,30 @@ private fun ChatTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         pendingAttachments.forEachIndexed { attIdx, attachment ->
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            var dragAccumPx by remember(attachment.id) { mutableStateOf(0f) }
+                            Box(
+                                modifier = Modifier.pointerInput(attachment.id, pendingAttachments.size) {
+                                    if (pendingAttachments.size > 1) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { dragAccumPx = 0f },
+                                            onDragEnd = { dragAccumPx = 0f },
+                                            onDragCancel = { dragAccumPx = 0f },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragAccumPx += dragAmount.x
+                                                val thresholdPx = 68.dp.toPx()
+                                                if (dragAccumPx >= thresholdPx) {
+                                                    onMoveAttachment(attachment.id, 1)
+                                                    dragAccumPx = 0f
+                                                } else if (dragAccumPx <= -thresholdPx) {
+                                                    onMoveAttachment(attachment.id, -1)
+                                                    dragAccumPx = 0f
+                                                }
+                                            },
+                                        )
+                                    }
+                                },
+                            ) {
                                 AttachmentChip(
                                     attachment = attachment,
                                     project = project,
@@ -7663,27 +7700,6 @@ private fun ChatTab(
                                     },
                                     onRemove = { onRemoveAttachment(attachment.id) },
                                 )
-                                if (pendingAttachments.size > 1) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                            contentDescription = "Move left",
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clickable(enabled = attIdx > 0) { onMoveAttachment(attachment.id, -1) },
-                                            tint = if (attIdx > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                        )
-                                        Text("${attIdx + 1}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = "Move right",
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clickable(enabled = attIdx < pendingAttachments.lastIndex) { onMoveAttachment(attachment.id, 1) },
-                                            tint = if (attIdx < pendingAttachments.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                        )
-                                    }
-                                }
                             }
                         }
                     }

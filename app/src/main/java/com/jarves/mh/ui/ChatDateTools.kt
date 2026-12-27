@@ -289,6 +289,7 @@ internal fun ChatCalendarPickerDialog(
     selectedDate: LocalDate?,
     folderLabelsByDate: Map<LocalDate, List<String>> = emptyMap(),
     onSelectDate: (LocalDate?) -> Unit,
+    onSelectFolderOnDate: ((LocalDate, String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val today = remember { LocalDate.now() }
@@ -329,27 +330,59 @@ internal fun ChatCalendarPickerDialog(
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
-                    // Orange calendar badge showing currently highlighted day number
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = orange,
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    // Desk-calendar orange badge with top binder rings + DEC 2026 + large day number
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.padding(bottom = 0.dp),
                         ) {
-                            Text(
-                                text = shortMonths[candidateDate.monthValue - 1].uppercase(Locale.US),
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.Black.copy(alpha = 0.8f),
+                            Box(
+                                modifier = Modifier
+                                    .width(5.dp)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(Color(0xFFE65100)),
                             )
-                            Text(
-                                text = String.format(Locale.US, "%02d", candidateDate.dayOfMonth),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
+                            Box(
+                                modifier = Modifier
+                                    .width(5.dp)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(Color(0xFFE65100)),
                             )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = orange,
+                            shadowElevation = 4.dp,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .background(Color(0xFFF57C00))
+                                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "${shortMonths[candidateDate.monthValue - 1].uppercase(Locale.US)} ${candidateDate.year}",
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                    )
+                                }
+                                Text(
+                                    text = String.format(Locale.US, "%02d", candidateDate.dayOfMonth),
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(52.dp)
+                                        .height(4.dp)
+                                        .background(Color(0xFFE65100)),
+                                )
+                            }
                         }
                     }
                 }
@@ -569,6 +602,15 @@ internal fun ChatCalendarPickerDialog(
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = orange.copy(alpha = 0.18f),
+                                modifier = Modifier.clickable {
+                                    if (onSelectFolderOnDate != null) {
+                                        onSelectFolderOnDate(candidateDate, label)
+                                        onDismiss()
+                                    } else {
+                                        onSelectDate(candidateDate)
+                                        onDismiss()
+                                    }
+                                },
                             ) {
                                 Text(
                                     text = label,

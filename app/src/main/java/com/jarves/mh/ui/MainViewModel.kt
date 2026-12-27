@@ -5914,7 +5914,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val continuePrompt =
                 "Continue exactly from where you stopped without repeating what you already wrote. " +
                     "End of previous output:\n\n$tail"
-            startPrompt(project, continuePrompt, emptyList(), selectedSkill = null)
+            startPrompt(
+                project,
+                continuePrompt,
+                emptyList(),
+                selectedSkill = null,
+                alreadyAddedToTranscript = true,
+                preservePendingAttachments = true,
+            )
             return
         }
         val root = projectWorkspaceRoot(project).canonicalFile
@@ -5929,7 +5936,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(toastMessage = str(R.string.chat_reload_unavailable)) }
             return
         }
-        startPrompt(project, promptText, existingAttachments, selectedSkill = null)
+        startPrompt(
+            project,
+            promptText,
+            existingAttachments,
+            selectedSkill = null,
+            alreadyAddedToTranscript = true,
+            preservePendingAttachments = true,
+        )
     }
 
     fun consumePendingSharedPrompt() {
@@ -6495,6 +6509,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         selectedSkill: String?,
         targetChatId: String? = null,
         alreadyAddedToTranscript: Boolean = false,
+        preservePendingAttachments: Boolean = false,
     ) {
         val effectiveChatId = targetChatId ?: _state.value.activeChatId ?: return
         val runKey = chatKey(project.id, effectiveChatId)
@@ -6634,7 +6649,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             it.copy(
                 messages = updatedMessages,
-                pendingAttachments = emptyList(),
+                pendingAttachments = if (preservePendingAttachments) it.pendingAttachments else emptyList(),
                 isRunning = true,
                 runningChatId = effectiveChatId,
                 runningProjectId = project.id,
@@ -6654,7 +6669,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         touchProject(project.id)
         persistMessages()
-        persistPendingAttachments()
+        if (!preservePendingAttachments) persistPendingAttachments()
         val history = state.value.messages
         val providerSnapshot = state.value.provider
         if (isAntigravity) {
