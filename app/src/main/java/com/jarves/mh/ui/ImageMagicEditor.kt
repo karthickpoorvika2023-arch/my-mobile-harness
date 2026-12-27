@@ -61,7 +61,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Undo
@@ -450,6 +449,7 @@ internal fun MagicFullscreenImageViewer(
     var refImagePreview by remember { mutableStateOf<ImageBitmap?>(null) }
     var refMenuOpen by remember { mutableStateOf(false) }
     var showPinterestPicker by remember { mutableStateOf(false) }
+    var refBrowserSite by remember { mutableStateOf(RefBrowserSite.PINTEREST) }
     var isExporting by remember { mutableStateOf(false) }
 
     // Dual voice mode (matches ChatGPT tab: Record audio note OR Dictate text)
@@ -525,6 +525,9 @@ internal fun MagicFullscreenImageViewer(
         maskHistory = (maskHistory + listOf(mask)).takeLast(12)
         mask = next
         overlayVersion++
+        val nowHasSelection = countSelectedPixels(next) > 0
+        // Auto-open the Generate prompt/chat bar right after selecting an area.
+        showGenerateBar = nowHasSelection
     }
 
     fun triggerVoiceRecordToggle() {
@@ -614,7 +617,8 @@ internal fun MagicFullscreenImageViewer(
     }
 
     if (showPinterestPicker) {
-        PinterestImagePickerDialog(
+        ReferenceWebImagePickerDialog(
+            site = refBrowserSite,
             initialQuery = editPrompt.trim().ifBlank { label.substringBeforeLast('.').replace('_', ' ') },
             onImagePicked = { file, bmp, sourceUrl ->
                 refImageFile = file
@@ -964,7 +968,11 @@ internal fun MagicFullscreenImageViewer(
                                                         contentScale = ContentScale.Crop,
                                                     )
                                                     Text(
-                                                        if (refImageUrl != null) "Pinterest ref" else "Image ref",
+                                                        when {
+                                                            refImageUrl?.contains("behance", true) == true -> "Behance ref"
+                                                            refImageUrl != null -> "Pinterest ref"
+                                                            else -> "Image ref"
+                                                        },
                                                         color = Color.White,
                                                         fontSize = 11.sp,
                                                     )
@@ -1013,9 +1021,9 @@ internal fun MagicFullscreenImageViewer(
                                     onValueChange = { editPrompt = it },
                                     placeholder = {
                                         Text(
-                                            "e.g. replace raita with gulab jamun…",
-                                            color = Color.White.copy(alpha = 0.45f),
-                                            fontSize = 13.sp,
+                                            "என்ன மாற்றணும்? (e.g. replace with banana leaf…)",
+                                            color = Color.White.copy(alpha = 0.5f),
+                                            fontSize = 12.sp,
                                         )
                                     },
                                     singleLine = false,
@@ -1104,7 +1112,7 @@ internal fun MagicFullscreenImageViewer(
                                             onDismissRequest = { refMenuOpen = false },
                                         ) {
                                             DropdownMenuItem(
-                                                text = { Text("Upload image from device") },
+                                                text = { Text("Upload image / screenshot") },
                                                 leadingIcon = { Icon(Icons.Default.Image, null) },
                                                 onClick = {
                                                     refMenuOpen = false
@@ -1116,6 +1124,16 @@ internal fun MagicFullscreenImageViewer(
                                                 leadingIcon = { Icon(Icons.Default.Search, null) },
                                                 onClick = {
                                                     refMenuOpen = false
+                                                    refBrowserSite = RefBrowserSite.PINTEREST
+                                                    showPinterestPicker = true
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Browse Behance") },
+                                                leadingIcon = { Icon(Icons.Default.Search, null) },
+                                                onClick = {
+                                                    refMenuOpen = false
+                                                    refBrowserSite = RefBrowserSite.BEHANCE
                                                     showPinterestPicker = true
                                                 },
                                             )
@@ -1151,7 +1169,24 @@ internal fun MagicFullscreenImageViewer(
                         }
                     }
 
-                    // Primary bottom Photoshop-style tool dock
+                    // Re-open pill when user manually collapsed the Generate bar while selection exists
+                    AnimatedVisibility(visible = hasSelection && !showGenerateBar) {
+                        Button(
+                            onClick = { showGenerateBar = true },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFF9800),
+                                contentColor = Color(0xFF1F1105),
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(42.dp),
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Generate / Replace selected area", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    // Primary bottom Photoshop-style tool dock (non-scrolling — all buttons always visible!)
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = Color(0xE618181A),
@@ -1161,42 +1196,44 @@ internal fun MagicFullscreenImageViewer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             MagicToolChip(
                                 icon = Icons.Default.AutoFixHigh,
                                 label = "Magic",
                                 selected = activeTool == MagicSelectionTool.MAGIC_WAND,
+                                modifier = Modifier.weight(1f),
                                 onClick = {
                                     activeTool = if (activeTool == MagicSelectionTool.MAGIC_WAND) {
                                         MagicSelectionTool.NONE
                                     } else {
                                         MagicSelectionTool.MAGIC_WAND
                                     }
-                                    showGenerateBar = false
+                                    if (!hasSelection) showGenerateBar = false
                                 },
                             )
                             MagicToolChip(
                                 icon = Icons.Default.CropFree,
                                 label = "Object",
                                 selected = activeTool == MagicSelectionTool.OBJECT_SELECT,
+                                modifier = Modifier.weight(1f),
                                 onClick = {
                                     activeTool = if (activeTool == MagicSelectionTool.OBJECT_SELECT) {
                                         MagicSelectionTool.NONE
                                     } else {
                                         MagicSelectionTool.OBJECT_SELECT
                                     }
-                                    showGenerateBar = false
+                                    if (!hasSelection) showGenerateBar = false
                                 },
                             )
                             if (hasSelection) {
                                 MagicToolChip(
                                     icon = Icons.Default.Brush,
-                                    label = "+",
+                                    label = "Add",
                                     selected = activeTool == MagicSelectionTool.BRUSH_ADD,
+                                    modifier = Modifier.weight(1f),
                                     onClick = {
                                         activeTool = if (activeTool == MagicSelectionTool.BRUSH_ADD) {
                                             MagicSelectionTool.NONE
@@ -1205,10 +1242,9 @@ internal fun MagicFullscreenImageViewer(
                                         }
                                     },
                                 )
-                                MagicToolChip(
-                                    icon = Icons.Default.Remove,
-                                    label = "−",
+                                EraserToolChip(
                                     selected = activeTool == MagicSelectionTool.BRUSH_ERASE,
+                                    modifier = Modifier.weight(1f),
                                     onClick = {
                                         activeTool = if (activeTool == MagicSelectionTool.BRUSH_ERASE) {
                                             MagicSelectionTool.NONE
@@ -1221,25 +1257,12 @@ internal fun MagicFullscreenImageViewer(
                                     icon = Icons.Default.DeleteSweep,
                                     label = "Clear",
                                     selected = false,
+                                    modifier = Modifier.weight(1f),
                                     onClick = {
                                         pushMask(null)
                                         showGenerateBar = false
                                     },
                                 )
-                                Button(
-                                    onClick = { showGenerateBar = !showGenerateBar },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFFFF9800),
-                                        contentColor = Color(0xFF1F1105),
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    modifier = Modifier.height(38.dp),
-                                ) {
-                                    Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Generate", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
                             }
                         }
                     }
@@ -1249,50 +1272,124 @@ internal fun MagicFullscreenImageViewer(
     }
 }
 
+private enum class RefBrowserSite(val label: String, val homeUrl: String) {
+    PINTEREST("Pinterest", "https://www.pinterest.com/"),
+    BEHANCE("Behance", "https://www.behance.net/"),
+}
+
 @Composable
 private fun MagicToolChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (selected) Color(0x33FF9800) else Color.White.copy(alpha = 0.08f),
         border = if (selected) BorderStroke(1.dp, Color(0xFFFF9800)) else null,
-        modifier = Modifier
-            .height(38.dp)
+        modifier = modifier
+            .height(50.dp)
             .clickable(onClick = onClick),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (selected) Color(0xFFFFB74D) else Color.White,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(18.dp),
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = label,
                 color = if (selected) Color(0xFFFFB74D) else Color.White,
-                fontSize = 12.sp,
+                fontSize = 10.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Custom Photoshop-style angled Eraser icon chip (replaces the confusing "− −"). */
+@Composable
+private fun EraserToolChip(
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val tint = if (selected) Color(0xFFFFB74D) else Color.White
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) Color(0x33FF9800) else Color.White.copy(alpha = 0.08f),
+        border = if (selected) BorderStroke(1.dp, Color(0xFFFF9800)) else null,
+        modifier = modifier
+            .height(50.dp)
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Canvas(modifier = Modifier.size(18.dp)) {
+                val w = size.width
+                val h = size.height
+                // Angled rubber eraser body (top-right filled + bottom-left outlined)
+                val body = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.56f, h * 0.14f)
+                    lineTo(w * 0.88f, h * 0.46f)
+                    lineTo(w * 0.46f, h * 0.86f)
+                    lineTo(w * 0.18f, h * 0.86f)
+                    lineTo(w * 0.08f, h * 0.72f)
+                    close()
+                }
+                drawPath(path = body, color = tint, style = Stroke(width = 1.9f))
+                val tip = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.56f, h * 0.14f)
+                    lineTo(w * 0.88f, h * 0.46f)
+                    lineTo(w * 0.62f, h * 0.70f)
+                    lineTo(w * 0.30f, h * 0.38f)
+                    close()
+                }
+                drawPath(path = tip, color = tint)
+                // Ground erase baseline
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.16f, h * 0.87f),
+                    end = Offset(w * 0.90f, h * 0.87f),
+                    strokeWidth = 1.9f,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Erase",
+                color = tint,
+                fontSize = 10.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
 /**
- * In-app Pinterest browser picker:
- * - Long-press any pin image to attach it directly as the generative replacement reference.
- * - Or tap "Paste URL" to download and attach a copied image link from Pinterest.
+ * In-app Pinterest & Behance browser picker:
+ * - Toggle between Pinterest and Behance with one tap.
+ * - Long-press any image to attach it directly as the generative replacement reference.
+ * - Or tap "Paste URL" to download and attach a copied image link (or upload a screenshot via Gallery).
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun PinterestImagePickerDialog(
+private fun ReferenceWebImagePickerDialog(
+    site: RefBrowserSite,
     initialQuery: String,
     onImagePicked: (File, ImageBitmap, String) -> Unit,
     onDismiss: () -> Unit,
@@ -1300,17 +1397,20 @@ private fun PinterestImagePickerDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    var activeSite by remember { mutableStateOf(site) }
     var searchQuery by remember { mutableStateOf(initialQuery) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pendingImageUrl by remember { mutableStateOf<String?>(null) }
     var isDownloading by remember { mutableStateOf(false) }
 
-    fun pinterestSearchUrl(q: String): String {
+    fun searchUrl(target: RefBrowserSite, q: String): String {
         val trimmed = q.trim()
-        return if (trimmed.isEmpty()) {
-            "https://www.pinterest.com/"
-        } else {
-            "https://www.pinterest.com/search/pins/?q=${URLEncoder.encode(trimmed, "UTF-8")}"
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        return when (target) {
+            RefBrowserSite.PINTEREST -> if (trimmed.isEmpty()) target.homeUrl
+            else "https://www.pinterest.com/search/pins/?q=$encoded"
+            RefBrowserSite.BEHANCE -> if (trimmed.isEmpty()) target.homeUrl
+            else "https://www.behance.net/search/projects?search=$encoded"
         }
     }
 
@@ -1362,7 +1462,7 @@ private fun PinterestImagePickerDialog(
     pendingImageUrl?.let { url ->
         AlertDialog(
             onDismissRequest = { pendingImageUrl = null },
-            title = { Text("Use this Pinterest image?") },
+            title = { Text("Use this ${activeSite.label} image?") },
             text = {
                 Text(
                     "This image will be attached as the replacement reference for your selected region.",
@@ -1402,20 +1502,48 @@ private fun PinterestImagePickerDialog(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search Pinterest…", fontSize = 12.sp) },
+                        placeholder = { Text("Search ${activeSite.label}…", fontSize = 12.sp) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
-                            onSearch = { webViewRef?.loadUrl(pinterestSearchUrl(searchQuery)) },
+                            onSearch = { webViewRef?.loadUrl(searchUrl(activeSite, searchQuery)) },
                         ),
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                     )
-                    IconButton(onClick = { webViewRef?.loadUrl(pinterestSearchUrl(searchQuery)) }) {
+                    IconButton(onClick = { webViewRef?.loadUrl(searchUrl(activeSite, searchQuery)) }) {
                         Icon(Icons.Default.Search, contentDescription = "Search", tint = Color(0xFFFFB74D))
                     }
                     IconButton(onClick = { webViewRef?.reload() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = Color.White)
+                    }
+                }
+                // One-tap switcher between Pinterest and Behance
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RefBrowserSite.entries.forEach { entry ->
+                        val isActive = activeSite == entry
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isActive) Color(0x33FF9800) else Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, if (isActive) Color(0xFFFF9800) else Color.Transparent),
+                            modifier = Modifier.clickable {
+                                activeSite = entry
+                                webViewRef?.loadUrl(searchUrl(entry, searchQuery))
+                            },
+                        ) {
+                            Text(
+                                text = entry.label,
+                                color = if (isActive) Color(0xFFFFB74D) else Color.White.copy(alpha = 0.8f),
+                                fontSize = 12.sp,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
                 Row(
@@ -1479,7 +1607,7 @@ private fun PinterestImagePickerDialog(
                                     false
                                 }
                             }
-                            loadUrl(pinterestSearchUrl(initialQuery))
+                            loadUrl(searchUrl(activeSite, initialQuery))
                             webViewRef = this
                         }
                     },

@@ -1344,7 +1344,7 @@ internal fun ChatGptScreen(
                                                 appendLine("Follow the spoken instruction in the attached voice note: /workspace/standalone-chat/attachments/${req.voiceAudioFile.name}")
                                             }
                                             if (req.referenceImageFile != null) {
-                                                appendLine("Use the attached reference image to replace/blend into the masked area: /workspace/standalone-chat/attachments/${req.referenceImageFile.name}")
+                                                appendLine("Place/blend the attached reference image (or screenshot subject) naturally inside the white masked region, matching the original lighting, shadows, perspective, color tone, and background environment: /workspace/standalone-chat/attachments/${req.referenceImageFile.name}")
                                             }
                                             req.referenceImageUrl?.takeIf(String::isNotBlank)?.let { url ->
                                                 appendLine("Reference image source URL: $url")
