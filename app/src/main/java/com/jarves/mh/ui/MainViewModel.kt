@@ -5678,7 +5678,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistMessages()
-        val project = current.activeProject ?: return
         val activeChatId = current.activeChatId
         val projectBgIds = mutableSetOf<String>()
         runningSessions.entries.filter { it.value.projectId == project.id }.forEach { (k, snapshot) ->
