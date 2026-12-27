@@ -379,7 +379,7 @@ internal fun ChatGptScreen(
     var showKeyDialog by remember { mutableStateOf(false) }
     var pendingLinkUrl by remember { mutableStateOf<String?>(null) }
     var showEmbeddedBrowser by remember { mutableStateOf(false) }
-    val browserController = rememberInAppBrowserController()
+    val browserController = rememberInAppBrowserController(prefsName = STANDALONE_BROWSER_PREFS_NAME)
     var apiKeyDraft by remember { mutableStateOf(getOpenAiApiKey()) }
     var saveFolderDraft by remember { mutableStateOf("") }
     var folderFilter by remember { mutableStateOf<String?>(null) }
@@ -1013,7 +1013,7 @@ internal fun ChatGptScreen(
                         }
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        InAppBrowserTab(controller = browserController)
+                        InAppBrowserTab(controller = browserController, showLocalhostButton = false)
                     }
                 }
             }

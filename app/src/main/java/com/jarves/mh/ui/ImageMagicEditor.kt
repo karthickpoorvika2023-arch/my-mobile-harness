@@ -449,6 +449,7 @@ internal fun MagicFullscreenImageViewer(
     var refImagePreview by remember { mutableStateOf<ImageBitmap?>(null) }
     var refMenuOpen by remember { mutableStateOf(false) }
     var showPinterestPicker by remember { mutableStateOf(false) }
+    var showStandaloneBrowser by remember { mutableStateOf(false) }
     var refBrowserSite by remember { mutableStateOf(RefBrowserSite.PINTEREST) }
     var isExporting by remember { mutableStateOf(false) }
 
@@ -612,6 +613,36 @@ internal fun MagicFullscreenImageViewer(
                     "Saved mask (${exported.second.name}). Open from ChatGPT tab to regenerate.",
                     Toast.LENGTH_LONG,
                 ).show()
+            }
+        }
+    }
+
+    if (showStandaloneBrowser) {
+        val standaloneController = rememberInAppBrowserController(prefsName = STANDALONE_BROWSER_PREFS_NAME)
+        Dialog(
+            onDismissRequest = { showStandaloneBrowser = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(modifier = Modifier.fillMaxSize(), color = androidx.compose.material3.MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "In-App Browser",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { showStandaloneBrowser = false }) {
+                            Text("Close", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        InAppBrowserTab(controller = standaloneController, showLocalhostButton = false)
+                    }
+                }
             }
         }
     }
@@ -1120,21 +1151,51 @@ internal fun MagicFullscreenImageViewer(
                                                 },
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Browse Pinterest") },
+                                                text = { Text("Pinterest") },
                                                 leadingIcon = { Icon(Icons.Default.Search, null) },
                                                 onClick = {
                                                     refMenuOpen = false
-                                                    refBrowserSite = RefBrowserSite.PINTEREST
-                                                    showPinterestPicker = true
+                                                    val launched = runCatching {
+                                                        val appIntent = context.packageManager.getLaunchIntentForPackage("com.pinterest")
+                                                        if (appIntent != null) {
+                                                            context.startActivity(appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }.getOrDefault(false)
+                                                    if (!launched) {
+                                                        refBrowserSite = RefBrowserSite.PINTEREST
+                                                        showPinterestPicker = true
+                                                    }
                                                 },
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Browse Behance") },
+                                                text = { Text("Behance") },
                                                 leadingIcon = { Icon(Icons.Default.Search, null) },
                                                 onClick = {
                                                     refMenuOpen = false
-                                                    refBrowserSite = RefBrowserSite.BEHANCE
-                                                    showPinterestPicker = true
+                                                    val launched = runCatching {
+                                                        val appIntent = context.packageManager.getLaunchIntentForPackage("com.behance.behance")
+                                                        if (appIntent != null) {
+                                                            context.startActivity(appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }.getOrDefault(false)
+                                                    if (!launched) {
+                                                        refBrowserSite = RefBrowserSite.BEHANCE
+                                                        showPinterestPicker = true
+                                                    }
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Browser (Google)") },
+                                                leadingIcon = { Icon(Icons.Default.Search, null) },
+                                                onClick = {
+                                                    refMenuOpen = false
+                                                    showStandaloneBrowser = true
                                                 },
                                             )
                                         }

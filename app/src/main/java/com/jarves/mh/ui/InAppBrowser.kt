@@ -527,7 +527,10 @@ internal class PersistentBrowserTab(
  * A tab is ONLY closed when the user explicitly taps its close (×) button.
  */
 @Stable
-internal class InAppBrowserController(private val appContext: Context) {
+internal class InAppBrowserController(
+    private val appContext: Context,
+    private val prefsName: String = BROWSER_PREFS_NAME,
+) {
     val tabs = mutableStateListOf<PersistentBrowserTab>()
     var activeTabId by mutableStateOf("")
         private set
@@ -553,7 +556,7 @@ internal class InAppBrowserController(private val appContext: Context) {
     val progress: Int
         get() = activeTab?.progress ?: 0
 
-    private val prefs = appContext.getSharedPreferences(BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     private val externalBlockedMessage = appContext.getString(R.string.ws_browser_external_blocked)
 
     init {
@@ -929,22 +932,28 @@ internal class InAppBrowserController(private val appContext: Context) {
     }
 }
 
-private object InAppBrowserStore {
-    @Volatile
-    private var instance: InAppBrowserController? = null
+internal const val STANDALONE_BROWSER_PREFS_NAME = "standalone_browser_tabs"
 
-    fun get(context: Context): InAppBrowserController {
-        return instance ?: synchronized(this) {
-            instance ?: InAppBrowserController(context.applicationContext).also { instance = it }
+private object InAppBrowserStore {
+    private val instances = mutableMapOf<String, InAppBrowserController>()
+
+    fun get(context: Context, prefsName: String = BROWSER_PREFS_NAME): InAppBrowserController {
+        return synchronized(this) {
+            instances.getOrPut(prefsName) {
+                InAppBrowserController(context.applicationContext, prefsName)
+            }
         }
     }
 }
 
 @Composable
-internal fun rememberInAppBrowserController(initialUrl: String = DEFAULT_BROWSER_HOME_URL): InAppBrowserController {
+internal fun rememberInAppBrowserController(
+    initialUrl: String = DEFAULT_BROWSER_HOME_URL,
+    prefsName: String = BROWSER_PREFS_NAME,
+): InAppBrowserController {
     val context = LocalContext.current
-    return remember(context.applicationContext) {
-        InAppBrowserStore.get(context.applicationContext)
+    return remember(context.applicationContext, prefsName) {
+        InAppBrowserStore.get(context.applicationContext, prefsName)
     }
 }
 
@@ -952,6 +961,7 @@ internal fun rememberInAppBrowserController(initialUrl: String = DEFAULT_BROWSER
 internal fun InAppBrowserTab(
     controller: InAppBrowserController,
     localPreviewUrl: String? = null,
+    showLocalhostButton: Boolean = true,
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -1054,12 +1064,14 @@ internal fun InAppBrowserTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    controller.tabs.forEach { tab ->
+                    val pinnedTab = controller.tabs.firstOrNull()
+                    val extraTabs = if (controller.tabs.size > 1) controller.tabs.drop(1) else emptyList()
+                    // Pinned first tab (Google home) stays static on the left
+                    pinnedTab?.let { tab ->
                         val isSelected = tab.id == activeTab?.id
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -1075,10 +1087,10 @@ internal fun InAppBrowserTab(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .widthIn(min = 90.dp, max = 180.dp)
-                                    .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                    .widthIn(min = 78.dp, max = 140.dp)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 if (tab.isLoading) {
                                     CircularProgressIndicator(
@@ -1086,36 +1098,89 @@ internal fun InAppBrowserTab(
                                         strokeWidth = 1.5.dp,
                                     )
                                 } else {
-                                    val isLocal = isLocalPreviewUrl(tab.url)
                                     Icon(
                                         imageVector = Icons.Default.Language,
                                         contentDescription = null,
                                         modifier = Modifier.size(13.dp),
-                                        tint = when {
-                                            isLocal -> PocketGreen
-                                            isSelected -> MaterialTheme.colorScheme.primary
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 Text(
-                                    text = browserTabLabel(tab.title, tab.url),
-                                    modifier = Modifier.weight(1f, fill = false),
+                                    text = if (!showLocalhostButton && tab.url.contains("google.com", true)) "Google" else browserTabLabel(tab.title, tab.url),
                                     fontSize = 11.sp,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                IconButton(
-                                    onClick = { controller.closeTab(tab.id) },
-                                    modifier = Modifier.size(20.dp),
+                            }
+                        }
+                    }
+                    // Extra tabs scroll horizontally right next to the pinned Google tab
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        extraTabs.forEach { tab ->
+                            val isSelected = tab.id == activeTab?.id
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                },
+                                border = if (isSelected) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                                } else null,
+                                modifier = Modifier.clickable { controller.selectTab(tab.id) },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .widthIn(min = 82.dp, max = 165.dp)
+                                        .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = stringResource(R.string.ws_browser_close_tab),
-                                        modifier = Modifier.size(13.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    if (tab.isLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            strokeWidth = 1.5.dp,
+                                        )
+                                    } else {
+                                        val isLocal = isLocalPreviewUrl(tab.url)
+                                        Icon(
+                                            imageVector = Icons.Default.Language,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(13.dp),
+                                            tint = when {
+                                                isLocal -> PocketGreen
+                                                isSelected -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                    Text(
+                                        text = browserTabLabel(tab.title, tab.url),
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
+                                    IconButton(
+                                        onClick = { controller.closeTab(tab.id) },
+                                        modifier = Modifier.size(20.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.ws_browser_close_tab),
+                                            modifier = Modifier.size(13.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1130,31 +1195,33 @@ internal fun InAppBrowserTab(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    // Always-visible Localhost / Preview button right next to +
-                    val hasRunningPreview = !localPreviewUrl.isNullOrBlank()
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (hasRunningPreview) PocketGreen.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasRunningPreview) PocketGreen.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                        ),
-                        modifier = Modifier.clickable {
-                            if (hasRunningPreview) {
-                                controller.openLinkInPersistentTab(localPreviewUrl!!)
-                            } else {
-                                showLocalPreviewDialog = true
-                            }
-                        },
-                    ) {
-                        Text(
-                            text = if (hasRunningPreview) browserTabLabel("", localPreviewUrl!!) else "Localhost",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (hasRunningPreview) PocketGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        )
+                    if (showLocalhostButton) {
+                        // Localhost / Preview button only inside the Project Workspace browser
+                        val hasRunningPreview = !localPreviewUrl.isNullOrBlank()
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (hasRunningPreview) PocketGreen.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasRunningPreview) PocketGreen.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            ),
+                            modifier = Modifier.clickable {
+                                if (hasRunningPreview) {
+                                    controller.openLinkInPersistentTab(localPreviewUrl!!)
+                                } else {
+                                    showLocalPreviewDialog = true
+                                }
+                            },
+                        ) {
+                            Text(
+                                text = if (hasRunningPreview) browserTabLabel("", localPreviewUrl!!) else "Localhost",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasRunningPreview) PocketGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
 

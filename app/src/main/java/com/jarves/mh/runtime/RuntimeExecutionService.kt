@@ -117,6 +117,7 @@ class RuntimeExecutionService : Service() {
         taskRunning = false
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        val soundUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
         val notification = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
@@ -124,8 +125,10 @@ class RuntimeExecutionService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
             .setContentIntent(openAppIntent())
             .setAutoCancel(true)
+            .setSound(soundUri)
+            .setVibrate(RESULT_VIBRATION_PATTERN)
             .setCategory(if (failed) NotificationCompat.CATEGORY_ERROR else NotificationCompat.CATEGORY_STATUS)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         getSystemService(NotificationManager::class.java).notify(RESULT_NOTIFICATION_ID, notification)
         stopSelf()
@@ -194,10 +197,11 @@ class RuntimeExecutionService : Service() {
         const val EXTRA_CAN_STOP = "can_stop"
 
         private const val RUNNING_CHANNEL_ID = "runtime"
-        private const val RESULT_CHANNEL_ID = "task-results"
+        private const val RESULT_CHANNEL_ID = "task-results-chime"
         private const val RUNNING_NOTIFICATION_ID = 41
         private const val RESULT_NOTIFICATION_ID = 42
         private const val MAX_WAKE_LOCK_MS = 90 * 60 * 1_000L
+        private val RESULT_VIBRATION_PATTERN = longArrayOf(0L, 120L, 60L, 120L)
 
         fun ensureNotificationChannels(context: android.content.Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
@@ -210,13 +214,21 @@ class RuntimeExecutionService : Service() {
                     description = AppStrings.get(context, R.string.rt_exec_channel_running_description)
                 },
             )
+            val soundUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            val audioAttrs = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
             manager.createNotificationChannel(
                 NotificationChannel(
                     RESULT_CHANNEL_ID,
                     AppStrings.get(context, R.string.rt_exec_channel_results),
-                    NotificationManager.IMPORTANCE_DEFAULT,
+                    NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = AppStrings.get(context, R.string.rt_exec_channel_results_description)
+                    setSound(soundUri, audioAttrs)
+                    enableVibration(true)
+                    vibrationPattern = RESULT_VIBRATION_PATTERN
                 },
             )
         }
