@@ -421,63 +421,31 @@ private fun InlineMarkdownImageBlock(
             )
         }
         if (fullScreen) {
-            Dialog(
-                onDismissRequest = { fullScreen = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false),
-            ) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
-                    Box(Modifier.fillMaxSize()) {
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = label,
-                            modifier = Modifier.fillMaxSize().padding(12.dp),
-                            contentScale = ContentScale.Fit,
-                        )
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    fullScreen = false
-                                    showRedactEditor = true
-                                },
-                                modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape),
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit / Hide", tint = Color(0xFFFFB74D))
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        val localFile = withContext(Dispatchers.IO) { resolveMarkdownImageFile(context, project, source) }
-                                        val saved = if (localFile != null && localFile.isFile) {
-                                            saveImageFileToGallery(context, localFile, safeFilename)
-                                        } else {
-                                            saveBitmapToGallery(context, bitmap.asAndroidBitmap(), safeFilename)
-                                        }
-                                        Toast.makeText(
-                                            context,
-                                            if (saved) "Saved to Gallery (Pictures/MH Custom)" else "Failed to save",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                },
-                                modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape),
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = "Save to Gallery", tint = Color.White)
-                            }
-                            IconButton(
-                                onClick = { fullScreen = false },
-                                modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape),
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = null, tint = Color.White)
-                            }
+            MagicFullscreenImageViewer(
+                bitmap = bitmap,
+                label = label,
+                safeFilename = safeFilename,
+                onEditRedact = {
+                    fullScreen = false
+                    showRedactEditor = true
+                },
+                onSaveToGallery = {
+                    scope.launch {
+                        val localFile = withContext(Dispatchers.IO) { resolveMarkdownImageFile(context, project, source) }
+                        val saved = if (localFile != null && localFile.isFile) {
+                            saveImageFileToGallery(context, localFile, safeFilename)
+                        } else {
+                            saveBitmapToGallery(context, bitmap.asAndroidBitmap(), safeFilename)
                         }
+                        Toast.makeText(
+                            context,
+                            if (saved) "Saved to Gallery (Pictures/MH Custom)" else "Failed to save",
+                            Toast.LENGTH_SHORT,
+                        ).show()
                     }
-                }
-            }
+                },
+                onDismiss = { fullScreen = false },
+            )
         }
     } else if (!loaded) {
         Row(

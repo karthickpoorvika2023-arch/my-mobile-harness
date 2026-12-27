@@ -116,4 +116,23 @@
     <string name="provider_custom_headers_help">Optional. Enter one Name: Value pair per line.</string>
     <string name="provider_custom_headers_invalid">Enter one Name: Value pair per line and use each name once.</string>
     <string name="st_effort_extra_high">Extra high</string>
+    <string name="account_title">Account</string>
+    <string name="account_accounts_title">Accounts</string>
+    <string name="account_google_accounts">Google accounts</string>
+    <string name="account_add">Add account</string>
+    <string name="account_switch">Switch</string>
+    <string name="account_switch_button_count">Switch (%1$d)</string>
+    <string name="account_switch_provider_title">Switch %1$s account</string>
+    <string name="account_add_provider_title">Add %1$s account</string>
+    <string name="account_saved_count">%1$d saved</string>
+    <string name="account_tap_to_switch">Tap to switch</string>
+    <string name="account_adding_google">Sign in with another Google account in your browser. Your current account stays saved.</string>
+    <string name="account_name_label">Account name</string>
+    <string name="account_name_placeholder">e.g. Personal, Work, Pro</string>
+    <string name="account_empty_hint">No saved accounts yet. Tap Add account to get started.</string>
+    <string name="account_remove_confirm_title">Remove saved account?</string>
+    <string name="account_remove_confirm_body">Remove %1$s from this device? You will need to sign in or add its key again to use it.</string>
+    <string name="account_switched_to">Switched to %1$s</string>
+    <string name="account_session_expired">Session expired for %1$s. Please sign in again.</string>
+    <string name="account_removed">Account removed</string>
 </resources>

@@ -89,6 +89,61 @@ class AppPreferences(private val context: Context) {
         get() = preferences.getString("agent_antigravity_account_email", "") ?: ""
         set(value) { preferences.edit().putString("agent_antigravity_account_email", value).apply() }
 
+    /** ID of the currently active Antigravity profile ("default" uses /root/.gemini/antigravity-cli). */
+    var antigravityActiveAccountId: String
+        get() = preferences.getString("agent_antigravity_active_account_id", DEFAULT_ANTIGRAVITY_ACCOUNT_ID)
+            ?.takeIf(String::isNotBlank) ?: DEFAULT_ANTIGRAVITY_ACCOUNT_ID
+        set(value) {
+            preferences.edit()
+                .putString("agent_antigravity_active_account_id", value.ifBlank { DEFAULT_ANTIGRAVITY_ACCOUNT_ID })
+                .apply()
+        }
+
+    /** Saved Antigravity Google account metadata only (never stores OAuth tokens). */
+    fun loadAntigravityAccounts(): List<com.jarves.mh.runtime.AntigravityAccount> {
+        val raw = preferences.getString("agent_antigravity_accounts", "").orEmpty()
+        val parsed = runCatching {
+            val array = org.json.JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val obj = array.optJSONObject(index) ?: return@mapNotNull null
+                val id = obj.optString("id").trim()
+                if (id.isEmpty()) return@mapNotNull null
+                com.jarves.mh.runtime.AntigravityAccount(
+                    id = id,
+                    email = obj.optString("email").trim(),
+                    label = obj.optString("label").trim(),
+                    isDefault = obj.optBoolean("isDefault", id == DEFAULT_ANTIGRAVITY_ACCOUNT_ID),
+                )
+            }
+        }.getOrDefault(emptyList())
+        if (parsed.isNotEmpty()) return parsed
+        return if (antigravitySignedIn) {
+            listOf(
+                com.jarves.mh.runtime.AntigravityAccount(
+                    id = DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
+                    email = antigravityAccountEmail,
+                    isDefault = true,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    fun saveAntigravityAccounts(accounts: List<com.jarves.mh.runtime.AntigravityAccount>) {
+        val array = org.json.JSONArray()
+        accounts.forEach { account ->
+            array.put(
+                org.json.JSONObject()
+                    .put("id", account.id)
+                    .put("email", account.email)
+                    .put("label", account.label)
+                    .put("isDefault", account.isDefault),
+            )
+        }
+        preferences.edit().putString("agent_antigravity_accounts", array.toString()).apply()
+    }
+
     /** versionCode whose "What's new" dialog the user has already seen. */
     var whatsNewSeenVersionCode: Int
         get() = preferences.getInt("whats_new_seen_code", 0)
@@ -113,11 +168,20 @@ class AppPreferences(private val context: Context) {
     fun loadAgentConversation(agent: AgentKind, projectId: String, chatId: String): String? =
         preferences.getString(agentConversationKey(agent, projectId, chatId), null)
 
-    fun clearAgentConversations(agent: AgentKind) {
+    fun clearAgentConversations(agent: AgentKind, accountId: String? = null) {
         val stable = agent.stableId
+        val prefix = if (agent == AgentKind.ANTIGRAVITY && !accountId.isNullOrBlank() && accountId != DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+            "agent_conversation_v2_${accountId}_${stable}_"
+        } else {
+            null
+        }
         val keys = preferences.all.keys.filter { key ->
-            key.startsWith("agent_conversation_${stable}_") ||
-                key.startsWith("agent_conversation_v2_${stable}_")
+            if (prefix != null) {
+                key.startsWith(prefix)
+            } else {
+                key.startsWith("agent_conversation_${stable}_") ||
+                    key.startsWith("agent_conversation_v2_${stable}_")
+            }
         }
         if (keys.isEmpty()) return
         preferences.edit().apply { keys.forEach(::remove) }.apply()
@@ -126,7 +190,13 @@ class AppPreferences(private val context: Context) {
     private fun agentConversationKey(agent: AgentKind, projectId: String, chatId: String): String {
         // Antigravity v2 sessions are created with an explicit CLI project so
         // old default-project conversations cannot redirect writes to scratch.
-        val version = if (agent == AgentKind.ANTIGRAVITY) "v2_" else ""
+        // Non-default accounts get an account-scoped prefix so switching never mixes threads.
+        val version = if (agent == AgentKind.ANTIGRAVITY) {
+            val activeId = antigravityActiveAccountId
+            if (activeId == DEFAULT_ANTIGRAVITY_ACCOUNT_ID) "v2_" else "v2_${activeId}_"
+        } else {
+            ""
+        }
         return "agent_conversation_${version}${agent.stableId}_${projectId}_$chatId"
     }
 
@@ -739,6 +809,8 @@ class AppPreferences(private val context: Context) {
     }
 
     companion object {
+        const val DEFAULT_ANTIGRAVITY_ACCOUNT_ID = "default"
+
         /** Install and update state that describes this phone, not the user's work. */
         val DEVICE_ONLY_KEYS = setOf(
             "runtime_setup_complete",

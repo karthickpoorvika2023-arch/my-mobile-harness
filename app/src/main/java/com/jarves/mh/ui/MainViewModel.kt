@@ -435,6 +435,7 @@ data class AppUiState(
     val agentUpdateTotalBytes: Long? = null,
     val agentUpdateBytesPerSecond: Long? = null,
     val antigravityAuth: AntigravityAuthState = AntigravityAuthState(),
+    val antigravityAccounts: List<com.jarves.mh.runtime.AntigravityAccount> = emptyList(),
     val antigravityModel: String = "",
     val antigravityEffort: String = "high",
     val antigravityModels: List<String> = emptyList(),
@@ -492,6 +493,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         saveConversationId = { projectId, id ->
             _state.value.activeChatId?.let { preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, projectId, it, id) }
         },
+        activeAccountId = { preferences.antigravityActiveAccountId },
     )
     private val chatGptRuntime = com.jarves.mh.runtime.ChatGptRuntimeBridge(
         application,
@@ -556,17 +558,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ?: initialAgentKind
     private var antigravityModelRefresh: kotlinx.coroutines.Job? = null
     private var attemptedAntigravityUpgrade = false
+    private val initialAntigravityAccounts = preferences.loadAntigravityAccounts()
     private val antigravityAuthController = AntigravityAuthController(
         application,
         preferences.antigravitySignedIn,
         preferences.antigravityAccountEmail,
-    ) { signedIn, email ->
-        if (!signedIn || preferences.antigravityAccountEmail != email.orEmpty()) {
+        preferences.antigravityActiveAccountId,
+    ) { signedIn, email, accountId ->
+        val previousId = preferences.antigravityActiveAccountId
+        val previousEmail = preferences.antigravityAccountEmail
+        if (!signedIn || previousId != accountId || previousEmail != email.orEmpty()) {
             preferences.clearAntigravityModelCache()
         }
+        preferences.antigravityActiveAccountId = accountId
         preferences.antigravitySignedIn = signedIn
         preferences.antigravityAccountEmail = email.orEmpty()
-        if (!signedIn) preferences.clearAgentConversations(AgentKind.ANTIGRAVITY)
+        if (signedIn) {
+            val existing = preferences.loadAntigravityAccounts().toMutableList()
+            val cleanEmail = email.orEmpty().trim()
+            val matchIndex = existing.indexOfFirst {
+                it.id == accountId || (cleanEmail.isNotEmpty() && it.email.equals(cleanEmail, ignoreCase = true))
+            }
+            val updatedEntry = com.jarves.mh.runtime.AntigravityAccount(
+                id = accountId,
+                email = cleanEmail,
+                label = if (matchIndex >= 0) existing[matchIndex].label else "",
+                isDefault = accountId == AppPreferences.DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
+            )
+            if (matchIndex >= 0) existing[matchIndex] = updatedEntry else existing += updatedEntry
+            preferences.saveAntigravityAccounts(existing)
+            _state.update { it.copy(antigravityAccounts = existing) }
+        } else {
+            preferences.clearAgentConversations(AgentKind.ANTIGRAVITY, accountId)
+        }
     }
     private val _state = MutableStateFlow(
         AppUiState(
@@ -583,7 +607,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 status = if (preferences.antigravitySignedIn) AntigravityAuthStatus.SIGNED_IN else AntigravityAuthStatus.SIGNED_OUT,
                 message = preferences.antigravityAccountEmail.takeIf(String::isNotBlank)?.let { str(R.string.vm_connected_as, it) },
                 accountEmail = preferences.antigravityAccountEmail.takeIf(String::isNotBlank),
+                accountId = preferences.antigravityActiveAccountId,
             ),
+            antigravityAccounts = initialAntigravityAccounts,
             antigravityModel = preferences.antigravityModel,
             antigravityModels = preferences.antigravityModels,
             antigravityEffort = preferences.antigravityEffort,
@@ -687,11 +713,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             antigravityAuthController.state.collect { auth ->
                 val previous = _state.value.antigravityAuth
                 val signedIn = auth.status == AntigravityAuthStatus.SIGNED_IN
-                val accountChanged = previous.accountEmail != auth.accountEmail
-                if (!signedIn || accountChanged) antigravityModelRefresh?.cancel()
+                val accountChanged = previous.accountId != auth.accountId || previous.accountEmail != auth.accountEmail
+                if ((!signedIn && !auth.isAddingAccount) || (signedIn && accountChanged)) {
+                    antigravityModelRefresh?.cancel()
+                }
                 _state.update { current ->
-                    val updated = current.copy(antigravityAuth = auth)
-                    if (signedIn && !accountChanged && previous.status == AntigravityAuthStatus.SIGNED_IN) {
+                    val updated = current.copy(
+                        antigravityAuth = auth,
+                        antigravityAccounts = preferences.loadAntigravityAccounts(),
+                    )
+                    if (auth.isAddingAccount) {
+                        updated
+                    } else if (signedIn && !accountChanged && previous.status == AntigravityAuthStatus.SIGNED_IN) {
                         updated
                     } else {
                         updated.copy(
@@ -2801,7 +2834,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.value.isRunning
         ) return
         lastOpenedAntigravityAuthUrl = null
-        viewModelScope.launch { antigravityAuthController.beginLogin() }
+        viewModelScope.launch { antigravityAuthController.beginLogin(addAdditionalAccount = false) }
+    }
+
+    fun startAntigravityAddAccount() {
+        if (_state.value.agentInstalling != null || _state.value.agentUpdating == AgentKind.ANTIGRAVITY ||
+            _state.value.isRunning
+        ) return
+        lastOpenedAntigravityAuthUrl = null
+        val alreadySignedIn = _state.value.antigravityAuth.status == AntigravityAuthStatus.SIGNED_IN
+        viewModelScope.launch { antigravityAuthController.beginLogin(addAdditionalAccount = alreadySignedIn) }
+    }
+
+    fun cancelAntigravityAddAccount() {
+        lastOpenedAntigravityAuthUrl = null
+        antigravityAuthController.cancel()
+    }
+
+    fun switchAntigravityAccount(accountId: String) {
+        if (_state.value.isRunning) {
+            _state.update { it.copy(toastMessage = str(R.string.vm_stop_agent_before_switching)) }
+            return
+        }
+        val accounts = preferences.loadAntigravityAccounts()
+        val target = accounts.firstOrNull { it.id == accountId } ?: return
+        if (target.id == preferences.antigravityActiveAccountId &&
+            _state.value.antigravityAuth.status == AntigravityAuthStatus.SIGNED_IN
+        ) return
+        val switched = antigravityAuthController.switchToAccount(target.id, target.email)
+        if (!switched) {
+            _state.update {
+                it.copy(
+                    toastMessage = str(R.string.account_session_expired, target.email.ifBlank { target.label.ifBlank { "Google" } }),
+                )
+            }
+            return
+        }
+        val label = target.email.ifBlank { target.label.ifBlank { "Google account" } }
+        _state.update {
+            it.copy(
+                apiPingStatus = ApiPingStatus.IDLE,
+                apiPingMessage = null,
+                toastMessage = str(R.string.account_switched_to, label),
+            )
+        }
+    }
+
+    fun removeAntigravityAccount(accountId: String) {
+        if (_state.value.isRunning) {
+            _state.update { it.copy(toastMessage = str(R.string.vm_stop_agent_before_switching)) }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                antigravityAuthController.removeAccount(accountId)
+                val remaining = preferences.loadAntigravityAccounts().filterNot { it.id == accountId }
+                preferences.saveAntigravityAccounts(remaining)
+                preferences.clearAgentConversations(AgentKind.ANTIGRAVITY, accountId)
+                if (preferences.antigravityActiveAccountId == accountId) {
+                    val fallback = remaining.firstOrNull { antigravityAuthController.hasOfficialCredential(it.id) }
+                    if (fallback != null) {
+                        antigravityAuthController.switchToAccount(fallback.id, fallback.email)
+                    } else {
+                        preferences.clearAntigravityModelCache()
+                        preferences.antigravitySignedIn = false
+                        preferences.antigravityAccountEmail = ""
+                        antigravityAuthController.invalidateSession(str(R.string.rt_agy_signed_out))
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        antigravityAccounts = remaining,
+                        apiPingStatus = ApiPingStatus.IDLE,
+                        apiPingMessage = null,
+                        toastMessage = str(R.string.account_removed),
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(toastMessage = error.message ?: str(R.string.vm_sign_out_failed)) }
+            }
+        }
     }
 
     fun submitAntigravityCode(code: String) {
@@ -2811,8 +2923,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logoutAntigravity() {
         viewModelScope.launch {
-            runCatching { antigravityAuthController.logout() }
-                .onFailure { error -> _state.update { it.copy(toastMessage = error.message ?: str(R.string.vm_sign_out_failed)) } }
+            runCatching {
+                val targetId = preferences.antigravityActiveAccountId
+                antigravityAuthController.logout()
+                val remaining = preferences.loadAntigravityAccounts().filterNot { it.id == targetId }
+                preferences.saveAntigravityAccounts(remaining)
+                val fallback = remaining.firstOrNull { antigravityAuthController.hasOfficialCredential(it.id) }
+                if (fallback != null) {
+                    antigravityAuthController.switchToAccount(fallback.id, fallback.email)
+                }
+                _state.update { it.copy(antigravityAccounts = remaining) }
+            }.onFailure { error -> _state.update { it.copy(toastMessage = error.message ?: str(R.string.vm_sign_out_failed)) } }
         }
     }
 
@@ -2877,6 +2998,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     listOf(com.jarves.mh.runtime.RuntimeInstaller.AGY_GUEST_PATH, "models"),
                     guestWorkspacePath = "/workspace/antigravity-models",
                     emulateHardLinks = false,
+                    extraBinds = com.jarves.mh.runtime.antigravityProfileBinds(
+                        getApplication<Application>().filesDir,
+                        preferences.antigravityActiveAccountId,
+                    ),
                 )
                 try {
                     val finished = kotlinx.coroutines.withTimeoutOrNull(ANTIGRAVITY_MODELS_TIMEOUT_MS) {
@@ -2901,7 +3026,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.Main) {
                 val currentAuth = _state.value.antigravityAuth
                 if (!preferences.antigravitySignedIn || currentAuth.status != AntigravityAuthStatus.SIGNED_IN ||
-                    currentAuth.accountEmail != auth.accountEmail
+                    currentAuth.accountId != auth.accountId || currentAuth.accountEmail != auth.accountEmail
                 ) return@withContext
                 _state.update { current ->
                     result.fold(

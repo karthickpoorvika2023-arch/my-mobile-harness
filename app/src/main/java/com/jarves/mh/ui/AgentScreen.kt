@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -48,10 +49,12 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,6 +70,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -221,6 +225,10 @@ fun AgentScreen(
     onCheckAgentUpdates: () -> Unit = {},
     onUpdateAgent: (AgentKind) -> Unit = {},
     onStartAntigravityLogin: () -> Unit = {},
+    onAddAntigravityAccount: () -> Unit = {},
+    onCancelAntigravityAddAccount: () -> Unit = {},
+    onSwitchAntigravityAccount: (String) -> Unit = {},
+    onRemoveAntigravityAccount: (String) -> Unit = {},
     onSubmitAntigravityCode: (String) -> Unit = {},
     onLogoutAntigravity: () -> Unit = {},
     onRefreshAntigravityModels: () -> Unit = {},
@@ -1037,62 +1045,192 @@ fun AgentScreen(
                     }
                 } else if (state.agentKind == AgentKind.CHATGPT) {
                     var chatGptKeyDraft by remember { mutableStateOf("") }
+                    var chatGptAccountName by remember { mutableStateOf("") }
                     var showChatGptKey by remember { mutableStateOf(false) }
-                    val hasSavedKey = state.provider.kind == ProviderKind.OPENAI && state.provider.hasSecret
+                    var showChatGptSwitcher by remember { mutableStateOf(false) }
+                    var showChatGptAddDialog by remember { mutableStateOf(false) }
+                    var chatGptKeys by remember(state.activeApiKeyName, state.provider.kind) {
+                        mutableStateOf(getSavedApiKeys(ProviderKind.OPENAI))
+                    }
+                    val activeChatGptKey = chatGptKeys.firstOrNull { it.isActive }
+                    val hasSavedKey = chatGptKeys.isNotEmpty() || (state.provider.kind == ProviderKind.OPENAI && state.provider.hasSecret)
                     val chatGptModels = listOf("gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o4-mini", "o3-mini")
                     var selectedChatGptModel by remember(state.provider.model) {
                         mutableStateOf(
                             state.provider.takeIf { it.kind == ProviderKind.OPENAI }?.model?.ifBlank { "gpt-4.1" } ?: "gpt-4.1",
                         )
                     }
+                    val chatGptAccent = Color(0xFF10A37F)
+                    if (showChatGptSwitcher) {
+                        AccountSwitcherSheet(
+                            title = stringResource(R.string.account_switch_provider_title, "ChatGPT"),
+                            subtitle = stringResource(R.string.account_saved_count, chatGptKeys.size),
+                            accounts = chatGptKeys.map { info ->
+                                SwitchableAccountItem(
+                                    id = info.id,
+                                    title = info.name,
+                                    subtitle = if (info.isActive) stringResource(R.string.st_active) else stringResource(R.string.account_tap_to_switch),
+                                    isActive = info.isActive,
+                                    badgeLetter = info.name.firstOrNull()?.uppercase() ?: "O",
+                                    badgeColor = chatGptAccent,
+                                )
+                            },
+                            onSelect = { keyId ->
+                                chatGptKeys = onActivateApiKey(ProviderKind.OPENAI, keyId)
+                                val profile = ProviderProfile(
+                                    kind = ProviderKind.OPENAI,
+                                    baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+                                    model = selectedChatGptModel,
+                                    hasSecret = chatGptKeys.isNotEmpty(),
+                                )
+                                onSaveProvider(profile, "")
+                                showChatGptSwitcher = false
+                            },
+                            onRemove = { keyId ->
+                                chatGptKeys = onRemoveApiKey(ProviderKind.OPENAI, keyId)
+                                if (chatGptKeys.isEmpty()) showChatGptSwitcher = false
+                            },
+                            onAddAccount = {
+                                showChatGptSwitcher = false
+                                showChatGptAddDialog = true
+                            },
+                            onDismiss = { showChatGptSwitcher = false },
+                        )
+                    }
+                    if (showChatGptAddDialog) {
+                        AddKeyAccountDialog(
+                            title = stringResource(R.string.account_add_provider_title, "ChatGPT"),
+                            nameLabel = stringResource(R.string.account_name_label),
+                            namePlaceholder = stringResource(R.string.account_name_placeholder),
+                            secretLabel = "OpenAI API Key (sk-…)",
+                            onDismiss = { showChatGptAddDialog = false },
+                            onSave = { name, secret ->
+                                val resolvedName = name.trim().ifBlank { "ChatGPT ${chatGptKeys.size + 1}" }
+                                chatGptKeys = onAddApiKey(ProviderKind.OPENAI, resolvedName, secret)
+                                chatGptKeys.lastOrNull()?.id?.let { addedId ->
+                                    chatGptKeys = onActivateApiKey(ProviderKind.OPENAI, addedId)
+                                }
+                                val profile = ProviderProfile(
+                                    kind = ProviderKind.OPENAI,
+                                    baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+                                    model = selectedChatGptModel,
+                                    hasSecret = true,
+                                )
+                                onSaveProvider(profile, "")
+                                showChatGptAddDialog = false
+                            },
+                        )
+                    }
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.Key, null, tint = Color(0xFF10A37F), modifier = Modifier.size(20.dp))
-                                Text(stringResource(R.string.agent_title_chatgpt), fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                                if (hasSavedKey) {
-                                    Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF10A37F).copy(alpha = 0.14f)) {
-                                        Text(
-                                            text = stringResource(R.string.agent_status_verified),
-                                            color = Color(0xFF10A37F),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
+                            Text(stringResource(R.string.agent_title_chatgpt), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .background(chatGptAccent.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                                        .border(1.dp, chatGptAccent.copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        (activeChatGptKey?.name?.firstOrNull() ?: 'C').uppercase(),
+                                        color = chatGptAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        activeChatGptKey?.name ?: if (hasSavedKey) stringResource(R.string.st_connected) else stringResource(R.string.st_not_signed_in),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (hasSavedKey) {
+                                            if (chatGptKeys.size > 1) {
+                                                "${stringResource(R.string.st_active)} · ${stringResource(R.string.account_saved_count, chatGptKeys.size)}"
+                                            } else {
+                                                stringResource(R.string.agent_status_verified)
+                                            }
+                                        } else {
+                                            stringResource(R.string.chatgpt_api_key_hint)
+                                        },
+                                        fontSize = 11.sp,
+                                        color = if (hasSavedKey) chatGptAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                    )
                                 }
                             }
-                            Text(
-                                text = stringResource(R.string.chatgpt_api_key_hint),
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 17.sp,
-                            )
-                            OutlinedTextField(
-                                value = chatGptKeyDraft,
-                                onValueChange = { chatGptKeyDraft = it.trim() },
-                                label = { Text("OpenAI API Key (sk-…)") },
-                                placeholder = { Text(if (hasSavedKey) "•••••••••••••••• (saved)" else "sk-...") },
-                                singleLine = true,
-                                visualTransformation = if (showChatGptKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showChatGptKey = !showChatGptKey }) {
-                                        Icon(
-                                            if (showChatGptKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = null,
+                            if (hasSavedKey) {
+                                AccountActionButtons(
+                                    savedCount = chatGptKeys.size,
+                                    onAddAccount = { showChatGptAddDialog = true },
+                                    onSwitchAccount = { showChatGptSwitcher = true },
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = chatGptAccountName,
+                                    onValueChange = { chatGptAccountName = it },
+                                    label = { Text(stringResource(R.string.account_name_label)) },
+                                    placeholder = { Text(stringResource(R.string.account_name_placeholder)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                OutlinedTextField(
+                                    value = chatGptKeyDraft,
+                                    onValueChange = { chatGptKeyDraft = it.trim() },
+                                    label = { Text("OpenAI API Key (sk-…)") },
+                                    placeholder = { Text("sk-...") },
+                                    singleLine = true,
+                                    visualTransformation = if (showChatGptKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showChatGptKey = !showChatGptKey }) {
+                                            Icon(
+                                                if (showChatGptKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                Button(
+                                    onClick = {
+                                        val label = chatGptAccountName.trim().ifBlank { "ChatGPT 1" }
+                                        chatGptKeys = onAddApiKey(ProviderKind.OPENAI, label, chatGptKeyDraft)
+                                        val profile = ProviderProfile(
+                                            kind = ProviderKind.OPENAI,
+                                            baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+                                            model = selectedChatGptModel,
+                                            hasSecret = true,
                                         )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                                        onSaveProvider(profile, "")
+                                        chatGptAccountName = ""
+                                        chatGptKeyDraft = ""
+                                    },
+                                    enabled = chatGptKeyDraft.isNotBlank(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(stringResource(R.string.chatgpt_connect_save), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1101,37 +1239,31 @@ fun AgentScreen(
                                     val active = selectedChatGptModel == m
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (active) Color(0xFF10A37F).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        border = if (active) BorderStroke(1.dp, Color(0xFF10A37F)) else null,
-                                        modifier = Modifier.clickable { selectedChatGptModel = m },
+                                        color = if (active) chatGptAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        border = if (active) BorderStroke(1.dp, chatGptAccent) else null,
+                                        modifier = Modifier.clickable {
+                                            selectedChatGptModel = m
+                                            if (hasSavedKey) {
+                                                val profile = ProviderProfile(
+                                                    kind = ProviderKind.OPENAI,
+                                                    baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+                                                    model = m,
+                                                    hasSecret = true,
+                                                )
+                                                onSaveProvider(profile, "")
+                                            }
+                                        },
                                     ) {
                                         Text(
                                             text = m,
                                             fontSize = 11.sp,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) Color(0xFF10A37F) else MaterialTheme.colorScheme.onSurface,
+                                            color = if (active) chatGptAccent else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         )
                                     }
                                 }
                             }
-                            Button(
-                                onClick = {
-                                    val profile = ProviderProfile(
-                                        kind = ProviderKind.OPENAI,
-                                        baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
-                                        model = selectedChatGptModel,
-                                        hasSecret = hasSavedKey || chatGptKeyDraft.isNotBlank(),
-                                    )
-                                    onSaveProvider(profile, chatGptKeyDraft)
-                                    chatGptKeyDraft = ""
-                                },
-                                enabled = chatGptKeyDraft.isNotBlank() || hasSavedKey,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(stringResource(R.string.chatgpt_connect_save), fontWeight = FontWeight.Bold)
-                            }
-                            HorizontalDivider()
                             val chatGptUriHandler = androidx.compose.ui.platform.LocalUriHandler.current
                             val browserOpener = LocalInAppBrowserOpener.current
                             OutlinedButton(
@@ -1141,6 +1273,7 @@ fun AgentScreen(
                                     else chatGptUriHandler.openUri(url)
                                 },
                                 modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
                             ) {
                                 Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -1160,6 +1293,10 @@ fun AgentScreen(
                         code = antigravityCode,
                         onCode = { antigravityCode = it },
                         onStartLogin = onStartAntigravityLogin,
+                        onAddAccount = onAddAntigravityAccount,
+                        onCancelAddAccount = onCancelAntigravityAddAccount,
+                        onSwitchAccount = onSwitchAntigravityAccount,
+                        onRemoveAccount = onRemoveAntigravityAccount,
                         onSubmitCode = { onSubmitAntigravityCode(antigravityCode); antigravityCode = "" },
                         onLogout = onLogoutAntigravity,
                         onRefreshModels = onRefreshAntigravityModels,
@@ -1249,6 +1386,15 @@ fun AgentScreen(
                             savedKeys = onAddApiKey(selectedKind, newKeyName, newApiKey.trim())
                             newKeyName = ""
                             newApiKey = ""
+                            apiKey = getSavedApiKey(selectedKind)
+                            status = context.getString(R.string.st_api_key_added_for, context.getString(selectedKind.titleRes()))
+                            statusOk = true
+                        },
+                        onAddKeyDirect = { name, secret ->
+                            savedKeys = onAddApiKey(selectedKind, name, secret.trim())
+                            savedKeys.lastOrNull()?.id?.let { addedId ->
+                                savedKeys = onActivateApiKey(selectedKind, addedId)
+                            }
                             apiKey = getSavedApiKey(selectedKind)
                             status = context.getString(R.string.st_api_key_added_for, context.getString(selectedKind.titleRes()))
                             statusOk = true
@@ -1377,6 +1523,10 @@ private fun AgentAntigravityCard(
     code: String,
     onCode: (String) -> Unit,
     onStartLogin: () -> Unit,
+    onAddAccount: () -> Unit,
+    onCancelAddAccount: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onRemoveAccount: (String) -> Unit,
     onSubmitCode: () -> Unit,
     onLogout: () -> Unit,
     onRefreshModels: () -> Unit,
@@ -1386,6 +1536,53 @@ private fun AgentAntigravityCard(
 ) {
     val clipboard = LocalClipboardManager.current
     val auth = state.antigravityAuth
+    var showAccountSwitcher by rememberSaveable { mutableStateOf(false) }
+
+    val savedAccounts = remember(state.antigravityAccounts, auth.accountId, auth.accountEmail, auth.status) {
+        val list = state.antigravityAccounts.toMutableList()
+        if (auth.status == AntigravityAuthStatus.SIGNED_IN && list.none { it.id == auth.accountId }) {
+            list += com.jarves.mh.runtime.AntigravityAccount(
+                id = auth.accountId,
+                email = auth.accountEmail.orEmpty(),
+                isDefault = auth.accountId == com.jarves.mh.data.AppPreferences.DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
+            )
+        }
+        list
+    }
+    val googleGreen = Color(0xFF34A853)
+    val isSignedInOrAdding = auth.status == AntigravityAuthStatus.SIGNED_IN || auth.isAddingAccount
+
+    if (showAccountSwitcher) {
+        AccountSwitcherSheet(
+            title = stringResource(R.string.account_switch_provider_title, "Google"),
+            subtitle = stringResource(R.string.account_saved_count, savedAccounts.size),
+            accounts = savedAccounts.map { account ->
+                val active = account.id == auth.accountId && auth.status == AntigravityAuthStatus.SIGNED_IN
+                val displayEmail = account.email.ifBlank { account.label.ifBlank { stringResource(R.string.st_google_account) } }
+                SwitchableAccountItem(
+                    id = account.id,
+                    title = displayEmail,
+                    subtitle = if (active) stringResource(R.string.st_active) else stringResource(R.string.account_tap_to_switch),
+                    isActive = active,
+                    badgeLetter = displayEmail.firstOrNull()?.uppercase() ?: "G",
+                    badgeColor = googleGreen,
+                )
+            },
+            onSelect = { accountId ->
+                onSwitchAccount(accountId)
+                showAccountSwitcher = false
+            },
+            onRemove = { accountId ->
+                onRemoveAccount(accountId)
+                if (savedAccounts.size <= 1) showAccountSwitcher = false
+            },
+            onAddAccount = {
+                showAccountSwitcher = false
+                onAddAccount()
+            },
+            onDismiss = { showAccountSwitcher = false },
+        )
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1397,8 +1594,12 @@ private fun AgentAntigravityCard(
             Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(stringResource(R.string.st_google_account), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            // Google Account Row
+            Text(
+                stringResource(if (savedAccounts.size > 1) R.string.account_google_accounts else R.string.st_google_account),
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            // Active Google Account Row (no bare Disconnect button — use Switch / Add account)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1406,17 +1607,22 @@ private fun AgentAntigravityCard(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .background(Color(0xFF34A853).copy(alpha = 0.14f), RoundedCornerShape(10.dp))
-                        .border(1.dp, Color(0xFF34A853).copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
+                        .background(googleGreen.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                        .border(1.dp, googleGreen.copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("G", color = Color(0xFF34A853), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        (auth.accountEmail?.firstOrNull() ?: 'G').uppercase(),
+                        color = googleGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                    )
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     val email = auth.accountEmail
                     Text(
-                        email ?: if (auth.status == AntigravityAuthStatus.SIGNED_IN) stringResource(R.string.st_connected) else stringResource(R.string.st_not_signed_in),
+                        email ?: if (isSignedInOrAdding) stringResource(R.string.st_connected) else stringResource(R.string.st_not_signed_in),
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1424,29 +1630,59 @@ private fun AgentAntigravityCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (auth.status == AntigravityAuthStatus.SIGNED_IN) stringResource(R.string.st_connected_with_google) else stringResource(R.string.st_required_for_antigravity),
+                        if (isSignedInOrAdding) {
+                            if (savedAccounts.size > 1) {
+                                "${stringResource(R.string.st_connected_with_google)} · ${stringResource(R.string.account_saved_count, savedAccounts.size)}"
+                            } else {
+                                stringResource(R.string.st_connected_with_google)
+                            }
+                        } else {
+                            stringResource(R.string.st_required_for_antigravity)
+                        },
                         fontSize = 11.sp,
-                        color = if (auth.status == AntigravityAuthStatus.SIGNED_IN) Color(0xFF2E9D72) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (auth.status == AntigravityAuthStatus.SIGNED_IN) {
-                    Text(
-                        stringResource(R.string.st_disconnect),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clickable { onLogout() }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        color = if (isSignedInOrAdding) Color(0xFF2E9D72) else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
-            // Authentication actions if not signed in
+            // Prominent Add account + Switch buttons when signed in
+            if (auth.status == AntigravityAuthStatus.SIGNED_IN && !auth.isAddingAccount) {
+                AccountActionButtons(
+                    savedCount = savedAccounts.size,
+                    enabled = !state.isRunning && state.agentUpdating != AgentKind.ANTIGRAVITY,
+                    onAddAccount = onAddAccount,
+                    onSwitchAccount = { showAccountSwitcher = true },
+                )
+            }
+
+            // Inline Add-account / initial sign-in OAuth flow
             when (auth.status) {
                 AntigravityAuthStatus.STARTING, AntigravityAuthStatus.COMPLETING -> {
+                    if (auth.isAddingAccount) {
+                        Text(
+                            auth.message ?: stringResource(R.string.account_adding_google),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (auth.isAddingAccount) {
+                        OutlinedButton(
+                            onClick = onCancelAddAccount,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text(stringResource(R.string.action_cancel)) }
+                    }
                 }
                 AntigravityAuthStatus.AWAITING_CODE -> {
+                    if (auth.isAddingAccount) {
+                        Text(
+                            stringResource(R.string.account_adding_google),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PocketOrange,
+                        )
+                    }
                     auth.authorizationUrl?.let { url ->
                         OutlinedButton(
                             onClick = { clipboard.setText(AnnotatedString(url)) },
@@ -1472,6 +1708,13 @@ private fun AgentAntigravityCard(
                     ) {
                         Text(stringResource(R.string.st_complete_signin))
                     }
+                    if (auth.isAddingAccount) {
+                        OutlinedButton(
+                            onClick = onCancelAddAccount,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text(stringResource(R.string.action_cancel)) }
+                    }
                 }
                 AntigravityAuthStatus.SIGNED_OUT, AntigravityAuthStatus.ERROR -> {
                     Button(
@@ -1480,6 +1723,17 @@ private fun AgentAntigravityCard(
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Text(if (auth.status == AntigravityAuthStatus.ERROR) stringResource(R.string.st_reconnect_google) else stringResource(R.string.agent_google_signin))
+                    }
+                    if (savedAccounts.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { showAccountSwitcher = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Default.SwapHoriz, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.account_switch_button_count, savedAccounts.size))
+                        }
                     }
                 }
                 AntigravityAuthStatus.SIGNED_IN -> {}
@@ -1769,6 +2023,7 @@ private fun AgentProviderCard(
     onNewApiKey: (String) -> Unit,
     onToggleNewKey: () -> Unit,
     onAddKey: () -> Unit,
+    onAddKeyDirect: (String, String) -> Unit = { _, _ -> },
     onActivateKey: (String) -> Unit,
     onRemoveKey: (String) -> Unit,
     onOpenModelSheet: () -> Unit,
@@ -1785,6 +2040,59 @@ private fun AgentProviderCard(
     val activeKey = savedKeys.firstOrNull { it.isActive }
     val activeKeyStatus = activeKey?.let { keyConnectionStatuses[it.id] }
     val context = LocalContext.current
+    var showAccountSwitcher by rememberSaveable(state.agentKind, selectedKind) { mutableStateOf(false) }
+    var showAddAccountDialog by rememberSaveable(state.agentKind, selectedKind) { mutableStateOf(false) }
+    val providerTitle = stringResource(selectedKind.titleRes())
+    val agentAccent = when (state.agentKind) {
+        AgentKind.CLAUDE_CODE -> PocketOrange
+        AgentKind.DEEPSEEK_HARNESS -> PocketBlue
+        else -> PocketOrange
+    }
+
+    if (showAccountSwitcher) {
+        AccountSwitcherSheet(
+            title = stringResource(R.string.account_switch_provider_title, providerTitle),
+            subtitle = stringResource(R.string.account_saved_count, savedKeys.size),
+            accounts = savedKeys.map { key ->
+                SwitchableAccountItem(
+                    id = key.id,
+                    title = key.name,
+                    subtitle = if (key.isActive) stringResource(R.string.st_active) else stringResource(R.string.account_tap_to_switch),
+                    isActive = key.isActive,
+                    badgeLetter = key.name.firstOrNull()?.uppercase() ?: providerTitle.firstOrNull()?.uppercase() ?: "A",
+                    badgeColor = agentAccent,
+                )
+            },
+            onSelect = { keyId ->
+                onActivateKey(keyId)
+                showAccountSwitcher = false
+            },
+            onRemove = { keyId ->
+                onRemoveKey(keyId)
+                if (savedKeys.size <= 1) showAccountSwitcher = false
+            },
+            onAddAccount = {
+                showAccountSwitcher = false
+                showAddAccountDialog = true
+            },
+            onDismiss = { showAccountSwitcher = false },
+        )
+    }
+
+    if (showAddAccountDialog) {
+        AddKeyAccountDialog(
+            title = stringResource(R.string.account_add_provider_title, providerTitle),
+            nameLabel = if (selectedKind == ProviderKind.CLAUDE) stringResource(R.string.st_token_name) else stringResource(R.string.account_name_label),
+            namePlaceholder = stringResource(R.string.account_name_placeholder),
+            secretLabel = if (selectedKind == ProviderKind.CLAUDE) stringResource(R.string.provider_claude_token) else stringResource(R.string.provider_api_key),
+            onDismiss = { showAddAccountDialog = false },
+            onSave = { name, secret ->
+                val resolvedName = name.trim().ifBlank { "$providerTitle ${savedKeys.size + 1}" }
+                onAddKeyDirect(resolvedName, secret)
+                showAddAccountDialog = false
+            },
+        )
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1795,6 +2103,65 @@ private fun AgentProviderCard(
         Column(
             Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
         ) {
+            // ── Unified Account header (same Add account + Switch pattern across all agents) ──
+            Text(
+                stringResource(if (savedKeys.size > 1) R.string.account_accounts_title else R.string.account_title),
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(agentAccent.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                        .border(1.dp, agentAccent.copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        (activeKey?.name?.firstOrNull() ?: providerTitle.firstOrNull() ?: 'A').uppercase(),
+                        color = agentAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        activeKey?.name ?: if (selectedKind == ProviderKind.CLAUDE) stringResource(R.string.st_no_subscription_token_saved) else stringResource(R.string.st_no_api_key_saved),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (activeKey != null) {
+                            if (savedKeys.size > 1) {
+                                "$providerTitle · ${stringResource(R.string.account_saved_count, savedKeys.size)}"
+                            } else {
+                                "$providerTitle · ${stringResource(R.string.st_active)}"
+                            }
+                        } else {
+                            providerTitle
+                        },
+                        fontSize = 11.sp,
+                        color = if (activeKey != null) Color(0xFF2E9D72) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            AccountActionButtons(
+                savedCount = savedKeys.size,
+                onAddAccount = { showAddAccountDialog = true },
+                onSwitchAccount = { showAccountSwitcher = true },
+            )
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            Spacer(Modifier.height(14.dp))
+
             Text(stringResource(R.string.agent_provider_title), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
 
@@ -2190,6 +2557,278 @@ private fun AgentProviderCard(
             }
         }
     }
+}
+
+private data class SwitchableAccountItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val isActive: Boolean,
+    val badgeLetter: String,
+    val badgeColor: Color,
+)
+
+@Composable
+private fun AccountActionButtons(
+    savedCount: Int,
+    enabled: Boolean = true,
+    onAddAccount: () -> Unit,
+    onSwitchAccount: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            onClick = onAddAccount,
+            enabled = enabled,
+            modifier = Modifier.weight(1f).height(42.dp),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                stringResource(R.string.account_add),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        OutlinedButton(
+            onClick = onSwitchAccount,
+            enabled = enabled && savedCount > 0,
+            modifier = Modifier.weight(1f).height(42.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(
+                1.dp,
+                if (enabled && savedCount > 0) PocketOrange.copy(alpha = 0.7f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            ),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+        ) {
+            Icon(
+                Icons.Default.SwapHoriz,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (enabled && savedCount > 0) PocketOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                if (savedCount > 1) stringResource(R.string.account_switch_button_count, savedCount)
+                else stringResource(R.string.account_switch),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled && savedCount > 0) PocketOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AccountSwitcherSheet(
+    title: String,
+    subtitle: String,
+    accounts: List<SwitchableAccountItem>,
+    onSelect: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onAddAccount: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var pendingRemove by remember { mutableStateOf<SwitchableAccountItem?>(null) }
+
+    pendingRemove?.let { account ->
+        AlertDialog(
+            onDismissRequest = { pendingRemove = null },
+            title = { Text(stringResource(R.string.account_remove_confirm_title)) },
+            text = { Text(stringResource(R.string.account_remove_confirm_body, account.title)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRemove = null
+                        onRemove(account.id)
+                    },
+                ) {
+                    Text(stringResource(R.string.action_remove), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemove = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (accounts.isEmpty()) {
+                Text(
+                    stringResource(R.string.account_empty_hint),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    accounts.forEach { item ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (item.isActive) PocketOrange.copy(alpha = 0.10f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (item.isActive) PocketOrange.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(item.id) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .background(item.badgeColor.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                                        .border(1.dp, item.badgeColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(item.badgeLetter, color = item.badgeColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        item.title,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        item.subtitle,
+                                        fontSize = 11.sp,
+                                        color = if (item.isActive) Color(0xFF2E9D72) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                AgentSelectionDot(selected = item.isActive)
+                                IconButton(onClick = { pendingRemove = item }) {
+                                    Icon(
+                                        Icons.Default.DeleteSweep,
+                                        contentDescription = stringResource(R.string.action_remove),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Button(
+                onClick = onAddAccount,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.account_add), fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddKeyAccountDialog(
+    title: String,
+    nameLabel: String,
+    namePlaceholder: String,
+    secretLabel: String,
+    onDismiss: () -> Unit,
+    onSave: (name: String, secret: String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    var secretVisible by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { input ->
+                        if ((input.startsWith("sk-") || input.startsWith("ant-") || input.length > 30) &&
+                            !input.contains(" ") && secret.isBlank()
+                        ) {
+                            secret = input.trim()
+                        } else {
+                            name = input
+                        }
+                    },
+                    label = { Text(nameLabel) },
+                    placeholder = { Text(namePlaceholder) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                OutlinedTextField(
+                    value = secret,
+                    onValueChange = { secret = it.trim() },
+                    label = { Text(secretLabel) },
+                    singleLine = true,
+                    visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { secretVisible = !secretVisible }) {
+                            Icon(
+                                if (secretVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = stringResource(R.string.st_toggle_visibility),
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, secret) },
+                enabled = secret.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(stringResource(R.string.account_add))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 @Composable

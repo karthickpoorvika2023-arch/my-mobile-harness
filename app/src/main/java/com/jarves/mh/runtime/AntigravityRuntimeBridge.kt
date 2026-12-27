@@ -26,11 +26,53 @@ import org.json.JSONObject
 
 enum class AntigravityAuthStatus { SIGNED_OUT, STARTING, AWAITING_CODE, COMPLETING, SIGNED_IN, ERROR }
 
+/** Metadata only for a saved Antigravity profile; OAuth tokens stay solely in agy's own folder. */
+data class AntigravityAccount(
+    val id: String,
+    val email: String = "",
+    val label: String = "",
+    val isDefault: Boolean = false,
+)
+
+internal fun sanitizeAntigravityAccountId(accountId: String): String {
+    val filtered = accountId.trim().lowercase(java.util.Locale.ROOT)
+        .filter { it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+        .take(48)
+    return filtered.ifBlank { com.jarves.mh.data.AppPreferences.DEFAULT_ANTIGRAVITY_ACCOUNT_ID }
+}
+
+/**
+ * Resolves the host-side directory for an Antigravity account profile.
+ * "default" uses agy's original directory inside the rootfs untouched;
+ * added accounts use isolated sibling directories bind-mounted at /root/.gemini/antigravity-cli.
+ */
+internal fun antigravityProfileDir(filesDir: File, accountId: String): File {
+    val cleanId = sanitizeAntigravityAccountId(accountId)
+    return if (cleanId == com.jarves.mh.data.AppPreferences.DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+        File(filesDir, "runtime/ubuntu/root/.gemini/antigravity-cli")
+    } else {
+        File(filesDir, "runtime/agy-accounts/$cleanId/antigravity-cli")
+    }
+}
+
+internal fun antigravityProfileBinds(filesDir: File, accountId: String): List<Pair<File, String>> {
+    val cleanId = sanitizeAntigravityAccountId(accountId)
+    if (cleanId == com.jarves.mh.data.AppPreferences.DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+        return emptyList()
+    }
+    // Ensure both host mountpoint and guest target exist for proot bind.
+    File(filesDir, "runtime/ubuntu/root/.gemini/antigravity-cli").mkdirs()
+    val dir = antigravityProfileDir(filesDir, cleanId).apply { mkdirs() }
+    return listOf(dir to "/root/.gemini/antigravity-cli")
+}
+
 data class AntigravityAuthState(
     val status: AntigravityAuthStatus = AntigravityAuthStatus.SIGNED_OUT,
     val authorizationUrl: String? = null,
     val message: String? = null,
     val accountEmail: String? = null,
+    val accountId: String = com.jarves.mh.data.AppPreferences.DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
+    val isAddingAccount: Boolean = false,
 )
 
 internal sealed interface AntigravityParsedEvent {
@@ -181,6 +223,7 @@ class AntigravityRuntimeBridge(
     private val effort: () -> String,
     private val conversationId: (String) -> String?,
     private val saveConversationId: (String, String) -> Unit,
+    private val activeAccountId: () -> String = { com.jarves.mh.data.AppPreferences.DEFAULT_ANTIGRAVITY_ACCOUNT_ID },
 ) : RuntimeBridge {
     private class ActiveRun(
         val sessionId: String,
@@ -235,6 +278,7 @@ class AntigravityRuntimeBridge(
                     guestWorkspacePath = "/workspace/hello",
                     emulateHardLinks = false,
                     outputFile = outputFile,
+                    extraBinds = antigravityProfileBinds(context.filesDir, activeAccountId()),
                 )
                 try {
                     val request = JSONObject()
@@ -392,7 +436,7 @@ class AntigravityRuntimeBridge(
                 emptyMap(),
                 command,
                 guestWorkspacePath = guestWorkspace,
-                extraBinds = skillSession?.binds.orEmpty(),
+                extraBinds = antigravityProfileBinds(context.filesDir, activeAccountId()) + skillSession?.binds.orEmpty(),
                 emulateHardLinks = false,
             )
             run.process = process

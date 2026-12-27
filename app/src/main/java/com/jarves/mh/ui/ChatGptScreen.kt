@@ -1332,7 +1332,58 @@ internal fun ChatGptScreen(
                                 )
                             }
                             Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
-                                CompositionLocalProvider(LocalActiveProject provides standaloneProject) {
+                                CompositionLocalProvider(
+                                    LocalActiveProject provides standaloneProject,
+                                    LocalImageGenerativeEditHandler provides { req ->
+                                        val editInstruction = buildString {
+                                            appendLine("Edit the attached image inside ONLY the white masked region of the mask image (keep all black areas unchanged).")
+                                            if (req.prompt.isNotBlank()) {
+                                                appendLine("Requested change: ${req.prompt}")
+                                            }
+                                            if (req.voiceAudioFile != null) {
+                                                appendLine("Follow the spoken instruction in the attached voice note: /workspace/standalone-chat/attachments/${req.voiceAudioFile.name}")
+                                            }
+                                            if (req.referenceImageFile != null) {
+                                                appendLine("Use the attached reference image to replace/blend into the masked area: /workspace/standalone-chat/attachments/${req.referenceImageFile.name}")
+                                            }
+                                            req.referenceImageUrl?.takeIf(String::isNotBlank)?.let { url ->
+                                                appendLine("Reference image source URL: $url")
+                                            }
+                                            appendLine()
+                                            appendLine("<attached_files>")
+                                            appendLine("- ${req.sourceFile.name}: /workspace/standalone-chat/attachments/${req.sourceFile.name} (image/png)")
+                                            appendLine("- ${req.maskFile.name}: /workspace/standalone-chat/attachments/${req.maskFile.name} (image/png)")
+                                            req.voiceAudioFile?.let {
+                                                appendLine("- ${it.name}: /workspace/standalone-chat/attachments/${it.name} (audio/mp4)")
+                                            }
+                                            req.referenceImageFile?.let {
+                                                val refMime = if (it.name.endsWith(".png", true)) "image/png" else if (it.name.endsWith(".webp", true)) "image/webp" else "image/jpeg"
+                                                appendLine("- ${it.name}: /workspace/standalone-chat/attachments/${it.name} ($refMime)")
+                                            }
+                                            appendLine("</attached_files>")
+                                        }
+                                        val userDisplay = buildString {
+                                            append("✨ Edit selected area")
+                                            if (req.prompt.isNotBlank()) append(": ${req.prompt}")
+                                            if (req.voiceAudioFile != null) append(" (voice note attached)")
+                                            if (req.referenceImageFile != null) append(" (with reference image)")
+                                        }
+                                        messages.add(
+                                            StandaloneMessage(
+                                                fromUser = true,
+                                                text = userDisplay,
+                                                attachmentLabel = req.referenceImageFile?.name ?: req.sourceFile.name,
+                                                audioPath = req.voiceAudioFile?.absolutePath,
+                                                timestampMillis = System.currentTimeMillis(),
+                                            ),
+                                        )
+                                        persistCurrentChat()
+                                        sendMessage(
+                                            overrideText = editInstruction,
+                                            appendUserBubble = false,
+                                        )
+                                    },
+                                ) {
                                     MarkdownText(
                                         markdown = msg.text,
                                         color = MaterialTheme.colorScheme.onBackground,
