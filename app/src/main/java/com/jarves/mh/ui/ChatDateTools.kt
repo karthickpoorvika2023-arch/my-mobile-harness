@@ -666,3 +666,97 @@ internal fun ChatCalendarPickerDialog(
         },
     )
 }
+
+/**
+ * Compact floating side button showing the 3 message age color dots (Green / Yellow / Pink).
+ * Tapping expands a quick jump menu to scroll directly to the start of Today, Yesterday, or Older messages.
+ */
+@Composable
+internal fun ChatAgeColorJumpButton(
+    todayCount: Int,
+    yesterdayCount: Int,
+    olderCount: Int,
+    onJumpToTier: (ChatAgeTier) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val greenDot = Color(0xFF4CAF50)
+    val yellowDot = Color(0xFFFFCA28)
+    val pinkDot = Color(0xFFF06292)
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (expanded) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF18181B).copy(alpha = 0.96f),
+                shadowElevation = 6.dp,
+                modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val items = listOf(
+                        Triple(ChatAgeTier.TODAY, "Today ($todayCount)", greenDot),
+                        Triple(ChatAgeTier.YESTERDAY, "Yesterday ($yesterdayCount)", yellowDot),
+                        Triple(ChatAgeTier.OLDER, "Older ($olderCount)", pinkDot),
+                    )
+                    items.forEach { (tier, label, dotColor) ->
+                        val count = when (tier) {
+                            ChatAgeTier.TODAY -> todayCount
+                            ChatAgeTier.YESTERDAY -> yesterdayCount
+                            ChatAgeTier.OLDER -> olderCount
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (count > 0) dotColor.copy(alpha = 0.16f) else Color.Transparent)
+                                .clickable(enabled = count > 0) {
+                                    expanded = false
+                                    onJumpToTier(tier)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(if (count > 0) dotColor else dotColor.copy(alpha = 0.3f)),
+                            )
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = if (count > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (count > 0) Color.White else Color.White.copy(alpha = 0.35f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0xFF18181B).copy(alpha = 0.88f),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                .clickable { expanded = !expanded },
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (todayCount > 0) greenDot else greenDot.copy(alpha = 0.25f)))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (yesterdayCount > 0) yellowDot else yellowDot.copy(alpha = 0.25f)))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (olderCount > 0) pinkDot else pinkDot.copy(alpha = 0.25f)))
+            }
+        }
+    }
+}

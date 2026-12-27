@@ -7607,6 +7607,31 @@ private fun ChatTab(
                 }
                 approval?.let { request -> item { ApprovalCard(request, onApproval) } }
             }
+            if (filteredMessages.size > 1) {
+                val tierCounts = remember(filteredMessages) {
+                    val today = LocalDate.now()
+                    val t = filteredMessages.count { chatAgeTier(it.createdAt, today) == ChatAgeTier.TODAY }
+                    val y = filteredMessages.count { chatAgeTier(it.createdAt, today) == ChatAgeTier.YESTERDAY }
+                    val o = filteredMessages.count { chatAgeTier(it.createdAt, today) == ChatAgeTier.OLDER }
+                    Triple(t, y, o)
+                }
+                ChatAgeColorJumpButton(
+                    todayCount = tierCounts.first,
+                    yesterdayCount = tierCounts.second,
+                    olderCount = tierCounts.third,
+                    onJumpToTier = { targetTier ->
+                        val today = LocalDate.now()
+                        val hitIdx = filteredMessages.indexOfFirst { chatAgeTier(it.createdAt, today) == targetTier }
+                        if (hitIdx >= 0) {
+                            highlightedMessageId = filteredMessages[hitIdx].id
+                            chatScope.launch { listState.animateScrollToItem(hitIdx) }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 6.dp),
+                )
+            }
             if (!readerAtBottom) {
                 Surface(
                     modifier = Modifier
