@@ -633,6 +633,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onDeleteSavedFolder = viewModel::deleteSavedFolder,
                 onRefreshSavedMessages = viewModel::refreshSavedMessagesInProject,
                 onDeleteMessage = viewModel::deleteChatMessage,
+                onEditMessage = viewModel::editChatMessage,
                 onReloadMessage = viewModel::reloadChatMessage,
                 onBuildAndRunAndroid = viewModel::buildAndRunAndroidApp,
                 onAndroidAction = viewModel::performAndroidAction,
@@ -4739,6 +4740,7 @@ private fun WorkspaceScreen(
     onDeleteSavedFolder: (String) -> Unit = {},
     onRefreshSavedMessages: () -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
+    onEditMessage: (String, String) -> Unit = { _, _ -> },
     onReloadMessage: (String) -> Unit = {},
     onBuildAndRunAndroid: () -> Unit,
     onAndroidAction: (AndroidAction) -> Unit,
@@ -5306,6 +5308,7 @@ private fun WorkspaceScreen(
                         },
                         onOpenSavedFolders = { showSavedFolders = true },
                         onDeleteMessage = onDeleteMessage,
+                        onEditMessage = onEditMessage,
                         onReloadMessage = onReloadMessage,
                         project = state.activeProject,
                         onRunInTerminal = { command ->
@@ -6887,6 +6890,7 @@ private fun ChatTab(
     onRemoveMessageFromSaved: (String) -> Unit = {},
     onOpenSavedFolders: () -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
+    onEditMessage: (String, String) -> Unit = { _, _ -> },
     onReloadMessage: (String) -> Unit = {},
     onRunInTerminal: (String) -> Unit,
     project: Project? = null,
@@ -6945,6 +6949,8 @@ private fun ChatTab(
     var videoPreviewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var pendingSaveAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var editTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var editMessageDraft by remember { mutableStateOf("") }
     var deleteCandidate by remember { mutableStateOf<ChatMessage?>(null) }
     var saveFolderTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var pinTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -7094,6 +7100,32 @@ private fun ChatTab(
         MessageTimingDialog(
             message = target,
             onDismiss = { timingMessage = null },
+        )
+    }
+    editTargetMessage?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editTargetMessage = null },
+            title = { Text("Edit Message") },
+            text = {
+                OutlinedTextField(
+                    value = editMessageDraft,
+                    onValueChange = { editMessageDraft = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 260.dp),
+                    label = { Text("Message text") },
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = editMessageDraft.isNotBlank(),
+                    onClick = {
+                        onEditMessage(target.id, editMessageDraft)
+                        editTargetMessage = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editTargetMessage = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
         )
     }
     pinTargetMessage?.let { target ->
@@ -7546,6 +7578,12 @@ private fun ChatTab(
                                 }
                             },
                             onCopy = { copyMessageText(message) },
+                            onEdit = if (!readOnly && message.text.isNotBlank()) {
+                                {
+                                    editMessageDraft = message.text
+                                    editTargetMessage = message
+                                }
+                            } else null,
                             onReload = { onReloadMessage(message.id) },
                             onShowTiming = { timingMessage = message },
                             onToggleSave = { saveFolderTarget = message },
@@ -7706,45 +7744,53 @@ private fun ChatTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val haptic = LocalHapticFeedback.current
-                        pendingAttachments.forEachIndexed { _, attachment ->
+                        pendingAttachments.forEachIndexed { attIdx, attachment ->
                             var isDragging by remember(attachment.id) { mutableStateOf(false) }
-                            var dragAccumPx by remember(attachment.id) { mutableStateOf(0f) }
+                            var dragOffsetPx by remember(attachment.id) { mutableStateOf(0f) }
+                            var latestIdx by remember(attachment.id) { mutableStateOf(attIdx) }
+                            latestIdx = attIdx
                             Box(
                                 modifier = Modifier
                                     .zIndex(if (isDragging) 10f else 0f)
                                     .graphicsLayer {
-                                        translationX = if (isDragging) dragAccumPx else 0f
-                                        scaleX = if (isDragging) 1.07f else 1f
-                                        scaleY = if (isDragging) 1.07f else 1f
-                                        alpha = if (isDragging) 0.92f else 1f
+                                        translationX = if (isDragging) dragOffsetPx else 0f
+                                        scaleX = if (isDragging) 1.06f else 1f
+                                        scaleY = if (isDragging) 1.06f else 1f
                                     }
+                                    .then(
+                                        if (isDragging) {
+                                            Modifier
+                                                .border(2.dp, PocketOrange, RoundedCornerShape(14.dp))
+                                                .padding(2.dp)
+                                        } else Modifier,
+                                    )
                                     .pointerInput(attachment.id, pendingAttachments.size) {
                                         if (pendingAttachments.size > 1) {
                                             detectDragGesturesAfterLongPress(
                                                 onDragStart = {
                                                     isDragging = true
-                                                    dragAccumPx = 0f
+                                                    dragOffsetPx = 0f
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 },
                                                 onDragEnd = {
                                                     isDragging = false
-                                                    dragAccumPx = 0f
+                                                    dragOffsetPx = 0f
                                                 },
                                                 onDragCancel = {
                                                     isDragging = false
-                                                    dragAccumPx = 0f
+                                                    dragOffsetPx = 0f
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
-                                                    dragAccumPx += dragAmount.x
-                                                    val thresholdPx = 42.dp.toPx()
-                                                    if (dragAccumPx >= thresholdPx) {
+                                                    dragOffsetPx += dragAmount.x
+                                                    val stridePx = 76.dp.toPx()
+                                                    if (dragOffsetPx >= stridePx && latestIdx < pendingAttachments.lastIndex) {
                                                         onMoveAttachment(attachment.id, 1)
-                                                        dragAccumPx = 0f
+                                                        dragOffsetPx -= stridePx
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragAccumPx <= -thresholdPx) {
+                                                    } else if (dragOffsetPx <= -stridePx && latestIdx > 0) {
                                                         onMoveAttachment(attachment.id, -1)
-                                                        dragAccumPx = 0f
+                                                        dragOffsetPx += stridePx
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     }
                                                 },
@@ -8768,6 +8814,7 @@ private fun MessageBubble(
     onRunInTerminal: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
     onCopy: () -> Unit = {},
+    onEdit: (() -> Unit)? = null,
     onReload: () -> Unit = {},
     onShowTiming: () -> Unit = {},
     onToggleSave: () -> Unit = {},
@@ -8844,6 +8891,7 @@ private fun MessageBubble(
             alignEnd = message.fromUser,
             readOnly = readOnly,
             onCopy = onCopy,
+            onEdit = onEdit,
             onReload = onReload,
             onShowTiming = onShowTiming,
             onToggleSave = onToggleSave,
@@ -8860,6 +8908,7 @@ private fun MessageActionRow(
     alignEnd: Boolean,
     readOnly: Boolean,
     onCopy: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onReload: () -> Unit,
     onShowTiming: () -> Unit,
     onToggleSave: () -> Unit,
@@ -8917,6 +8966,19 @@ private fun MessageActionRow(
                     modifier = Modifier.size(17.dp),
                     tint = if (justCopied) savedTint else muted,
                 )
+            }
+            if (onEdit != null) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Edit message",
+                        modifier = Modifier.size(17.dp),
+                        tint = muted,
+                    )
+                }
             }
             IconButton(
                 onClick = onReload,

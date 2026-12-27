@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -341,6 +342,7 @@ internal fun ImageRedactEditorDialog(
     var draftStroke by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var working by remember { mutableStateOf(false) }
+    var showSaveChooser by remember { mutableStateOf(false) }
 
     val baseName = remember(defaultFileName) {
         val stem = defaultFileName.substringAfterLast('/').substringBeforeLast('.').ifBlank { "edited" }
@@ -735,21 +737,7 @@ internal fun ImageRedactEditorDialog(
                             Spacer(Modifier.weight(1f))
                             Button(
                                 enabled = !working,
-                                onClick = {
-                                    working = true
-                                    scope.launch {
-                                        val merged = withContext(Dispatchers.IO) {
-                                            renderEditedBitmap(androidSource, operations.toList(), cropSlices.toList())
-                                        }
-                                        val saved = saveBitmapToGallery(context, merged, baseName)
-                                        working = false
-                                        Toast.makeText(
-                                            context,
-                                            if (saved) "Saved to Gallery (Pictures/MH Custom)" else "Failed to save",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                },
+                                onClick = { showSaveChooser = true },
                                 shape = RoundedCornerShape(10.dp),
                             ) {
                                 if (working) {
@@ -758,12 +746,66 @@ internal fun ImageRedactEditorDialog(
                                     Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
                                 }
                                 Spacer(Modifier.width(5.dp))
-                                Text("Save Gallery", fontSize = 12.sp)
+                                Text("Save", fontSize = 12.sp)
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showSaveChooser) {
+        AlertDialog(
+            onDismissRequest = { showSaveChooser = false },
+            containerColor = Color(0xFF18181B),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text("Save Image") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            showSaveChooser = false
+                            saveToFolderLauncher.launch(baseName)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Choose Folder / Location…", fontSize = 13.sp)
+                    }
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            showSaveChooser = false
+                            working = true
+                            scope.launch {
+                                val merged = withContext(Dispatchers.IO) {
+                                    renderEditedBitmap(androidSource, operations.toList(), cropSlices.toList())
+                                }
+                                val saved = saveBitmapToGallery(context, merged, baseName)
+                                working = false
+                                Toast.makeText(
+                                    context,
+                                    if (saved) "Saved to Gallery (Pictures/MH Custom)" else "Failed to save",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Default.Download, null, tint = Color(0xFFFF9800), modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save to Gallery (Pictures/MH Custom)", color = Color(0xFFFF9800), fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSaveChooser = false }) {
+                    Text("Cancel", color = Color.White.copy(alpha = 0.7f))
+                }
+            },
+        )
     }
 }

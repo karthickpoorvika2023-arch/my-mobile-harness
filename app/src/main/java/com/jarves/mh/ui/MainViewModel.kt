@@ -5860,6 +5860,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun editChatMessage(messageId: String, newText: String) {
+        val cleaned = newText.trim()
+        if (cleaned.isEmpty()) return
+        var updatedAny = false
+        _state.update { state ->
+            val updated = state.messages.map { m ->
+                if (m.id == messageId && m.text != cleaned) {
+                    updatedAny = true
+                    m.copy(text = cleaned)
+                } else m
+            }
+            if (!updatedAny) state else state.copy(messages = updated, toastMessage = "Message updated")
+        }
+        if (updatedAny) persistMessages()
+    }
+
     fun deleteChatMessage(messageId: String) {
         var removed = false
         _state.update { state ->
