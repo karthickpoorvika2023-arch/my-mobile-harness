@@ -22,6 +22,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -68,16 +70,24 @@ internal fun chatAgeTier(instant: Instant, today: LocalDate = LocalDate.now()): 
     }
 }
 
-private val DATE_LABEL_FMT: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault())
+private val WEEKDAY_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEEE", Locale.getDefault())
+
+private val MONTH_DAY_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+
+private val MONTH_YEAR_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
 
 private val SHORT_DATE_FMT: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
 
-internal fun chatDateBucketLabel(date: LocalDate, today: LocalDate = LocalDate.now()): String = when (date) {
-    today -> "Today"
-    today.minusDays(1) -> "Yesterday"
-    else -> date.format(DATE_LABEL_FMT)
+internal fun chatDateBucketLabel(date: LocalDate, today: LocalDate = LocalDate.now()): String = when {
+    date == today -> "Today"
+    date == today.minusDays(1) -> "Yesterday"
+    date.isAfter(today.minusDays(7)) -> date.format(WEEKDAY_FMT)
+    date.isAfter(today.minusDays(30)) -> date.format(MONTH_DAY_FMT)
+    else -> date.format(MONTH_YEAR_FMT)
 }
 
 /**
@@ -138,6 +148,9 @@ internal fun ChatSearchAndDateBar(
     onOpenCalendar: () -> Unit,
     onClearDate: () -> Unit,
     matchCount: Int,
+    activeMatchIndex: Int = 0,
+    onPrevMatch: (() -> Unit)? = null,
+    onNextMatch: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -193,6 +206,26 @@ internal fun ChatSearchAndDateBar(
                     )
                 }
             }
+        }
+        if (searchQuery.isNotBlank() && matchCount > 0 && onPrevMatch != null && onNextMatch != null) {
+            Text(
+                text = "${(activeMatchIndex + 1).coerceIn(1, matchCount)}/$matchCount",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium,
+            )
+            Icon(
+                Icons.Default.KeyboardArrowUp,
+                contentDescription = "Previous match",
+                modifier = Modifier.size(20.dp).clickable { onPrevMatch() },
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Icon(
+                Icons.Default.KeyboardArrowDown,
+                contentDescription = "Next match",
+                modifier = Modifier.size(20.dp).clickable { onNextMatch() },
+                tint = MaterialTheme.colorScheme.primary,
+            )
         }
         if (selectedDate != null) {
             Surface(

@@ -5154,6 +5154,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         preferences.savePendingAttachments(projectId, chatId, current.pendingAttachments)
     }
 
+    fun movePendingAttachment(attachmentId: String, delta: Int) {
+        _state.update { state ->
+            val list = state.pendingAttachments.toMutableList()
+            val idx = list.indexOfFirst { it.id == attachmentId }
+            val target = idx + delta
+            if (idx < 0 || target !in list.indices) return@update state
+            val item = list.removeAt(idx)
+            list.add(target, item)
+            state.copy(pendingAttachments = list)
+        }
+        persistPendingAttachments()
+    }
+
+    fun addNotebookFilesToPending(files: List<File>) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        val chatId = current.activeChatId ?: return
+        if (files.isEmpty()) return
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                files.mapNotNull { file ->
+                    if (!file.isFile || file.length() <= 0L) return@mapNotNull null
+                    runCatching {
+                        val ext = file.extension.lowercase(java.util.Locale.US)
+                        val mime = when (ext) {
+                            "jpg", "jpeg" -> "image/jpeg"
+                            "png" -> "image/png"
+                            "webp" -> "image/webp"
+                            "mp4", "mov", "mkv", "webm" -> "video/mp4"
+                            "m4a", "mp3", "wav", "ogg", "aac" -> "audio/mp4"
+                            else -> "application/octet-stream"
+                        }
+                        val att = file.inputStream().buffered().use { input ->
+                            saveAttachmentStream(project, chatId, file.name, mime, input, unlimitedSize = true)
+                        }
+                        runCatching { file.delete() }
+                        att
+                    }.getOrNull()
+                }
+            }
+            if (added.isNotEmpty()) {
+                _state.update { state ->
+                    state.copy(
+                        pendingAttachments = state.pendingAttachments + added,
+                        toastMessage = "Moved ${added.size} item(s) from Notebook to chat",
+                    )
+                }
+                persistPendingAttachments()
+                refreshProjectFiles()
+            }
+        }
+    }
+
     fun removePendingAttachment(attachmentId: String) {
         val current = _state.value
         val project = current.activeProject ?: return

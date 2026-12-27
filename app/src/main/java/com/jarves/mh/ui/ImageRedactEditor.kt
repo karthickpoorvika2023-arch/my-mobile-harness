@@ -528,8 +528,13 @@ internal fun ImageRedactEditorDialog(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
+                    val opSnapshot = operations.toList()
+                    val previewBitmapLive = remember(androidSource, opSnapshot) {
+                        if (opSnapshot.isEmpty()) sourceBitmap
+                        else renderEditedBitmap(androidSource, opSnapshot, emptyList()).asImageBitmap()
+                    }
                     Image(
-                        bitmap = sourceBitmap,
+                        bitmap = previewBitmapLive,
                         contentDescription = defaultFileName,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit,
@@ -546,41 +551,7 @@ internal fun ImageRedactEditorDialog(
                                 drawRect(stroke, Offset(l, t), Size(cw, ch), style = Stroke(width = 3f))
                             }
                         }
-                        operations.forEach { op ->
-                            when (op) {
-                                is RedactOperation.SolidRect -> drawRectOp(op.rect, Color(op.colorArgb))
-                                is RedactOperation.PixelateRect -> drawRectOp(
-                                    op.rect,
-                                    Color(0xFF888888).copy(alpha = 0.72f),
-                                    stroke = Color.Cyan.copy(alpha = 0.9f),
-                                )
-                                is RedactOperation.BrushStroke -> {
-                                    if (op.points.size >= 2) {
-                                        val p = Path()
-                                        p.moveTo(
-                                            imageBounds.left + op.points[0].first * imageBounds.width,
-                                            imageBounds.top + op.points[0].second * imageBounds.height,
-                                        )
-                                        for (i in 1 until op.points.size) {
-                                            p.lineTo(
-                                                imageBounds.left + op.points[i].first * imageBounds.width,
-                                                imageBounds.top + op.points[i].second * imageBounds.height,
-                                            )
-                                        }
-                                        drawPath(
-                                            path = p,
-                                            color = Color(op.colorArgb),
-                                            style = Stroke(
-                                                width = (op.widthFraction * min(imageBounds.width, imageBounds.height)).coerceAtLeast(6f),
-                                                cap = StrokeCap.Round,
-                                                join = StrokeJoin.Round,
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        cropSlices.forEachIndexed { idx, slice ->
+                        cropSlices.forEach { slice ->
                             drawRectOp(slice, Color(0xFF1A73E8).copy(alpha = 0.16f), stroke = Color(0xFFFF9800))
                         }
                         draftRect?.let { r ->

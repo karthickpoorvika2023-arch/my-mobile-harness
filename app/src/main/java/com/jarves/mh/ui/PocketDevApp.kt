@@ -96,7 +96,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -612,6 +614,8 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onAddRecordedAudio = viewModel::addRecordedAudioAttachment,
                 onConsumeSharedPrompt = viewModel::consumePendingSharedPrompt,
                 onRemoveAttachment = viewModel::removePendingAttachment,
+                onMoveAttachment = viewModel::movePendingAttachment,
+                onAddNotebookFiles = viewModel::addNotebookFilesToPending,
                 onOpenAttachment = viewModel::openChatAttachment,
                 onCropAttachment = viewModel::cropChatAttachment,
                 onSaveAttachmentCopy = viewModel::saveChatAttachmentCopy,
@@ -4716,6 +4720,8 @@ private fun WorkspaceScreen(
     onAddRecordedAudio: (File) -> Unit = {},
     onConsumeSharedPrompt: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onMoveAttachment: (String, Int) -> Unit = { _, _ -> },
+    onAddNotebookFiles: (List<File>) -> Unit = {},
     onOpenAttachment: (ChatAttachment) -> Unit,
     onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
     onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
@@ -5135,6 +5141,28 @@ private fun WorkspaceScreen(
                             else Icon(Icons.Default.PlayArrow, stringResource(R.string.ws_build_run_android))
                         }
                     }
+                    val topBarContext = LocalContext.current
+                    var showNotebook by remember { mutableStateOf(false) }
+                    if (showNotebook) {
+                        NotebookOverlayDialog(
+                            onDismiss = { showNotebook = false },
+                            onSendToChat = { text, files ->
+                                if (files.isNotEmpty()) onAddNotebookFiles(files)
+                                if (text.isNotBlank()) {
+                                    val draftCtx = state.activeProject?.id.orEmpty()
+                                    val prefs = topBarContext.getSharedPreferences("mh_chat_drafts", Context.MODE_PRIVATE)
+                                    val key = "draft_$draftCtx"
+                                    val prev = prefs.getString(key, "").orEmpty()
+                                    val merged = if (prev.isBlank()) text else "$prev\n$text"
+                                    prefs.edit().putString(key, merged).apply()
+                                }
+                                selectedTab = WorkspaceTab.CHAT
+                            },
+                        )
+                    }
+                    IconButton(onClick = { showNotebook = true }) {
+                        Icon(Icons.Default.EditNote, contentDescription = "Notebook", tint = PocketOrange)
+                    }
                     IconButton(onClick = { showSavedFolders = true }) {
                         Icon(Icons.Outlined.BookmarkBorder, stringResource(R.string.saved_folder_view))
                     }
@@ -5238,6 +5266,7 @@ private fun WorkspaceScreen(
                             }
                         },
                         onRemoveAttachment = onRemoveAttachment,
+                        onMoveAttachment = onMoveAttachment,
                         onOpenAttachment = onOpenAttachment,
                         onCropAttachment = onCropAttachment,
                         onSaveAttachmentCopy = onSaveAttachmentCopy,
@@ -6816,6 +6845,8 @@ private fun ChatTab(
     pendingSharedPrompt: String? = null,
     onConsumeSharedPrompt: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit,
+    onMoveAttachment: (String, Int) -> Unit = { _, _ -> },
+    onAddNotebookFiles: (List<File>) -> Unit = {},
     onOpenAttachment: (ChatAttachment) -> Unit,
     onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
     onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
@@ -7369,6 +7400,14 @@ private fun ChatTab(
                 dateOk && queryOk
             }
         }
+        val matchIndices = remember(filteredMessages, searchQuery) {
+            val q = searchQuery.trim()
+            if (q.isEmpty()) emptyList()
+            else filteredMessages.indices.filter { idx ->
+                filteredMessages[idx].text.contains(q, ignoreCase = true)
+            }
+        }
+        var activeMatchCursor by remember(searchQuery, matchIndices.size) { mutableStateOf(0) }
         if (messages.size > 1) {
             ChatSearchAndDateBar(
                 searchQuery = searchQuery,
@@ -7376,7 +7415,22 @@ private fun ChatTab(
                 selectedDate = selectedFilterDate,
                 onOpenCalendar = { showCalendarPicker = true },
                 onClearDate = { selectedFilterDate = null },
-                matchCount = filteredMessages.size,
+                matchCount = matchIndices.size,
+                activeMatchIndex = activeMatchCursor,
+                onPrevMatch = {
+                    if (matchIndices.isNotEmpty()) {
+                        val next = (activeMatchCursor - 1 + matchIndices.size) % matchIndices.size
+                        activeMatchCursor = next
+                        chatScope.launch { listState.animateScrollToItem(matchIndices[next]) }
+                    }
+                },
+                onNextMatch = {
+                    if (matchIndices.isNotEmpty()) {
+                        val next = (activeMatchCursor + 1) % matchIndices.size
+                        activeMatchCursor = next
+                        chatScope.launch { listState.animateScrollToItem(matchIndices[next]) }
+                    }
+                },
             )
         }
         if (showCalendarPicker) {
@@ -7592,22 +7646,45 @@ private fun ChatTab(
                             .padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        pendingAttachments.forEach { attachment ->
-                            AttachmentChip(
-                                attachment = attachment,
-                                project = project,
-                                onOpen = when {
-                                    isImageAttachment(attachment) && project != null -> {
-                                        { openImagePreview(attachment, true) }
+                        pendingAttachments.forEachIndexed { attIdx, attachment ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                AttachmentChip(
+                                    attachment = attachment,
+                                    project = project,
+                                    onOpen = when {
+                                        isImageAttachment(attachment) && project != null -> {
+                                            { openImagePreview(attachment, true) }
+                                        }
+                                        isVideoAttachment(attachment) && project != null -> {
+                                            { videoPreviewAttachment = attachment }
+                                        }
+                                        isAudioAttachment(attachment) && project != null -> null
+                                        else -> null
+                                    },
+                                    onRemove = { onRemoveAttachment(attachment.id) },
+                                )
+                                if (pendingAttachments.size > 1) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                            contentDescription = "Move left",
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable(enabled = attIdx > 0) { onMoveAttachment(attachment.id, -1) },
+                                            tint = if (attIdx > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                        )
+                                        Text("${attIdx + 1}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Move right",
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable(enabled = attIdx < pendingAttachments.lastIndex) { onMoveAttachment(attachment.id, 1) },
+                                            tint = if (attIdx < pendingAttachments.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                        )
                                     }
-                                    isVideoAttachment(attachment) && project != null -> {
-                                        { videoPreviewAttachment = attachment }
-                                    }
-                                    isAudioAttachment(attachment) && project != null -> null
-                                    else -> null
-                                },
-                                onRemove = { onRemoveAttachment(attachment.id) },
-                            )
+                                }
+                            }
                         }
                     }
                 }
