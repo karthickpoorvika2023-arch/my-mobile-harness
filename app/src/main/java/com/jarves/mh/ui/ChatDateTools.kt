@@ -1,10 +1,13 @@
 package com.jarves.mh.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,10 +51,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -860,9 +869,52 @@ internal fun ChatAgeColorPickerDialog(
     onSave: (ChatAgePalette) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var activeTier by remember { mutableStateOf(ChatAgeTier.TODAY) }
     var todayColor by remember { mutableStateOf(initial.today) }
     var yesterdayColor by remember { mutableStateOf(initial.yesterday) }
     var olderColor by remember { mutableStateOf(initial.older) }
+
+    fun colorFor(tier: ChatAgeTier): Color = when (tier) {
+        ChatAgeTier.TODAY -> todayColor
+        ChatAgeTier.YESTERDAY -> yesterdayColor
+        ChatAgeTier.OLDER -> olderColor
+    }
+
+    fun setColor(tier: ChatAgeTier, value: Color) {
+        when (tier) {
+            ChatAgeTier.TODAY -> todayColor = value
+            ChatAgeTier.YESTERDAY -> yesterdayColor = value
+            ChatAgeTier.OLDER -> olderColor = value
+        }
+    }
+
+    var hue by remember { mutableStateOf(0f) }
+    var saturation by remember { mutableStateOf(0.7f) }
+    var brightness by remember { mutableStateOf(0.8f) }
+
+    fun loadHsvFrom(color: Color) {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(color.toArgb(), hsv)
+        hue = hsv[0]
+        saturation = hsv[1]
+        brightness = hsv[2]
+    }
+
+    // Sync HSV sliders whenever user switches between Today / Yesterday / Older tabs
+    androidx.compose.runtime.LaunchedEffect(activeTier) {
+        loadHsvFrom(colorFor(activeTier))
+    }
+
+    fun updateFromHsv(h: Float, s: Float, v: Float) {
+        hue = h.coerceIn(0f, 360f)
+        saturation = s.coerceIn(0f, 1f)
+        brightness = v.coerceIn(0f, 1f)
+        val argb = android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, brightness))
+        setColor(activeTier, Color(argb))
+    }
+
+    val currentColor = colorFor(activeTier)
+    val hexText = remember(currentColor) { String.format("#%06X", 0xFFFFFF and currentColor.toArgb()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -874,10 +926,198 @@ internal fun ChatAgeColorPickerDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                AgeColorSwatchRow("Today (இன்று)", todayColor) { todayColor = it }
-                AgeColorSwatchRow("Yesterday (நேற்று)", yesterdayColor) { yesterdayColor = it }
-                AgeColorSwatchRow("Older (பழையது)", olderColor) { olderColor = it }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // 3 Tier tabs (Today / Yesterday / Older)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val tabs = listOf(
+                        ChatAgeTier.TODAY to "இன்று",
+                        ChatAgeTier.YESTERDAY to "நேற்று",
+                        ChatAgeTier.OLDER to "பழையது",
+                    )
+                    tabs.forEach { (tier, label) ->
+                        val selected = activeTier == tier
+                        val dot = colorFor(tier)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) dot.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) dot else Color.White.copy(alpha = 0.14f),
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { activeTier = tier },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(dot))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    label,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Photoshop-style 2D Saturation / Brightness (Value) Color Box
+                var boxSize by remember { mutableStateOf(IntSize.Zero) }
+                val pureHueColor = remember(hue) {
+                    Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f)))
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(170.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                        .onSizeChanged { boxSize = it }
+                        .pointerInput(activeTier, hue) {
+                            detectTapGestures { offset ->
+                                if (boxSize.width > 0 && boxSize.height > 0) {
+                                    val s = (offset.x / boxSize.width.toFloat()).coerceIn(0f, 1f)
+                                    val v = (1f - offset.y / boxSize.height.toFloat()).coerceIn(0f, 1f)
+                                    updateFromHsv(hue, s, v)
+                                }
+                            }
+                        }
+                        .pointerInput(activeTier, hue) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                if (boxSize.width > 0 && boxSize.height > 0) {
+                                    val s = (change.position.x / boxSize.width.toFloat()).coerceIn(0f, 1f)
+                                    val v = (1f - change.position.y / boxSize.height.toFloat()).coerceIn(0f, 1f)
+                                    updateFromHsv(hue, s, v)
+                                }
+                            }
+                        },
+                ) {
+                    Canvas(Modifier.matchParentSize()) {
+                        // Horizontal: White -> Pure Hue (Saturation)
+                        drawRect(brush = Brush.horizontalGradient(listOf(Color.White, pureHueColor)))
+                        // Vertical: Transparent -> Black (Brightness)
+                        drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
+                        // Picker crosshair ring
+                        val cx = saturation * size.width
+                        val cy = (1f - brightness) * size.height
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            radius = 10.dp.toPx(),
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 3.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = 8.dp.toPx(),
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 2.dp.toPx()),
+                        )
+                    }
+                }
+
+                // Rainbow Hue Slider (0..360°)
+                var hueSize by remember { mutableStateOf(IntSize.Zero) }
+                val rainbow = remember {
+                    listOf(
+                        Color.Red,
+                        Color.Yellow,
+                        Color.Green,
+                        Color.Cyan,
+                        Color.Blue,
+                        Color.Magenta,
+                        Color.Red,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
+                        .onSizeChanged { hueSize = it }
+                        .pointerInput(activeTier, saturation, brightness) {
+                            detectTapGestures { offset ->
+                                if (hueSize.width > 0) {
+                                    val h = (offset.x / hueSize.width.toFloat()).coerceIn(0f, 1f) * 360f
+                                    updateFromHsv(h, saturation, brightness)
+                                }
+                            }
+                        }
+                        .pointerInput(activeTier, saturation, brightness) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                if (hueSize.width > 0) {
+                                    val h = (change.position.x / hueSize.width.toFloat()).coerceIn(0f, 1f) * 360f
+                                    updateFromHsv(h, saturation, brightness)
+                                }
+                            }
+                        },
+                ) {
+                    Canvas(Modifier.matchParentSize()) {
+                        drawRect(brush = Brush.horizontalGradient(rainbow))
+                        val tx = (hue / 360f).coerceIn(0f, 1f) * size.width
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            radius = 10.dp.toPx(),
+                            center = Offset(tx, size.height / 2f),
+                            style = Stroke(width = 3.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = 8.dp.toPx(),
+                            center = Offset(tx, size.height / 2f),
+                            style = Stroke(width = 2.dp.toPx()),
+                        )
+                    }
+                }
+
+                // Live Preview Row (selected swatch + hex + tinted chat bubble sample)
+                val previewBubble = remember(currentColor) {
+                    val base = Color(0xFF141417)
+                    Color(
+                        red = base.red + (currentColor.red - base.red) * 0.26f,
+                        green = base.green + (currentColor.green - base.green) * 0.26f,
+                        blue = base.blue + (currentColor.blue - base.blue) * 0.26f,
+                        alpha = 1f,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(currentColor)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+                    )
+                    Text(hexText, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = previewBubble,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, currentColor.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            "Preview",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
             }
         },
         dismissButton = {
@@ -888,6 +1128,7 @@ internal fun ChatAgeColorPickerDialog(
                         todayColor = defaults.today
                         yesterdayColor = defaults.yesterday
                         olderColor = defaults.older
+                        loadHsvFrom(colorFor(activeTier))
                     },
                 ) {
                     Text("Reset", color = Color(0xFFFFB74D))
@@ -907,43 +1148,4 @@ internal fun ChatAgeColorPickerDialog(
             }
         },
     )
-}
-
-@Composable
-private fun AgeColorSwatchRow(
-    label: String,
-    selected: Color,
-    onSelect: (Color) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(12.dp).clip(CircleShape).background(selected))
-            Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            CHAT_AGE_COLOR_SWATCHES.forEach { swatch ->
-                val isSelected = swatch.toArgb() == selected.toArgb()
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(swatch)
-                        .border(
-                            width = if (isSelected) 2.5.dp else 1.dp,
-                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.25f),
-                            shape = CircleShape,
-                        )
-                        .clickable { onSelect(swatch) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isSelected) {
-                        Icon(Icons.Default.Check, null, tint = Color.Black, modifier = Modifier.size(15.dp))
-                    }
-                }
-            }
-        }
-    }
 }

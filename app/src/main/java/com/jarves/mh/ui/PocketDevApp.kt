@@ -5344,6 +5344,7 @@ private fun WorkspaceScreen(
                     files = state.workspaceFiles,
                     loading = state.filesLoading,
                     suggestedProjectRoot = state.suggestedProjectRoot,
+                    project = state.activeProject,
                     onRefresh = onRefreshFiles,
                     onReaTarget = onReaTarget,
                     onLoadDirectory = onLoadProjectDirectory,
@@ -6447,6 +6448,7 @@ private fun FilesTab(
     gitEnabled: Boolean = false,
     onCommitAndPush: (message: String) -> Unit = {},
     onReaTarget: (String) -> ReaTarget?,
+    project: Project? = null,
 ) {
     var expandedDirectories by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var showRea by remember { mutableStateOf(false) }
@@ -6601,6 +6603,27 @@ private fun FilesTab(
         }
         items(visibleFiles, key = { it.path }) { entry ->
             var entryMenuOpen by remember { mutableStateOf(false) }
+            val filesCtx = LocalContext.current
+            val ext = remember(entry.name) { entry.name.substringAfterLast('.', "").lowercase() }
+            val isImageFile = !entry.isDirectory && ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
+            val isVideoFile = !entry.isDirectory && ext in setOf("mp4", "mov", "mkv", "webm", "3gp", "avi")
+            val isAudioFile = !entry.isDirectory && ext in setOf("m4a", "mp3", "wav", "ogg", "aac", "opus", "amr")
+            val resolvedFile = remember(project?.id, project?.rootPath, entry.path, isImageFile, isVideoFile, isAudioFile) {
+                if (project != null && (isImageFile || isVideoFile || isAudioFile)) {
+                    val base = File(filesCtx.filesDir, "workspaces/${project.id}")
+                    val root = if (project.rootPath.isBlank()) base else File(base, project.rootPath)
+                    File(root, entry.path).takeIf { it.isFile }
+                } else null
+            }
+            val playbackKey = "files:${project?.id.orEmpty()}:${entry.path}"
+            val isAudioActive = isAudioFile && InlineAudioPlaybackManager.activeKey == playbackKey
+            val isAudioPlaying = isAudioActive && InlineAudioPlaybackManager.isPlaying
+            LaunchedEffect(isAudioPlaying) {
+                while (isAudioPlaying) {
+                    InlineAudioPlaybackManager.pollPosition()
+                    kotlinx.coroutines.delay(200)
+                }
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -6621,7 +6644,7 @@ private fun FilesTab(
                         }
                     }
                     .padding(start = (entry.depth * 20).dp)
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = if (isImageFile || isVideoFile) 6.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (selectionMode) {
@@ -6652,17 +6675,71 @@ private fun FilesTab(
                     )
                     Spacer(Modifier.width(5.dp))
                 }
-                Icon(
-                    if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Description,
-                    null,
-                    tint = if (entry.isDirectory) PocketOrange else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                when {
+                    resolvedFile != null && isImageFile -> {
+                        FilesMediaThumbnail(file = resolvedFile, isVideo = false)
+                    }
+                    resolvedFile != null && isVideoFile -> {
+                        FilesMediaThumbnail(file = resolvedFile, isVideo = true)
+                    }
+                    resolvedFile != null && isAudioFile -> {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isAudioPlaying) PocketOrange else PocketOrange.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable {
+                                    InlineAudioPlaybackManager.toggle(playbackKey, resolvedFile) {
+                                        Toast.makeText(filesCtx, "Could not play audio", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isAudioPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (isAudioPlaying) "Pause" else "Play",
+                                    tint = if (isAudioPlaying) Color(0xFF1F1105) else PocketOrange,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Icon(
+                            if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Description,
+                            null,
+                            tint = if (entry.isDirectory) PocketOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Spacer(Modifier.width(11.dp))
-                Text(
-                    if (entry.isDirectory) "${entry.name} (${entry.childCount?.toString() ?: "…"})" else entry.name,
-                    Modifier.weight(1f),
-                    color = if (!entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (entry.isDirectory) "${entry.name} (${entry.childCount?.toString() ?: "…"})" else entry.name,
+                        color = if (!entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isAudioActive) {
+                        val total = InlineAudioPlaybackManager.durationMs.coerceAtLeast(1)
+                        val pos = InlineAudioPlaybackManager.positionMs.coerceIn(0, total)
+                        val fraction = (pos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            color = PocketOrange,
+                            trackColor = Color.White.copy(alpha = 0.15f),
+                            modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "${formatAudioClock(pos)} / ${formatAudioClock(total)}",
+                            fontSize = 10.sp,
+                            color = PocketOrange,
+                        )
+                    }
+                }
                 if (!entry.isDirectory) {
                     gitStatus[entry.path]?.let { WorkspaceGitBadge(it) }
                     Spacer(Modifier.width(8.dp))
@@ -10051,5 +10128,91 @@ private fun BrandMark(modifier: Modifier = Modifier, compact: Boolean = false) {
             modifier = Modifier.size(iconSize),
             tint = primary,
         )
+    }
+}
+
+private fun formatAudioClock(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val min = totalSec / 60
+    val sec = totalSec % 60
+    return String.format("%d:%02d", min, sec)
+}
+
+/** Crisp 56x56 rounded thumbnail preview for image and video files inside the Files tab. */
+@Composable
+private fun FilesMediaThumbnail(
+    file: File,
+    isVideo: Boolean,
+) {
+    var thumbnail by remember(file.absolutePath, file.lastModified(), isVideo) {
+        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    }
+    LaunchedEffect(file.absolutePath, file.lastModified(), isVideo) {
+        thumbnail = withContext(Dispatchers.IO) {
+            runCatching {
+                if (isVideo) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?.let { bmp ->
+                                val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, 144, 144, true)
+                                if (scaled !== bmp) bmp.recycle()
+                                scaled.asImageBitmap()
+                            }
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                } else {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (maxDim / sample > 240) sample *= 2
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(56.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val img = thumbnail
+        if (img != null) {
+            Image(
+                bitmap = img,
+                contentDescription = file.name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+            if (isVideo) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        } else {
+            Icon(
+                imageVector = if (isVideo) Icons.Default.PlayArrow else Icons.Default.Image,
+                contentDescription = null,
+                tint = PocketOrange.copy(alpha = 0.8f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
 }
