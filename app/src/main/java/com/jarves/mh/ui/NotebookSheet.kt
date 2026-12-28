@@ -80,9 +80,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
-private data class NotebookEntry(
+internal data class NotebookEntry(
     val id: String = UUID.randomUUID().toString(),
     val folder: String,
     val type: String, // "text" | "audio" | "image" | "video" | "file"
@@ -91,7 +94,7 @@ private data class NotebookEntry(
     val displayName: String = "",
 )
 
-private class NotebookStore(context: Context) {
+internal class NotebookStore(context: Context) {
     private val prefs = context.getSharedPreferences("mh_notebook_temp", Context.MODE_PRIVATE)
     val rootDir = File(context.filesDir, "notebook_temp").apply { mkdirs() }
 
@@ -146,6 +149,74 @@ private class NotebookStore(context: Context) {
         }
         prefs.edit().putString("entries", arr.toString()).apply()
     }
+}
+
+/**
+ * Saves a queued follow-up message (prompt + all attached files) safely into its own
+ * Notebook folder so it survives restarts and can be sent back to chat anytime via "Go".
+ */
+internal fun saveQueuedFollowUpToNotebook(
+    context: Context,
+    prompt: String,
+    files: List<Pair<File, String>>,
+): String {
+    val store = NotebookStore(context)
+    val existingFolders = store.loadFolders().toMutableList()
+    val existingEntries = store.loadEntries().toMutableList()
+
+    val timeLabel = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+    val baseName = "Queue · $timeLabel"
+    var folderName = baseName
+    var suffix = 2
+    while (existingFolders.any { it.equals(folderName, ignoreCase = true) }) {
+        folderName = "$baseName ($suffix)"
+        suffix++
+    }
+
+    // Place the newest queued snapshot first so opening Notes lands straight on it.
+    existingFolders.add(0, folderName)
+
+    val cleanPrompt = prompt.trim()
+    if (cleanPrompt.isNotEmpty()) {
+        existingEntries.add(
+            NotebookEntry(
+                folder = folderName,
+                type = "text",
+                text = cleanPrompt,
+            ),
+        )
+    }
+
+    files.forEachIndexed { idx, (src, displayName) ->
+        if (!src.isFile || src.length() <= 0L) return@forEachIndexed
+        val safeName = displayName.ifBlank { src.name }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dest = File(store.rootDir, "queue_${System.currentTimeMillis()}_${idx}_$safeName")
+        val copied = runCatching {
+            src.copyTo(dest, overwrite = true)
+            dest.isFile && dest.length() > 0L
+        }.getOrDefault(false)
+        if (copied) {
+            val lower = safeName.lowercase(Locale.US)
+            val type = when {
+                lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif") -> "image"
+                lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".mkv") || lower.endsWith(".webm") || lower.endsWith(".3gp") -> "video"
+                lower.endsWith(".m4a") || lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".aac") -> "audio"
+                else -> "file"
+            }
+            existingEntries.add(
+                NotebookEntry(
+                    folder = folderName,
+                    type = type,
+                    filePath = dest.absolutePath,
+                    displayName = safeName,
+                ),
+            )
+        }
+    }
+
+    store.saveFolders(existingFolders)
+    store.saveEntries(existingEntries)
+    return folderName
 }
 
 private fun queryDisplayName(context: Context, uri: Uri): String {
@@ -417,6 +488,23 @@ internal fun NotebookOverlayDialog(
                                         Text("${entry.type.uppercase()} · ${kb} KB", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
+                                // Individual Go button to move just this item straight back to chat
+                                TextButton(
+                                    onClick = {
+                                        if (entry.type == "text") {
+                                            onSendToChat(entry.text, emptyList())
+                                        } else {
+                                            val file = entry.filePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
+                                            onSendToChat("", listOfNotNull(file))
+                                        }
+                                        allEntries.removeAll { it.id == entry.id }
+                                        persist()
+                                        onDismiss()
+                                    },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text("Go", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = orange)
+                                }
                                 // Reorder up/down within folder
                                 Column {
                                     Icon(
@@ -552,7 +640,7 @@ internal fun NotebookOverlayDialog(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Send to Chat (${folderEntries.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Go · Chat (${folderEntries.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

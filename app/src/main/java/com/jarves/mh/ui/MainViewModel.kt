@@ -5387,6 +5387,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistPendingAttachments()
     }
 
+    fun deliverNotebookTextToChat(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        _state.update { state ->
+            val prev = state.pendingSharedPrompt?.trim().orEmpty()
+            val merged = if (prev.isEmpty()) clean else "$prev\n$clean"
+            state.copy(pendingSharedPrompt = merged)
+        }
+    }
+
+    fun moveQueuedFollowUpToNotebook(id: String) {
+        val selected = pendingFollowUps.firstOrNull { it.id == id } ?: return
+        val project = _state.value.projects.firstOrNull { it.id == selected.projectId }
+            ?: _state.value.activeProject
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val savedFolder = withContext(Dispatchers.IO) {
+                val resolvedFiles = selected.attachments.mapNotNull { att ->
+                    val root = project?.let { runCatching { projectWorkspaceRoot(it) }.getOrNull() } ?: return@mapNotNull null
+                    val file = runCatching { File(root, att.relativePath).canonicalFile }.getOrNull() ?: return@mapNotNull null
+                    if (file.isFile) file to att.displayName else null
+                }
+                saveQueuedFollowUpToNotebook(app, selected.prompt, resolvedFiles)
+            }
+            pendingFollowUps.remove(selected)
+            persistQueuedFollowUps()
+            _state.update {
+                it.copy(
+                    queuedFollowUps = pendingFollowUps.toList(),
+                    toastMessage = "Saved to Notebook ($savedFolder) — tap Go to bring back",
+                )
+            }
+        }
+    }
+
     fun addNotebookFilesToPending(files: List<File>) {
         val current = _state.value
         val project = current.activeProject ?: return

@@ -566,6 +566,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onStop = viewModel::stopTask,
                 onSteerFollowUp = viewModel::steerQueuedFollowUp,
                 onRemoveFollowUp = viewModel::removeQueuedFollowUp,
+                onMoveFollowUpToNote = viewModel::moveQueuedFollowUpToNotebook,
                 onApproval = viewModel::answerApproval,
                 onRefreshFiles = viewModel::refreshProjectFiles,
                 onLoadProjectDirectory = viewModel::loadProjectDirectory,
@@ -623,6 +624,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onRemoveAttachment = viewModel::removePendingAttachment,
                 onMoveAttachment = viewModel::movePendingAttachment,
                 onAddNotebookFiles = viewModel::addNotebookFilesToPending,
+                onDeliverNotebookText = viewModel::deliverNotebookTextToChat,
                 onOpenAttachment = viewModel::openChatAttachment,
                 onCropAttachment = viewModel::cropChatAttachment,
                 onSaveAttachmentCopy = viewModel::saveChatAttachmentCopy,
@@ -4680,6 +4682,7 @@ private fun WorkspaceScreen(
     onStop: () -> Unit,
     onSteerFollowUp: (String) -> Unit,
     onRemoveFollowUp: (String) -> Unit,
+    onMoveFollowUpToNote: (String) -> Unit = {},
     onApproval: (Boolean) -> Unit,
     onRefreshFiles: () -> Unit,
     onLoadProjectDirectory: (String) -> Unit,
@@ -4737,6 +4740,7 @@ private fun WorkspaceScreen(
     onRemoveAttachment: (String) -> Unit,
     onMoveAttachment: (String, Int) -> Unit = { _, _ -> },
     onAddNotebookFiles: (List<File>) -> Unit = {},
+    onDeliverNotebookText: (String) -> Unit = {},
     onOpenAttachment: (ChatAttachment) -> Unit,
     onCropAttachment: (ChatAttachment, NormalizedCropRect, Boolean, (ChatAttachment?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
     onSaveAttachmentCopy: (ChatAttachment, Uri) -> Unit = { _, _ -> },
@@ -5174,14 +5178,7 @@ private fun WorkspaceScreen(
                             },
                             onSendToChat = { text, files ->
                                 if (files.isNotEmpty()) onAddNotebookFiles(files)
-                                if (text.isNotBlank()) {
-                                    val draftCtx = state.activeProject?.id.orEmpty()
-                                    val prefs = topBarContext.getSharedPreferences("mh_chat_drafts", Context.MODE_PRIVATE)
-                                    val key = "draft_$draftCtx"
-                                    val prev = prefs.getString(key, "").orEmpty()
-                                    val merged = if (prev.isBlank()) text else "$prev\n$text"
-                                    prefs.edit().putString(key, merged).apply()
-                                }
+                                if (text.isNotBlank()) onDeliverNotebookText(text)
                                 showNotebook = false
                                 selectedTab = WorkspaceTab.CHAT
                             },
@@ -5338,6 +5335,7 @@ private fun WorkspaceScreen(
                         },
                         onSteerFollowUp = onSteerFollowUp,
                         onRemoveFollowUp = onRemoveFollowUp,
+                        onMoveFollowUpToNote = onMoveFollowUpToNote,
                         backgroundRunningChatTitle = backgroundRunningLabel,
                         onOpenBackgroundChat = onOpenBackgroundChat,
                     )
@@ -6967,6 +6965,7 @@ private fun ChatTab(
     onRemoveAttachment: (String) -> Unit,
     onMoveAttachment: (String, Int) -> Unit = { _, _ -> },
     onAddNotebookFiles: (List<File>) -> Unit = {},
+    onDeliverNotebookText: (String) -> Unit = {},
     showSearchBar: Boolean = false,
     onCloseSearchBar: () -> Unit = {},
     onOpenAttachment: (ChatAttachment) -> Unit,
@@ -6997,6 +6996,7 @@ private fun ChatTab(
     queuedFollowUps: List<QueuedFollowUp> = emptyList(),
     onSteerFollowUp: (String) -> Unit = {},
     onRemoveFollowUp: (String) -> Unit = {},
+    onMoveFollowUpToNote: (String) -> Unit = {},
     backgroundRunningChatTitle: String? = null,
     onOpenBackgroundChat: () -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit = {},
@@ -7926,6 +7926,7 @@ private fun ChatTab(
                                 followUp = followUp,
                                 onSteer = { onSteerFollowUp(followUp.id) },
                                 onRemove = { onRemoveFollowUp(followUp.id) },
+                                onMoveToNote = { onMoveFollowUpToNote(followUp.id) },
                             )
                         }
                     }
@@ -8422,9 +8423,20 @@ private fun QueuedFollowUpCard(
     followUp: QueuedFollowUp,
     onSteer: () -> Unit,
     onRemove: () -> Unit,
+    onMoveToNote: () -> Unit = {},
 ) {
+    val haptic = LocalHapticFeedback.current
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = {},
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onMoveToNote()
+                },
+            ),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -8441,13 +8453,18 @@ private fun QueuedFollowUpCard(
                     fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (followUp.attachments.isNotEmpty()) {
-                    Text(
-                        pluralStringResource(R.plurals.an_attachments, followUp.attachments.size, followUp.attachments.size),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                val metaText = buildString {
+                    if (followUp.attachments.isNotEmpty()) {
+                        append(pluralStringResource(R.plurals.an_attachments, followUp.attachments.size, followUp.attachments.size))
+                        append(" · ")
+                    }
+                    append("Hold → Note")
                 }
+                Text(
+                    metaText,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             TextButton(onClick = onSteer) { Text(stringResource(R.string.an_steer)) }
             IconButton(onClick = onRemove, modifier = Modifier.size(38.dp)) {
