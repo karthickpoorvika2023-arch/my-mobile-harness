@@ -11,7 +11,9 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Build
 import android.speech.RecognizerIntent
+import android.telephony.SmsManager
 import android.widget.Toast
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -19,6 +21,7 @@ import androidx.core.graphics.drawable.IconCompat
 import com.jarves.mh.MainActivity
 import java.io.File
 import java.security.MessageDigest
+import java.security.SecureRandom
 import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,6 +64,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -153,6 +157,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -259,22 +264,68 @@ private class StandaloneChatStore(context: Context) {
         else prefs.edit().putString(key, uriString).apply()
     }
 
-    private fun hashPassword(raw: String): String {
+    private fun hashLegacyPassword(raw: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("mh_cgpt_lock_v1:$raw".toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    fun hasLockPassword(): Boolean =
-        !prefs.getString("chat_lock_pw_hash", null).isNullOrBlank()
-
-    fun setLockPassword(password: String) {
-        prefs.edit().putString("chat_lock_pw_hash", hashPassword(password)).apply()
+    private fun hashChatPassword(chatId: String, raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("mh_cgpt_lock_v2:$chatId:$raw".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
-    fun verifyLockPassword(password: String): Boolean {
-        val stored = prefs.getString("chat_lock_pw_hash", null)?.takeIf { it.isNotBlank() } ?: return false
-        return hashPassword(password) == stored
+    fun setLockPassword(chatId: String, password: String) {
+        prefs.edit().putString("chat_lock_pw_hash_$chatId", hashChatPassword(chatId, password)).apply()
+    }
+
+    fun removeLockPassword(chatId: String) {
+        prefs.edit()
+            .remove("chat_lock_pw_hash_$chatId")
+            .remove("chat_lock_recovery_phone_$chatId")
+            .apply()
+    }
+
+    fun verifyLockPassword(chatId: String, password: String): Boolean {
+        val perChat = prefs.getString("chat_lock_pw_hash_$chatId", null)?.takeIf { it.isNotBlank() }
+        if (perChat != null) return hashChatPassword(chatId, password) == perChat
+        // Backward compatibility for chats locked before per-chat passwords
+        val legacy = prefs.getString("chat_lock_pw_hash", null)?.takeIf { it.isNotBlank() } ?: return false
+        return hashLegacyPassword(password) == legacy
+    }
+
+    fun normalizePhone(raw: String): String {
+        val trimmed = raw.trim()
+        val hasPlus = trimmed.startsWith("+")
+        val digits = trimmed.filter { it.isDigit() }
+        return if (hasPlus) "+$digits" else digits
+    }
+
+    fun setRecoveryPhone(chatId: String, rawPhone: String) {
+        val normalized = normalizePhone(rawPhone)
+        val digitsOnly = normalized.filter { it.isDigit() }
+        if (digitsOnly.length >= 10) {
+            prefs.edit().putString("chat_lock_recovery_phone_$chatId", normalized).apply()
+        }
+    }
+
+    fun getRecoveryPhone(chatId: String): String? =
+        prefs.getString("chat_lock_recovery_phone_$chatId", null)?.takeIf { it.isNotBlank() }
+
+    fun matchesRecoveryPhone(chatId: String, inputPhone: String): Boolean {
+        val saved = getRecoveryPhone(chatId) ?: return false
+        val a = normalizePhone(saved)
+        val b = normalizePhone(inputPhone)
+        if (a == b) return true
+        val da = a.filter { it.isDigit() }
+        val db = b.filter { it.isDigit() }
+        return da.length >= 10 && db.length >= 10 && da.takeLast(10) == db.takeLast(10)
+    }
+
+    fun maskPhone(phone: String): String {
+        val digits = phone.filter { it.isDigit() }
+        return if (digits.length >= 4) "••••••${digits.takeLast(4)}" else "••••"
     }
 
     fun loadActiveChatId(): String? =
@@ -628,16 +679,34 @@ internal fun ChatGptScreen(
     var lockTargetChatIdAfterSetup by remember { mutableStateOf<String?>(null) }
     var lockNewPasswordDraft by remember { mutableStateOf("") }
     var lockConfirmPasswordDraft by remember { mutableStateOf("") }
+    var lockRecoveryPhoneDraft by remember { mutableStateOf("") }
     var showUnlockDialog by remember { mutableStateOf(false) }
     var unlockTargetChatId by remember { mutableStateOf<String?>(null) }
     var unlockRemoveLock by remember { mutableStateOf(false) }
     var unlockPasswordDraft by remember { mutableStateOf("") }
     var unlockErrorText by remember { mutableStateOf<String?>(null) }
     var showChangeLockPasswordDialog by remember { mutableStateOf(false) }
+    var changeTargetChatId by remember { mutableStateOf<String?>(null) }
     var oldLockPwDraft by remember { mutableStateOf("") }
     var changeNewLockPwDraft by remember { mutableStateOf("") }
     var changeConfirmLockPwDraft by remember { mutableStateOf("") }
+    var changeRecoveryPhoneDraft by remember { mutableStateOf("") }
     var changePwError by remember { mutableStateOf<String?>(null) }
+    // Forgot password SMS OTP state
+    var showForgotLockPasswordDialog by remember { mutableStateOf(false) }
+    var forgotTargetChatId by remember { mutableStateOf<String?>(null) }
+    var forgotStep by remember { mutableStateOf(1) } // 1 = phone, 2 = otp, 3 = new password
+    var forgotPhoneDraft by remember { mutableStateOf("") }
+    var forgotVerifiedPhone by remember { mutableStateOf<String?>(null) }
+    var forgotOtpCode by remember { mutableStateOf<String?>(null) }
+    var forgotOtpDraft by remember { mutableStateOf("") }
+    var forgotOtpSentAtMillis by remember { mutableStateOf(0L) }
+    var forgotOtpSecondsLeft by remember { mutableStateOf(0) }
+    var forgotOtpAttempts by remember { mutableStateOf(0) }
+    var forgotNewPwDraft by remember { mutableStateOf("") }
+    var forgotConfirmPwDraft by remember { mutableStateOf("") }
+    var forgotErrorText by remember { mutableStateOf<String?>(null) }
+    var pendingSmsSendPhone by remember { mutableStateOf<String?>(null) }
     var attachMenuOpen by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var bookmarkTargetMsgId by remember { mutableStateOf<String?>(null) }
@@ -1336,20 +1405,117 @@ internal fun ChatGptScreen(
         }
     }
 
-    fun lockChatById(targetId: String) {
-        if (!store.hasLockPassword()) {
-            lockTargetChatIdAfterSetup = targetId
-            lockNewPasswordDraft = ""
-            lockConfirmPasswordDraft = ""
-            showSetLockPasswordDialog = true
+    fun sendOtpSmsInternal(targetId: String, phoneNormalized: String) {
+        val code = (SecureRandom().nextInt(90000) + 10000).toString()
+        val result = runCatching {
+            val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            } ?: error("SMS service unavailable")
+            smsManager.sendTextMessage(
+                phoneNormalized,
+                null,
+                "MH Custom chat lock OTP: $code (valid for 60s)",
+                null,
+                null,
+            )
+        }
+        if (result.isFailure) {
+            forgotErrorText = "Could not send SMS: ${result.exceptionOrNull()?.message ?: "Check SIM / SMS service"}"
             return
         }
-        savedChats = savedChats.map {
-            if (it.id == targetId) it.copy(isLocked = true) else it
+        forgotOtpCode = code
+        forgotOtpSentAtMillis = System.currentTimeMillis()
+        forgotOtpSecondsLeft = 60
+        forgotOtpAttempts = 0
+        forgotOtpDraft = ""
+        forgotVerifiedPhone = phoneNormalized
+        forgotErrorText = null
+        forgotStep = 2
+        Toast.makeText(context, "5-digit OTP sent to ${store.maskPhone(phoneNormalized)}", Toast.LENGTH_SHORT).show()
+    }
+
+    val smsPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val phone = pendingSmsSendPhone
+        val targetId = forgotTargetChatId
+        pendingSmsSendPhone = null
+        if (granted && phone != null && targetId != null) {
+            sendOtpSmsInternal(targetId, phone)
+        } else if (!granted) {
+            forgotErrorText = "SMS permission denied. Allow SMS permission to receive OTP."
         }
-        store.saveChats(savedChats)
-        unlockedChatIds.remove(targetId)
-        Toast.makeText(context, "Chat locked", Toast.LENGTH_SHORT).show()
+    }
+
+    fun requestSendOtpSms(targetId: String, phoneInput: String) {
+        val normalized = store.normalizePhone(phoneInput)
+        val digitsOnly = normalized.filter { it.isDigit() }
+        if (digitsOnly.length < 10) {
+            forgotErrorText = "Enter a valid mobile number (10+ digits)"
+            return
+        }
+        val savedPhone = store.getRecoveryPhone(targetId)
+        if (savedPhone != null && !store.matchesRecoveryPhone(targetId, normalized)) {
+            forgotErrorText = "Does not match registered number (${store.maskPhone(savedPhone)})"
+            return
+        }
+        if (context.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            pendingSmsSendPhone = normalized
+            smsPermLauncher.launch(Manifest.permission.SEND_SMS)
+            return
+        }
+        sendOtpSmsInternal(targetId, normalized)
+    }
+
+    LaunchedEffect(showForgotLockPasswordDialog, forgotStep, forgotOtpSentAtMillis) {
+        if (showForgotLockPasswordDialog && forgotStep == 2 && forgotOtpSentAtMillis > 0L) {
+            while (true) {
+                val elapsedSec = ((System.currentTimeMillis() - forgotOtpSentAtMillis) / 1000L).toInt()
+                val left = (60 - elapsedSec).coerceAtLeast(0)
+                forgotOtpSecondsLeft = left
+                if (left <= 0) {
+                    forgotOtpCode = null
+                    break
+                }
+                delay(500L)
+            }
+        }
+    }
+
+    fun resetForgotDialogState() {
+        showForgotLockPasswordDialog = false
+        forgotTargetChatId = null
+        forgotStep = 1
+        forgotPhoneDraft = ""
+        forgotVerifiedPhone = null
+        forgotOtpCode = null
+        forgotOtpDraft = ""
+        forgotOtpSentAtMillis = 0L
+        forgotOtpSecondsLeft = 0
+        forgotOtpAttempts = 0
+        forgotNewPwDraft = ""
+        forgotConfirmPwDraft = ""
+        forgotErrorText = null
+        pendingSmsSendPhone = null
+    }
+
+    fun openForgotPasswordForChat(targetId: String) {
+        resetForgotDialogState()
+        forgotTargetChatId = targetId
+        forgotStep = 1
+        showForgotLockPasswordDialog = true
+    }
+
+    fun lockChatById(targetId: String) {
+        // Always prompt for a new, unique password for each chat
+        lockTargetChatIdAfterSetup = targetId
+        lockNewPasswordDraft = ""
+        lockConfirmPasswordDraft = ""
+        lockRecoveryPhoneDraft = store.getRecoveryPhone(targetId).orEmpty()
+        showSetLockPasswordDialog = true
     }
 
     fun requestUnlockChat(targetId: String, removeLock: Boolean) {
@@ -1360,10 +1526,14 @@ internal fun ChatGptScreen(
         showUnlockDialog = true
     }
 
-    // Set initial chat lock password dialog
+    // Set unique chat lock password dialog (per chat)
     if (showSetLockPasswordDialog) {
+        val targetId = lockTargetChatIdAfterSetup
+        val targetTitle = savedChats.firstOrNull { it.id == targetId }?.title?.takeIf(String::isNotBlank) ?: "this chat"
         val checks = evaluateLockPassword(lockNewPasswordDraft)
         val mismatch = lockConfirmPasswordDraft.isNotEmpty() && lockNewPasswordDraft != lockConfirmPasswordDraft
+        val phoneDigits = lockRecoveryPhoneDraft.filter { it.isDigit() }
+        val phoneInvalid = lockRecoveryPhoneDraft.isNotBlank() && phoneDigits.length < 10
         AlertDialog(
             onDismissRequest = {
                 showSetLockPasswordDialog = false
@@ -1371,9 +1541,12 @@ internal fun ChatGptScreen(
             },
             title = { Text("Set lock password") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
                     Text(
-                        "Create a strong password to protect your locked chats:",
+                        "Create a unique password for \"$targetTitle\":",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1398,26 +1571,42 @@ internal fun ChatGptScreen(
                     if (mismatch) {
                         Text("Passwords do not match", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     }
+                    OutlinedTextField(
+                        value = lockRecoveryPhoneDraft,
+                        onValueChange = { lockRecoveryPhoneDraft = it.filter { ch -> ch.isDigit() || ch == '+' } },
+                        label = { Text("Recovery mobile (optional)") },
+                        placeholder = { Text("For Forgot password SMS OTP") },
+                        singleLine = true,
+                        isError = phoneInvalid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (phoneInvalid) {
+                        Text("Enter 10+ digits or leave empty", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = checks.isValid && lockNewPasswordDraft == lockConfirmPasswordDraft,
+                    enabled = checks.isValid && lockNewPasswordDraft == lockConfirmPasswordDraft && !phoneInvalid,
                     onClick = {
-                        store.setLockPassword(lockNewPasswordDraft)
-                        val targetId = lockTargetChatIdAfterSetup
-                        showSetLockPasswordDialog = false
-                        lockTargetChatIdAfterSetup = null
-                        lockNewPasswordDraft = ""
-                        lockConfirmPasswordDraft = ""
                         if (targetId != null) {
+                            store.setLockPassword(targetId, lockNewPasswordDraft)
+                            if (phoneDigits.length >= 10) {
+                                store.setRecoveryPhone(targetId, lockRecoveryPhoneDraft)
+                            }
                             savedChats = savedChats.map {
                                 if (it.id == targetId) it.copy(isLocked = true) else it
                             }
                             store.saveChats(savedChats)
                             unlockedChatIds.remove(targetId)
                         }
-                        Toast.makeText(context, "Password set & chat locked", Toast.LENGTH_SHORT).show()
+                        showSetLockPasswordDialog = false
+                        lockTargetChatIdAfterSetup = null
+                        lockNewPasswordDraft = ""
+                        lockConfirmPasswordDraft = ""
+                        lockRecoveryPhoneDraft = ""
+                        Toast.makeText(context, "Chat locked with its own password", Toast.LENGTH_SHORT).show()
                     },
                 ) { Text("Save & Lock") }
             },
@@ -1433,6 +1622,7 @@ internal fun ChatGptScreen(
     // Enter password to view / unlock a locked chat
     if (showUnlockDialog) {
         val targetId = unlockTargetChatId
+        val targetTitle = savedChats.firstOrNull { it.id == targetId }?.title?.takeIf(String::isNotBlank) ?: "this chat"
         AlertDialog(
             onDismissRequest = {
                 showUnlockDialog = false
@@ -1443,8 +1633,8 @@ internal fun ChatGptScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        if (unlockRemoveLock) "Enter your password to permanently unlock this chat."
-                        else "Enter your password to open this chat. It stays locked when you leave.",
+                        if (unlockRemoveLock) "Enter the password for \"$targetTitle\" to permanently unlock it."
+                        else "Enter the password for \"$targetTitle\". It stays locked when you leave.",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1463,40 +1653,59 @@ internal fun ChatGptScreen(
                     unlockErrorText?.let { err ->
                         Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     }
-                    TextButton(
-                        onClick = {
-                            showUnlockDialog = false
-                            oldLockPwDraft = ""
-                            changeNewLockPwDraft = ""
-                            changeConfirmLockPwDraft = ""
-                            changePwError = null
-                            showChangeLockPasswordDialog = true
-                        },
-                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Change password", fontSize = 12.sp, color = chatGptBlue)
+                        TextButton(
+                            onClick = {
+                                showUnlockDialog = false
+                                changeTargetChatId = targetId
+                                oldLockPwDraft = ""
+                                changeNewLockPwDraft = ""
+                                changeConfirmLockPwDraft = ""
+                                changeRecoveryPhoneDraft = ""
+                                changePwError = null
+                                showChangeLockPasswordDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        ) {
+                            Text("Change password", fontSize = 12.sp, color = chatGptBlue)
+                        }
+                        TextButton(
+                            onClick = {
+                                if (targetId != null) {
+                                    showUnlockDialog = false
+                                    openForgotPasswordForChat(targetId)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        ) {
+                            Text("Forgot password?", fontSize = 12.sp, color = chatGptBlue)
+                        }
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = unlockPasswordDraft.isNotEmpty(),
+                    enabled = unlockPasswordDraft.isNotEmpty() && targetId != null,
                     onClick = {
-                        if (!store.verifyLockPassword(unlockPasswordDraft)) {
+                        if (targetId == null) return@Button
+                        if (!store.verifyLockPassword(targetId, unlockPasswordDraft)) {
                             unlockErrorText = "Incorrect password"
                             return@Button
                         }
-                        if (targetId != null) {
-                            if (unlockRemoveLock) {
-                                savedChats = savedChats.map {
-                                    if (it.id == targetId) it.copy(isLocked = false) else it
-                                }
-                                store.saveChats(savedChats)
-                                unlockedChatIds.remove(targetId)
-                                Toast.makeText(context, "Chat unlocked", Toast.LENGTH_SHORT).show()
-                            } else {
-                                if (targetId !in unlockedChatIds) unlockedChatIds.add(targetId)
+                        if (unlockRemoveLock) {
+                            savedChats = savedChats.map {
+                                if (it.id == targetId) it.copy(isLocked = false) else it
                             }
+                            store.saveChats(savedChats)
+                            store.removeLockPassword(targetId)
+                            unlockedChatIds.remove(targetId)
+                            Toast.makeText(context, "Chat unlocked", Toast.LENGTH_SHORT).show()
+                        } else {
+                            if (targetId !in unlockedChatIds) unlockedChatIds.add(targetId)
                         }
                         showUnlockDialog = false
                         unlockPasswordDraft = ""
@@ -1514,15 +1723,28 @@ internal fun ChatGptScreen(
         )
     }
 
-    // Change chat lock password dialog
+    // Change chat lock password dialog (for this specific chat)
     if (showChangeLockPasswordDialog) {
+        val targetId = changeTargetChatId ?: activeChatId
+        val targetTitle = savedChats.firstOrNull { it.id == targetId }?.title?.takeIf(String::isNotBlank) ?: "this chat"
+        val existingPhone = store.getRecoveryPhone(targetId)
         val checks = evaluateLockPassword(changeNewLockPwDraft)
         val mismatch = changeConfirmLockPwDraft.isNotEmpty() && changeNewLockPwDraft != changeConfirmLockPwDraft
+        val phoneDigits = changeRecoveryPhoneDraft.filter { it.isDigit() }
+        val phoneInvalid = changeRecoveryPhoneDraft.isNotBlank() && phoneDigits.length < 10
         AlertDialog(
             onDismissRequest = { showChangeLockPasswordDialog = false },
             title = { Text("Change lock password") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        "Update password for \"$targetTitle\":",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     LockPasswordChecklist(changeNewLockPwDraft)
                     OutlinedTextField(
                         value = oldLockPwDraft,
@@ -1549,27 +1771,233 @@ internal fun ChatGptScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    (changePwError ?: if (mismatch) "Passwords do not match" else null)?.let { err ->
+                    OutlinedTextField(
+                        value = changeRecoveryPhoneDraft,
+                        onValueChange = { changeRecoveryPhoneDraft = it.filter { ch -> ch.isDigit() || ch == '+' } },
+                        label = { Text("Recovery mobile (optional)") },
+                        placeholder = {
+                            Text(if (existingPhone != null) "Saved: ${store.maskPhone(existingPhone)}" else "For Forgot password SMS OTP")
+                        },
+                        singleLine = true,
+                        isError = phoneInvalid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    (changePwError ?: if (mismatch) "Passwords do not match" else if (phoneInvalid) "Enter 10+ digits or leave empty" else null)?.let { err ->
                         Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(
+                        onClick = {
+                            showChangeLockPasswordDialog = false
+                            openForgotPasswordForChat(targetId)
+                        },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    ) {
+                        Text("Forgot current password? Reset via SMS OTP", fontSize = 12.sp, color = chatGptBlue)
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = oldLockPwDraft.isNotEmpty() && checks.isValid && changeNewLockPwDraft == changeConfirmLockPwDraft,
+                    enabled = oldLockPwDraft.isNotEmpty() && checks.isValid && changeNewLockPwDraft == changeConfirmLockPwDraft && !phoneInvalid,
                     onClick = {
-                        if (!store.verifyLockPassword(oldLockPwDraft)) {
+                        if (!store.verifyLockPassword(targetId, oldLockPwDraft)) {
                             changePwError = "Current password is incorrect"
                             return@Button
                         }
-                        store.setLockPassword(changeNewLockPwDraft)
+                        store.setLockPassword(targetId, changeNewLockPwDraft)
+                        if (phoneDigits.length >= 10) {
+                            store.setRecoveryPhone(targetId, changeRecoveryPhoneDraft)
+                        }
                         showChangeLockPasswordDialog = false
-                        Toast.makeText(context, "Lock password updated", Toast.LENGTH_SHORT).show()
+                        changeRecoveryPhoneDraft = ""
+                        Toast.makeText(context, "Lock password updated for \"$targetTitle\"", Toast.LENGTH_SHORT).show()
                     },
                 ) { Text("Update") }
             },
             dismissButton = {
                 TextButton(onClick = { showChangeLockPasswordDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
+    // Forgot password SMS OTP recovery dialog (5-digit OTP via phone SIM, 60s expiry)
+    if (showForgotLockPasswordDialog) {
+        val targetId = forgotTargetChatId
+        val targetTitle = savedChats.firstOrNull { it.id == targetId }?.title?.takeIf(String::isNotBlank) ?: "this chat"
+        val savedPhone = targetId?.let { store.getRecoveryPhone(it) }
+        val newChecks = evaluateLockPassword(forgotNewPwDraft)
+        val newMismatch = forgotConfirmPwDraft.isNotEmpty() && forgotNewPwDraft != forgotConfirmPwDraft
+        AlertDialog(
+            onDismissRequest = { resetForgotDialogState() },
+            title = {
+                Text(
+                    when (forgotStep) {
+                        1 -> "Reset via SMS OTP"
+                        2 -> "Enter 5-digit OTP"
+                        else -> "Set new password"
+                    },
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    when (forgotStep) {
+                        1 -> {
+                            Text(
+                                if (savedPhone != null) {
+                                    "Enter your registered recovery mobile number (${store.maskPhone(savedPhone)}) for \"$targetTitle\" to receive a 5-digit OTP via SIM SMS."
+                                } else {
+                                    "No recovery number saved yet for \"$targetTitle\". Enter your mobile number (10+ digits) to receive a 5-digit OTP via SIM SMS."
+                                },
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "Sent from your phone's SIM (standard SMS charges may apply).",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            )
+                            OutlinedTextField(
+                                value = forgotPhoneDraft,
+                                onValueChange = {
+                                    forgotPhoneDraft = it.filter { ch -> ch.isDigit() || ch == '+' }
+                                    forgotErrorText = null
+                                },
+                                label = { Text("Mobile number") },
+                                singleLine = true,
+                                isError = forgotErrorText != null,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        2 -> {
+                            val masked = forgotVerifiedPhone?.let { store.maskPhone(it) } ?: "your number"
+                            Text(
+                                if (forgotOtpSecondsLeft > 0) {
+                                    "5-digit OTP sent to $masked • Expires in ${forgotOtpSecondsLeft}s"
+                                } else {
+                                    "OTP expired. Tap Resend OTP to get a new 5-digit code."
+                                },
+                                fontSize = 13.sp,
+                                color = if (forgotOtpSecondsLeft > 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                            )
+                            OutlinedTextField(
+                                value = forgotOtpDraft,
+                                onValueChange = {
+                                    val digits = it.filter(Char::isDigit).take(5)
+                                    forgotOtpDraft = digits
+                                    forgotErrorText = null
+                                },
+                                label = { Text("5-digit OTP") },
+                                singleLine = true,
+                                isError = forgotErrorText != null,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            TextButton(
+                                enabled = forgotOtpSecondsLeft == 0 && targetId != null && forgotVerifiedPhone != null,
+                                onClick = {
+                                    if (targetId != null && forgotVerifiedPhone != null) {
+                                        requestSendOtpSms(targetId, forgotVerifiedPhone!!)
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    if (forgotOtpSecondsLeft > 0) "Resend OTP in ${forgotOtpSecondsLeft}s" else "Resend OTP",
+                                    fontSize = 12.sp,
+                                    color = if (forgotOtpSecondsLeft == 0) chatGptBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        else -> {
+                            Text(
+                                "Create a new strong password for \"$targetTitle\":",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            LockPasswordChecklist(forgotNewPwDraft)
+                            OutlinedTextField(
+                                value = forgotNewPwDraft,
+                                onValueChange = { forgotNewPwDraft = it },
+                                label = { Text("New password") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = forgotConfirmPwDraft,
+                                onValueChange = { forgotConfirmPwDraft = it },
+                                label = { Text("Confirm new password") },
+                                singleLine = true,
+                                isError = newMismatch,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (newMismatch) {
+                                Text("Passwords do not match", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    forgotErrorText?.let { err ->
+                        Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                when (forgotStep) {
+                    1 -> Button(
+                        enabled = targetId != null && forgotPhoneDraft.filter { it.isDigit() }.length >= 10,
+                        onClick = {
+                            if (targetId != null) requestSendOtpSms(targetId, forgotPhoneDraft)
+                        },
+                    ) { Text("Send OTP") }
+                    2 -> Button(
+                        enabled = forgotOtpDraft.length == 5 && forgotOtpSecondsLeft > 0 && forgotOtpCode != null,
+                        onClick = {
+                            val expected = forgotOtpCode
+                            if (expected == null || forgotOtpSecondsLeft <= 0) {
+                                forgotErrorText = "OTP expired. Please resend."
+                                return@Button
+                            }
+                            if (forgotOtpDraft == expected) {
+                                forgotOtpCode = null // single-use
+                                forgotOtpSecondsLeft = 0
+                                forgotErrorText = null
+                                forgotNewPwDraft = ""
+                                forgotConfirmPwDraft = ""
+                                forgotStep = 3
+                            } else {
+                                forgotOtpAttempts += 1
+                                if (forgotOtpAttempts >= 3) {
+                                    forgotOtpCode = null
+                                    forgotOtpSecondsLeft = 0
+                                    forgotErrorText = "Too many wrong attempts. Please resend OTP."
+                                } else {
+                                    forgotErrorText = "Incorrect OTP (${3 - forgotOtpAttempts} tries left)"
+                                }
+                            }
+                        },
+                    ) { Text("Verify OTP") }
+                    else -> Button(
+                        enabled = targetId != null && newChecks.isValid && forgotNewPwDraft == forgotConfirmPwDraft,
+                        onClick = {
+                            if (targetId != null) {
+                                store.setLockPassword(targetId, forgotNewPwDraft)
+                                if (savedPhone == null && !forgotVerifiedPhone.isNullOrBlank()) {
+                                    store.setRecoveryPhone(targetId, forgotVerifiedPhone!!)
+                                }
+                                Toast.makeText(context, "Password reset for \"$targetTitle\"", Toast.LENGTH_SHORT).show()
+                            }
+                            resetForgotDialogState()
+                        },
+                    ) { Text("Reset password") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetForgotDialogState() }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             },
         )
     }
@@ -2028,6 +2456,7 @@ internal fun ChatGptScreen(
                                 showHeaderOptionsMenu = false
                                 savedChats = savedChats.filterNot { it.id == activeChatId }
                                 store.saveChats(savedChats)
+                                store.removeLockPassword(activeChatId)
                                 startNewChat()
                                 Toast.makeText(context, "Chat deleted", Toast.LENGTH_SHORT).show()
                             },
@@ -3188,6 +3617,7 @@ internal fun ChatGptScreen(
                                         rowMenuOpen = false
                                         savedChats = savedChats.filterNot { it.id == saved.id }
                                         store.saveChats(savedChats)
+                                        store.removeLockPassword(saved.id)
                                         if (activeChatId == saved.id) startNewChat()
                                     },
                                 )
