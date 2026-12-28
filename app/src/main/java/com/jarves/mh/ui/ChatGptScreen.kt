@@ -128,7 +128,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarves.mh.model.Project
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -379,6 +383,44 @@ private class StandaloneChatStore(context: Context) {
     }
 }
 
+private data class LockPasswordChecks(
+    val hasMinLength: Boolean,
+    val hasLetter: Boolean,
+    val hasDigit: Boolean,
+    val hasSymbol: Boolean,
+) {
+    val isValid: Boolean get() = hasMinLength && hasLetter && hasDigit && hasSymbol
+}
+
+private fun evaluateLockPassword(pw: String): LockPasswordChecks = LockPasswordChecks(
+    hasMinLength = pw.length >= 6,
+    hasLetter = pw.any { it.isLetter() },
+    hasDigit = pw.any { it.isDigit() },
+    hasSymbol = pw.any { !it.isLetterOrDigit() && !it.isWhitespace() },
+)
+
+@Composable
+private fun LockPasswordChecklist(password: String) {
+    val c = evaluateLockPassword(password)
+    val okColor = Color(0xFF2E7D32)
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        listOf(
+            c.hasMinLength to "Minimum 6 characters",
+            c.hasLetter to "At least 1 letter (A–Z / a–z)",
+            c.hasDigit to "At least 1 number (0–9)",
+            c.hasSymbol to "At least 1 symbol (!@#$…)",
+        ).forEach { (passed, label) ->
+            Text(
+                text = if (passed) "✓ $label" else "• $label",
+                fontSize = 11.sp,
+                color = if (passed) okColor else mutedColor,
+                fontWeight = if (passed) FontWeight.Medium else FontWeight.Normal,
+            )
+        }
+    }
+}
+
 private fun buildChatShortcutIcon(context: Context): IconCompat {
     val size = 192
     val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -570,8 +612,18 @@ internal fun ChatGptScreen(
     var showAllChats by remember { mutableStateOf(false) }
     var isTemporaryChatMode by remember { mutableStateOf(false) }
     var thinkHarder by remember { mutableStateOf(false) }
-    // Chat lock state (session-unlocked IDs clear on app restart)
+    // Chat lock state: always re-locks when leaving the app or switching chats
     val unlockedChatIds = remember { mutableStateListOf<String>() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                unlockedChatIds.clear()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var showSetLockPasswordDialog by remember { mutableStateOf(false) }
     var lockTargetChatIdAfterSetup by remember { mutableStateOf<String?>(null) }
     var lockNewPasswordDraft by remember { mutableStateOf("") }
@@ -621,6 +673,7 @@ internal fun ChatGptScreen(
         savedChats = latestChats
         val target = latestChats.firstOrNull { it.id == targetId }
         if (target != null) {
+            if (activeChatId != target.id) unlockedChatIds.clear()
             messages.clear()
             messages.addAll(target.messages)
             activeChatId = target.id
@@ -774,6 +827,7 @@ internal fun ChatGptScreen(
     }
 
     fun startNewChat(temporary: Boolean = false) {
+        unlockedChatIds.clear()
         if (isSending) onStopAgent()
         isSending = false
         liveStatus = null
@@ -1308,6 +1362,7 @@ internal fun ChatGptScreen(
 
     // Set initial chat lock password dialog
     if (showSetLockPasswordDialog) {
+        val checks = evaluateLockPassword(lockNewPasswordDraft)
         val mismatch = lockConfirmPasswordDraft.isNotEmpty() && lockNewPasswordDraft != lockConfirmPasswordDraft
         AlertDialog(
             onDismissRequest = {
@@ -1318,10 +1373,11 @@ internal fun ChatGptScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Create a password to protect your locked chats. You can lock as many chats as you want.",
+                        "Create a strong password to protect your locked chats:",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    LockPasswordChecklist(lockNewPasswordDraft)
                     OutlinedTextField(
                         value = lockNewPasswordDraft,
                         onValueChange = { lockNewPasswordDraft = it },
@@ -1346,7 +1402,7 @@ internal fun ChatGptScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = lockNewPasswordDraft.length >= 4 && lockNewPasswordDraft == lockConfirmPasswordDraft,
+                    enabled = checks.isValid && lockNewPasswordDraft == lockConfirmPasswordDraft,
                     onClick = {
                         store.setLockPassword(lockNewPasswordDraft)
                         val targetId = lockTargetChatIdAfterSetup
@@ -1460,12 +1516,14 @@ internal fun ChatGptScreen(
 
     // Change chat lock password dialog
     if (showChangeLockPasswordDialog) {
+        val checks = evaluateLockPassword(changeNewLockPwDraft)
         val mismatch = changeConfirmLockPwDraft.isNotEmpty() && changeNewLockPwDraft != changeConfirmLockPwDraft
         AlertDialog(
             onDismissRequest = { showChangeLockPasswordDialog = false },
             title = { Text("Change lock password") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LockPasswordChecklist(changeNewLockPwDraft)
                     OutlinedTextField(
                         value = oldLockPwDraft,
                         onValueChange = { oldLockPwDraft = it; changePwError = null },
@@ -1477,7 +1535,7 @@ internal fun ChatGptScreen(
                     OutlinedTextField(
                         value = changeNewLockPwDraft,
                         onValueChange = { changeNewLockPwDraft = it },
-                        label = { Text("New password (min 4 chars)") },
+                        label = { Text("New password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
@@ -1498,7 +1556,7 @@ internal fun ChatGptScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = oldLockPwDraft.isNotEmpty() && changeNewLockPwDraft.length >= 4 && changeNewLockPwDraft == changeConfirmLockPwDraft,
+                    enabled = oldLockPwDraft.isNotEmpty() && checks.isValid && changeNewLockPwDraft == changeConfirmLockPwDraft,
                     onClick = {
                         if (!store.verifyLockPassword(oldLockPwDraft)) {
                             changePwError = "Current password is incorrect"
@@ -2998,6 +3056,7 @@ internal fun ChatGptScreen(
                                     .fillMaxWidth()
                                     .combinedClickable(
                                         onClick = {
+                                            if (activeChatId != saved.id) unlockedChatIds.clear()
                                             messages.clear()
                                             messages.addAll(saved.messages)
                                             activeChatId = saved.id
