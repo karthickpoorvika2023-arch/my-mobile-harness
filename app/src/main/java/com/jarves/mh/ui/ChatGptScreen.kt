@@ -99,6 +99,8 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CollectionsBookmark
@@ -160,6 +162,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -438,6 +441,34 @@ private fun LockPasswordChecklist(password: String) {
             )
         }
     }
+}
+
+@Composable
+private fun PasswordOutlinedField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    isError: Boolean = false,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        isError = isError,
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                Icon(
+                    imageVector = if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = if (visible) "Hide password" else "Show password",
+                )
+            }
+        },
+        modifier = modifier,
+    )
 }
 
 private fun buildChatShortcutIcon(context: Context): IconCompat {
@@ -1486,22 +1517,16 @@ internal fun ChatGptScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     LockPasswordChecklist(lockNewPasswordDraft)
-                    OutlinedTextField(
+                    PasswordOutlinedField(
                         value = lockNewPasswordDraft,
                         onValueChange = { lockNewPasswordDraft = it },
-                        label = { Text("Password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
+                        label = "Password",
                     )
-                    OutlinedTextField(
+                    PasswordOutlinedField(
                         value = lockConfirmPasswordDraft,
                         onValueChange = { lockConfirmPasswordDraft = it },
-                        label = { Text("Confirm password") },
-                        singleLine = true,
+                        label = "Confirm password",
                         isError = mismatch,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
                     )
                     if (mismatch) {
                         Text("Passwords do not match", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
@@ -1556,17 +1581,14 @@ internal fun ChatGptScreen(
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedTextField(
+                    PasswordOutlinedField(
                         value = unlockPasswordDraft,
                         onValueChange = {
                             unlockPasswordDraft = it
                             unlockErrorText = null
                         },
-                        label = { Text("Password") },
-                        singleLine = true,
+                        label = "Password",
                         isError = unlockErrorText != null,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
                     )
                     unlockErrorText?.let { err ->
                         Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
@@ -1660,30 +1682,21 @@ internal fun ChatGptScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     LockPasswordChecklist(changeNewLockPwDraft)
-                    OutlinedTextField(
+                    PasswordOutlinedField(
                         value = oldLockPwDraft,
                         onValueChange = { oldLockPwDraft = it; changePwError = null },
-                        label = { Text("Current password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
+                        label = "Current password",
                     )
-                    OutlinedTextField(
+                    PasswordOutlinedField(
                         value = changeNewLockPwDraft,
                         onValueChange = { changeNewLockPwDraft = it },
-                        label = { Text("New password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
+                        label = "New password",
                     )
-                    OutlinedTextField(
+                    PasswordOutlinedField(
                         value = changeConfirmLockPwDraft,
                         onValueChange = { changeConfirmLockPwDraft = it },
-                        label = { Text("Confirm new password") },
-                        singleLine = true,
+                        label = "Confirm new password",
                         isError = mismatch,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
                     )
                     (changePwError ?: if (mismatch) "Passwords do not match" else null)?.let { err ->
                         Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
@@ -1744,22 +1757,16 @@ internal fun ChatGptScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     LockPasswordChecklist(resetNewPwDraft)
-                    OutlinedTextField(
+                    PasswordOutlinedField(
                         value = resetNewPwDraft,
                         onValueChange = { resetNewPwDraft = it },
-                        label = { Text("New password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
+                        label = "New password",
                     )
-                    OutlinedTextField(
+                    PasswordOutlinedField(
                         value = resetConfirmPwDraft,
                         onValueChange = { resetConfirmPwDraft = it },
-                        label = { Text("Confirm new password") },
-                        singleLine = true,
+                        label = "Confirm new password",
                         isError = newMismatch,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
                     )
                     if (newMismatch) {
                         Text("Passwords do not match", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
