@@ -5,10 +5,20 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.net.Uri
 import android.speech.RecognizerIntent
 import android.widget.Toast
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import com.jarves.mh.MainActivity
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -90,6 +100,9 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -203,6 +216,7 @@ private data class SavedStandaloneChat(
     val isCustomTitle: Boolean = false,
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
+    val isLocked: Boolean = false,
 )
 
 private fun formatChatTime(millis: Long): String =
@@ -239,6 +253,24 @@ private class StandaloneChatStore(context: Context) {
         val key = "folder_loc_${cleanFolderDisplayName(folder).lowercase(Locale.ROOT)}"
         if (uriString.isNullOrBlank()) prefs.edit().remove(key).apply()
         else prefs.edit().putString(key, uriString).apply()
+    }
+
+    private fun hashPassword(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("mh_cgpt_lock_v1:$raw".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun hasLockPassword(): Boolean =
+        !prefs.getString("chat_lock_pw_hash", null).isNullOrBlank()
+
+    fun setLockPassword(password: String) {
+        prefs.edit().putString("chat_lock_pw_hash", hashPassword(password)).apply()
+    }
+
+    fun verifyLockPassword(password: String): Boolean {
+        val stored = prefs.getString("chat_lock_pw_hash", null)?.takeIf { it.isNotBlank() } ?: return false
+        return hashPassword(password) == stored
     }
 
     fun loadActiveChatId(): String? =
@@ -304,6 +336,7 @@ private class StandaloneChatStore(context: Context) {
                     isCustomTitle = obj.optBoolean("isCustomTitle", false),
                     isPinned = obj.optBoolean("isPinned", false),
                     isArchived = obj.optBoolean("isArchived", false),
+                    isLocked = obj.optBoolean("isLocked", false),
                 )
             }.sortedByDescending { it.updatedAt }
         }.getOrDefault(emptyList())
@@ -338,10 +371,63 @@ private class StandaloneChatStore(context: Context) {
                     .put("isCustomTitle", chat.isCustomTitle)
                     .put("isPinned", chat.isPinned)
                     .put("isArchived", chat.isArchived)
+                    .put("isLocked", chat.isLocked)
                     .put("messages", msgArr),
             )
         }
         prefs.edit().putString(CGPT_KEY_CHATS, arr.toString()).apply()
+    }
+}
+
+private fun buildChatShortcutIcon(context: Context): IconCompat {
+    val size = 192
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+    }
+    canvas.drawRoundRect(RectF(8f, 8f, size - 8f, size - 8f), 42f, 42f, bgPaint)
+    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 10f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val bubble = RectF(50f, 52f, 142f, 128f)
+    canvas.drawArc(bubble, 150f, 320f, false, strokePaint)
+    val tail = Path().apply {
+        moveTo(64f, 118f)
+        lineTo(54f, 142f)
+        lineTo(84f, 128f)
+    }
+    canvas.drawPath(tail, strokePaint)
+    return IconCompat.createWithBitmap(bmp)
+}
+
+private fun pinChatToHomeScreen(context: Context, chatId: String, title: String) {
+    if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+        Toast.makeText(context, "Home screen shortcuts are not supported by this launcher", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val label = title.trim().ifBlank { "Chat" }
+    val launchIntent = Intent(context, MainActivity::class.java).apply {
+        action = MainActivity.ACTION_OPEN_STANDALONE_CHAT
+        putExtra(MainActivity.EXTRA_STANDALONE_CHAT_ID, chatId)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val shortcut = ShortcutInfoCompat.Builder(context, "cgpt_chat_$chatId")
+        .setShortLabel(label.take(25))
+        .setLongLabel(label.take(60))
+        .setIcon(buildChatShortcutIcon(context))
+        .setIntent(launchIntent)
+        .build()
+    val requested = runCatching {
+        ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+    }.getOrDefault(false)
+    if (!requested) {
+        Toast.makeText(context, "Unable to request home screen shortcut", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -373,6 +459,8 @@ internal fun ChatGptScreen(
     pendingIncomingFilePath: String? = null,
     pendingIncomingFileMime: String? = null,
     onConsumeIncomingPrompt: () -> Unit = {},
+    pendingOpenChatId: String? = null,
+    onConsumePendingOpenChatId: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -480,6 +568,22 @@ internal fun ChatGptScreen(
     var showArchivedChats by remember { mutableStateOf(false) }
     var isTemporaryChatMode by remember { mutableStateOf(false) }
     var thinkHarder by remember { mutableStateOf(false) }
+    // Chat lock state (session-unlocked IDs clear on app restart)
+    val unlockedChatIds = remember { mutableStateListOf<String>() }
+    var showSetLockPasswordDialog by remember { mutableStateOf(false) }
+    var lockTargetChatIdAfterSetup by remember { mutableStateOf<String?>(null) }
+    var lockNewPasswordDraft by remember { mutableStateOf("") }
+    var lockConfirmPasswordDraft by remember { mutableStateOf("") }
+    var showUnlockDialog by remember { mutableStateOf(false) }
+    var unlockTargetChatId by remember { mutableStateOf<String?>(null) }
+    var unlockRemoveLock by remember { mutableStateOf(false) }
+    var unlockPasswordDraft by remember { mutableStateOf("") }
+    var unlockErrorText by remember { mutableStateOf<String?>(null) }
+    var showChangeLockPasswordDialog by remember { mutableStateOf(false) }
+    var oldLockPwDraft by remember { mutableStateOf("") }
+    var changeNewLockPwDraft by remember { mutableStateOf("") }
+    var changeConfirmLockPwDraft by remember { mutableStateOf("") }
+    var changePwError by remember { mutableStateOf<String?>(null) }
     var attachMenuOpen by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var bookmarkTargetMsgId by remember { mutableStateOf<String?>(null) }
@@ -506,6 +610,33 @@ internal fun ChatGptScreen(
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
+    }
+
+    // Open specific chat when launched from a pinned Android Home Screen shortcut
+    LaunchedEffect(pendingOpenChatId) {
+        val targetId = pendingOpenChatId?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        val latestChats = store.loadChats()
+        savedChats = latestChats
+        val target = latestChats.firstOrNull { it.id == targetId }
+        if (target != null) {
+            messages.clear()
+            messages.addAll(target.messages)
+            activeChatId = target.id
+            activeChatFolder = cleanFolderDisplayName(target.folder)
+            isTemporaryChatMode = false
+            store.saveActiveChatId(target.id)
+            showMenuDialog = false
+            if (target.isLocked && target.id !in unlockedChatIds) {
+                unlockTargetChatId = target.id
+                unlockRemoveLock = false
+                unlockPasswordDraft = ""
+                unlockErrorText = null
+                showUnlockDialog = true
+            }
+        } else {
+            Toast.makeText(context, "Saved chat not found", Toast.LENGTH_SHORT).show()
+        }
+        onConsumePendingOpenChatId()
     }
 
     fun attachPickedUri(uri: Uri, forceImage: Boolean = false) {
@@ -613,6 +744,7 @@ internal fun ChatGptScreen(
             isCustomTitle = existing?.isCustomTitle == true,
             isPinned = existing?.isPinned == true,
             isArchived = existing?.isArchived == true,
+            isLocked = existing?.isLocked == true,
         )
         savedChats = (listOf(entry) + savedChats.filterNot { it.id == activeChatId }).sortedByDescending { it.updatedAt }
         store.saveChats(savedChats)
@@ -1148,6 +1280,240 @@ internal fun ChatGptScreen(
         }
     }
 
+    fun lockChatById(targetId: String) {
+        if (!store.hasLockPassword()) {
+            lockTargetChatIdAfterSetup = targetId
+            lockNewPasswordDraft = ""
+            lockConfirmPasswordDraft = ""
+            showSetLockPasswordDialog = true
+            return
+        }
+        savedChats = savedChats.map {
+            if (it.id == targetId) it.copy(isLocked = true) else it
+        }
+        store.saveChats(savedChats)
+        unlockedChatIds.remove(targetId)
+        Toast.makeText(context, "Chat locked", Toast.LENGTH_SHORT).show()
+    }
+
+    fun requestUnlockChat(targetId: String, removeLock: Boolean) {
+        unlockTargetChatId = targetId
+        unlockRemoveLock = removeLock
+        unlockPasswordDraft = ""
+        unlockErrorText = null
+        showUnlockDialog = true
+    }
+
+    // Set initial chat lock password dialog
+    if (showSetLockPasswordDialog) {
+        val mismatch = lockConfirmPasswordDraft.isNotEmpty() && lockNewPasswordDraft != lockConfirmPasswordDraft
+        AlertDialog(
+            onDismissRequest = {
+                showSetLockPasswordDialog = false
+                lockTargetChatIdAfterSetup = null
+            },
+            title = { Text("Set lock password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Create a password to protect your locked chats. You can lock as many chats as you want.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = lockNewPasswordDraft,
+                        onValueChange = { lockNewPasswordDraft = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = lockConfirmPasswordDraft,
+                        onValueChange = { lockConfirmPasswordDraft = it },
+                        label = { Text("Confirm password") },
+                        singleLine = true,
+                        isError = mismatch,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (mismatch) {
+                        Text("Passwords do not match", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = lockNewPasswordDraft.length >= 4 && lockNewPasswordDraft == lockConfirmPasswordDraft,
+                    onClick = {
+                        store.setLockPassword(lockNewPasswordDraft)
+                        val targetId = lockTargetChatIdAfterSetup
+                        showSetLockPasswordDialog = false
+                        lockTargetChatIdAfterSetup = null
+                        lockNewPasswordDraft = ""
+                        lockConfirmPasswordDraft = ""
+                        if (targetId != null) {
+                            savedChats = savedChats.map {
+                                if (it.id == targetId) it.copy(isLocked = true) else it
+                            }
+                            store.saveChats(savedChats)
+                            unlockedChatIds.remove(targetId)
+                        }
+                        Toast.makeText(context, "Password set & chat locked", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("Save & Lock") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showSetLockPasswordDialog = false
+                    lockTargetChatIdAfterSetup = null
+                }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
+    // Enter password to view / unlock a locked chat
+    if (showUnlockDialog) {
+        val targetId = unlockTargetChatId
+        AlertDialog(
+            onDismissRequest = {
+                showUnlockDialog = false
+                unlockPasswordDraft = ""
+                unlockErrorText = null
+            },
+            title = { Text(if (unlockRemoveLock) "Remove chat lock" else "Unlock chat") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (unlockRemoveLock) "Enter your password to permanently unlock this chat."
+                        else "Enter your password to open this locked chat.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = unlockPasswordDraft,
+                        onValueChange = {
+                            unlockPasswordDraft = it
+                            unlockErrorText = null
+                        },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        isError = unlockErrorText != null,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    unlockErrorText?.let { err ->
+                        Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(
+                        onClick = {
+                            showUnlockDialog = false
+                            oldLockPwDraft = ""
+                            changeNewLockPwDraft = ""
+                            changeConfirmLockPwDraft = ""
+                            changePwError = null
+                            showChangeLockPasswordDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    ) {
+                        Text("Change password", fontSize = 12.sp, color = chatGptBlue)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = unlockPasswordDraft.isNotEmpty(),
+                    onClick = {
+                        if (!store.verifyLockPassword(unlockPasswordDraft)) {
+                            unlockErrorText = "Incorrect password"
+                            return@Button
+                        }
+                        if (targetId != null) {
+                            if (unlockRemoveLock) {
+                                savedChats = savedChats.map {
+                                    if (it.id == targetId) it.copy(isLocked = false) else it
+                                }
+                                store.saveChats(savedChats)
+                                unlockedChatIds.remove(targetId)
+                                Toast.makeText(context, "Chat lock removed", Toast.LENGTH_SHORT).show()
+                            } else {
+                                if (targetId !in unlockedChatIds) unlockedChatIds.add(targetId)
+                            }
+                        }
+                        showUnlockDialog = false
+                        unlockPasswordDraft = ""
+                        unlockErrorText = null
+                    },
+                ) { Text(if (unlockRemoveLock) "Remove lock" else "Unlock") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showUnlockDialog = false
+                    unlockPasswordDraft = ""
+                    unlockErrorText = null
+                }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
+    // Change chat lock password dialog
+    if (showChangeLockPasswordDialog) {
+        val mismatch = changeConfirmLockPwDraft.isNotEmpty() && changeNewLockPwDraft != changeConfirmLockPwDraft
+        AlertDialog(
+            onDismissRequest = { showChangeLockPasswordDialog = false },
+            title = { Text("Change lock password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = oldLockPwDraft,
+                        onValueChange = { oldLockPwDraft = it; changePwError = null },
+                        label = { Text("Current password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = changeNewLockPwDraft,
+                        onValueChange = { changeNewLockPwDraft = it },
+                        label = { Text("New password (min 4 chars)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = changeConfirmLockPwDraft,
+                        onValueChange = { changeConfirmLockPwDraft = it },
+                        label = { Text("Confirm new password") },
+                        singleLine = true,
+                        isError = mismatch,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    (changePwError ?: if (mismatch) "Passwords do not match" else null)?.let { err ->
+                        Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = oldLockPwDraft.isNotEmpty() && changeNewLockPwDraft.length >= 4 && changeNewLockPwDraft == changeConfirmLockPwDraft,
+                    onClick = {
+                        if (!store.verifyLockPassword(oldLockPwDraft)) {
+                            changePwError = "Current password is incorrect"
+                            return@Button
+                        }
+                        store.setLockPassword(changeNewLockPwDraft)
+                        showChangeLockPasswordDialog = false
+                        Toast.makeText(context, "Lock password updated", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("Update") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showChangeLockPasswordDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
     // New Project / Folder dialog with optional save location picker
     if (showNewProjectFolderDialog) {
         AlertDialog(
@@ -1464,6 +1830,7 @@ internal fun ChatGptScreen(
                     val currentTitle = currentSaved?.title?.takeIf(String::isNotBlank) ?: headerLabel
                     val isChatPinned = currentSaved?.isPinned == true
                     val isChatArchived = currentSaved?.isArchived == true
+                    val isChatLocked = currentSaved?.isLocked == true
                     DropdownMenu(
                         expanded = showHeaderOptionsMenu,
                         onDismissRequest = { showHeaderOptionsMenu = false },
@@ -1511,6 +1878,26 @@ internal fun ChatGptScreen(
                             },
                         )
                         DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    if (isChatLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                                    null,
+                                    Modifier.size(20.dp),
+                                    tint = if (isChatLocked) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                                )
+                            },
+                            text = { Text(if (isChatLocked) "Unlock chat" else "Lock chat", fontWeight = FontWeight.Medium) },
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                if (currentSaved == null) persistCurrentChat(activeChatFolder, allowEmpty = true)
+                                if (isChatLocked) {
+                                    requestUnlockChat(activeChatId, removeLock = true)
+                                } else {
+                                    lockChatById(activeChatId)
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(20.dp)) },
                             trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp)) },
                             text = { Text("Add to project", fontWeight = FontWeight.Medium) },
@@ -1534,6 +1921,16 @@ internal fun ChatGptScreen(
                             onClick = {
                                 showHeaderOptionsMenu = false
                                 showFindInChat = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Outlined.Home, null, Modifier.size(20.dp)) },
+                            text = { Text("Add to home", fontWeight = FontWeight.Medium) },
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                if (currentSaved == null) persistCurrentChat(activeChatFolder, allowEmpty = true)
+                                val latest = savedChats.firstOrNull { it.id == activeChatId }
+                                pinChatToHomeScreen(context, activeChatId, latest?.title ?: currentTitle)
                             },
                         )
                         DropdownMenuItem(
@@ -1720,8 +2117,43 @@ internal fun ChatGptScreen(
             }
         }
 
-        // Message area / Empty state
-        if (messages.isEmpty()) {
+        // Message area / Empty state / Locked state
+        val isActiveChatCurrentlyLocked = savedChats.firstOrNull { it.id == activeChatId }?.isLocked == true &&
+            activeChatId !in unlockedChatIds
+        if (isActiveChatCurrentlyLocked) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 32.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = chatGptBlue.copy(alpha = 0.14f),
+                        modifier = Modifier.size(64.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.Lock, null, tint = chatGptBlue, modifier = Modifier.size(30.dp))
+                        }
+                    }
+                    Text("This chat is locked", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)
+                    Text(
+                        "Enter your lock password to view these messages.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = { requestUnlockChat(activeChatId, removeLock = false) },
+                        shape = RoundedCornerShape(22.dp),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = chatGptBlue, contentColor = Color.White),
+                    ) {
+                        Icon(Icons.Outlined.LockOpen, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Unlock chat", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else if (messages.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (isTemporaryChatMode) {
                     Column(
@@ -2571,6 +3003,9 @@ internal fun ChatGptScreen(
                                             isTemporaryChatMode = false
                                             store.saveActiveChatId(saved.id)
                                             showMenuDialog = false
+                                            if (saved.isLocked && saved.id !in unlockedChatIds) {
+                                                requestUnlockChat(saved.id, removeLock = false)
+                                            }
                                         },
                                         onLongClick = { rowMenuOpen = true },
                                     ),
@@ -2597,6 +3032,14 @@ internal fun ChatGptScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (saved.isLocked) {
+                                        Icon(
+                                            Icons.Outlined.Lock,
+                                            contentDescription = "Locked",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                     if (isCurrent) {
                                         Box(
                                             modifier = Modifier
@@ -2621,6 +3064,23 @@ internal fun ChatGptScreen(
                                             if (it.id == saved.id) it.copy(isPinned = !it.isPinned) else it
                                         }
                                         store.saveChats(savedChats)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(if (saved.isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null, Modifier.size(18.dp), tint = if (saved.isLocked) chatGptBlue else MaterialTheme.colorScheme.onSurface) },
+                                    text = { Text(if (saved.isLocked) "Unlock chat" else "Lock chat") },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        if (saved.isLocked) requestUnlockChat(saved.id, removeLock = true)
+                                        else lockChatById(saved.id)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Home, null, Modifier.size(18.dp)) },
+                                    text = { Text("Add to home") },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        pinChatToHomeScreen(context, saved.id, saved.title)
                                     },
                                 )
                                 DropdownMenuItem(

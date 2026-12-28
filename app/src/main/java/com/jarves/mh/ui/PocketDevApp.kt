@@ -2693,6 +2693,11 @@ private fun RootScreenHost(
             screen = RootScreen.CHATGPT
         }
     }
+    LaunchedEffect(state.pendingStandaloneChatId) {
+        if (!state.pendingStandaloneChatId.isNullOrBlank()) {
+            screen = RootScreen.CHATGPT
+        }
+    }
     var showQuickTerminal by rememberSaveable { mutableStateOf(false) }
 
     if (state.showWhatsNew) {
@@ -2782,6 +2787,8 @@ private fun RootScreenHost(
                     pendingIncomingFilePath = state.pendingChatGptShareFilePath,
                     pendingIncomingFileMime = state.pendingChatGptShareFileMime,
                     onConsumeIncomingPrompt = viewModel::consumePendingChatGptShare,
+                    pendingOpenChatId = state.pendingStandaloneChatId,
+                    onConsumePendingOpenChatId = viewModel::consumePendingStandaloneChatId,
                 )
                 RootScreen.DRIVE -> GoogleDriveScreen(
                     projects = state.projects,

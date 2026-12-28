@@ -377,6 +377,7 @@ data class AppUiState(
     val pendingChatGptShareFilePath: String? = null,
     val pendingChatGptShareFileMime: String? = null,
     val pendingShareNavigateToChatGpt: Boolean = false,
+    val pendingStandaloneChatId: String? = null,
     val pendingApproval: ToolRequest? = null,
     val changes: List<ChangeItem> = emptyList(),
     val activity: List<ActivityItem> = emptyList(),
@@ -6231,6 +6232,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pendingShareNavigateToChatGpt = false,
             )
         }
+    }
+
+    fun openStandaloneChatFromShortcut(chatId: String?) {
+        val clean = chatId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        _state.update { it.copy(pendingStandaloneChatId = clean) }
+    }
+
+    fun consumePendingStandaloneChatId() {
+        _state.update { it.copy(pendingStandaloneChatId = null) }
     }
 
     fun dismissPendingShare() {

@@ -103,6 +103,11 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         val action = intent.action
+        if (action == ACTION_OPEN_STANDALONE_CHAT) {
+            val chatId = intent.getStringExtra(EXTRA_STANDALONE_CHAT_ID)
+            mainViewModel.openStandaloneChatFromShortcut(chatId)
+            return
+        }
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val uris = linkedSetOf<Uri>()
         if (action == Intent.ACTION_SEND) {
@@ -127,5 +132,10 @@ class MainActivity : ComponentActivity() {
         if (!inRecovery && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             mainViewModel.releaseMemoryCaches()
         }
+    }
+
+    companion object {
+        const val ACTION_OPEN_STANDALONE_CHAT = "com.jarves.mh.ACTION_OPEN_STANDALONE_CHAT"
+        const val EXTRA_STANDALONE_CHAT_ID = "standalone_chat_id"
     }
 }
