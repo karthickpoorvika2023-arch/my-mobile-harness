@@ -703,6 +703,7 @@ internal fun ChatGptScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var showMenuDialog by remember { mutableStateOf(false) }
+    var showImagesHub by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showModelPickerPopup by remember { mutableStateOf(false) }
     var showNewProjectFolderDialog by remember { mutableStateOf(false) }
@@ -1550,6 +1551,28 @@ internal fun ChatGptScreen(
         unlockPasswordDraft = ""
         unlockErrorText = null
         showUnlockDialog = true
+    }
+
+    // Fullscreen ChatGPT-style Images Hub (46 presets + Choose/Take photo + My images gallery)
+    if (showImagesHub) {
+        ChatGptImagesHubDialog(
+            onDismiss = { showImagesHub = false },
+            onSubmitImagePrompt = { prompt, imageFile, mime ->
+                showImagesHub = false
+                if (prompt.isNotBlank()) {
+                    sendMessage(
+                        overrideText = prompt,
+                        appendUserBubble = true,
+                        overrideAttachmentFile = imageFile,
+                        overrideAttachmentMime = mime,
+                    )
+                } else if (imageFile != null) {
+                    pendingAudioFile = imageFile
+                    pendingAttachmentLabel = imageFile.name
+                    pendingAttachmentMime = mime
+                }
+            },
+        )
     }
 
     // Set unique chat lock password dialog (per chat)
@@ -3273,8 +3296,11 @@ internal fun ChatGptScreen(
                     DrawerNavItem(
                         icon = Icons.Outlined.PhotoLibrary,
                         label = "Images",
-                        selected = drawerSection == "images",
-                        onClick = { drawerSection = if (drawerSection == "images") "all" else "images"; folderFilter = null },
+                        selected = showImagesHub,
+                        onClick = {
+                            showMenuDialog = false
+                            showImagesHub = true
+                        },
                     )
                     DrawerNavItem(
                         icon = Icons.Outlined.CollectionsBookmark,
