@@ -7342,6 +7342,7 @@ private fun ChatTab(
     var previewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var previewIsPending by remember { mutableStateOf(false) }
     var pendingPagerIndex by remember { mutableStateOf<Int?>(null) }
+    var messagePagerState by remember { mutableStateOf<Pair<List<ChatAttachment>, Int>?>(null) }
     var videoPreviewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var pendingSaveAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -7474,6 +7475,52 @@ private fun ChatTab(
             )
         } else {
             pendingPagerIndex = null
+        }
+    }
+    messagePagerState?.let { (msgAttachments, startIdx) ->
+        if (msgAttachments.isNotEmpty() && project != null) {
+            PendingAttachmentsPagerDialog(
+                attachments = msgAttachments,
+                initialIndex = startIdx.coerceIn(0, msgAttachments.lastIndex),
+                canCrop = !readOnly,
+                isImage = ::isImageAttachment,
+                isVideo = ::isVideoAttachment,
+                isAudio = ::isAudioAttachment,
+                resolveFile = { att -> resolveAttachmentFile(context, project, att.relativePath) },
+                loadImageBitmap = { att ->
+                    rememberAttachmentImage(
+                        project = project,
+                        attachment = att,
+                        maxDimensionPx = 2048,
+                        useCache = false,
+                    )
+                },
+                onDismiss = { messagePagerState = null },
+                onOpenExternal = if (!readOnly) {
+                    { att ->
+                        messagePagerState = null
+                        onOpenAttachment(att)
+                    }
+                } else null,
+                onSaveCopy = { att ->
+                    pendingSaveAttachment = att
+                    saveAttachmentLauncher.launch(att.displayName)
+                },
+                onApplyCrop = if (!readOnly) {
+                    { att, cropRect, onDone ->
+                        onCropAttachment(att, cropRect, false) { cropped ->
+                            onDone()
+                            if (cropped != null) {
+                                messagePagerState = messagePagerState?.let { (list, idx) ->
+                                    list.map { if (it.id == att.id) cropped else it } to idx
+                                }
+                            }
+                        }
+                    }
+                } else null,
+            )
+        } else {
+            messagePagerState = null
         }
     }
     videoPreviewAttachment?.let { selectedVideo ->
@@ -8019,10 +8066,20 @@ private fun ChatTab(
                             onOpenAttachment = { attachment ->
                                 when {
                                     isImageAttachment(attachment) && project != null -> {
-                                        openImagePreview(attachment, false)
+                                        if (message.attachments.size > 1) {
+                                            val startIdx = message.attachments.indexOfFirst { it.id == attachment.id }.coerceAtLeast(0)
+                                            messagePagerState = message.attachments to startIdx
+                                        } else {
+                                            openImagePreview(attachment, false)
+                                        }
                                     }
                                     isVideoAttachment(attachment) && project != null -> {
-                                        videoPreviewAttachment = attachment
+                                        if (message.attachments.size > 1) {
+                                            val startIdx = message.attachments.indexOfFirst { it.id == attachment.id }.coerceAtLeast(0)
+                                            messagePagerState = message.attachments to startIdx
+                                        } else {
+                                            videoPreviewAttachment = attachment
+                                        }
                                     }
                                     isAudioAttachment(attachment) && project != null -> {
                                         // Audio plays inline inside AttachmentChip — never launch external app.
