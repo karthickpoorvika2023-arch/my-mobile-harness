@@ -6307,6 +6307,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun handleIncomingShare(uris: List<Uri>, sharedText: String?) {
         val trimmedText = sharedText?.trim()?.takeIf { it.isNotBlank() }
         if (uris.isEmpty() && trimmedText == null) return
+        // If the fullscreen Magic Image Editor is open, route shares (e.g. Pinterest / gallery) directly into its reference slot!
+        val editorShareHandler = ImageMagicShareBridge.activeHandler
+        if (editorShareHandler != null) {
+            editorShareHandler(uris, trimmedText)
+            return
+        }
         viewModelScope.launch {
             val (staged, errors) = withContext(Dispatchers.IO) {
                 val inbox = File(getApplication<Application>().cacheDir, "shared-inbox").apply { mkdirs() }.canonicalFile

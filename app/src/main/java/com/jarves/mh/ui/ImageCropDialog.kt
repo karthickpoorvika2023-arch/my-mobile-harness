@@ -590,7 +590,7 @@ internal fun AttachmentImagePreviewDialog(
 }
 
 @Composable
-private fun InteractiveCropCanvas(
+internal fun InteractiveCropCanvas(
     bitmap: ImageBitmap,
     contentDescription: String,
     cropRect: NormalizedCropRect,

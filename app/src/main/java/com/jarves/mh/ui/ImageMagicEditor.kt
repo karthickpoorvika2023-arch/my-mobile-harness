@@ -22,10 +22,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -47,16 +52,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -99,6 +110,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -108,6 +120,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -144,6 +157,12 @@ data class ImageGenerativeEditRequest(
 /** Optional handler provided by ChatGPT / chat screens to receive AI inpainting/replace requests. */
 val LocalImageGenerativeEditHandler = compositionLocalOf<((ImageGenerativeEditRequest) -> Unit)?>(defaultFactory = { null })
 
+/** Routes incoming Android shares (Pinterest / gallery) directly into the open Magic Image Editor instead of showing the global share chooser. */
+internal object ImageMagicShareBridge {
+    @Volatile
+    var activeHandler: ((uris: List<Uri>, text: String?) -> Unit)? = null
+}
+
 internal enum class MagicSelectionTool {
     NONE,
     MAGIC_WAND,
@@ -160,10 +179,16 @@ internal class SelectionPixelGrid(
 )
 
 private fun colorDistance(c1: Int, c2: Int): Float {
-    val dr = ((c1 shr 16) and 0xFF) - ((c2 shr 16) and 0xFF)
+    val r1 = (c1 shr 16) and 0xFF
+    val r2 = (c2 shr 16) and 0xFF
+    val dr = r1 - r2
     val dg = ((c1 shr 8) and 0xFF) - ((c2 shr 8) and 0xFF)
     val db = (c1 and 0xFF) - (c2 and 0xFF)
-    return sqrt((dr * dr + dg * dg + db * db).toFloat())
+    val rMean = (r1 + r2) * 0.5f
+    val wr = 2f + rMean / 256f
+    val wg = 4f
+    val wb = 2f + (255f - rMean) / 256f
+    return sqrt(wr * dr * dr + wg * dg * dg + wb * db * db) * 0.58f
 }
 
 /**
@@ -263,80 +288,274 @@ internal fun objectSelectBox(
     val bottom = max(y0, y1).coerceIn(0, h - 1)
     val boxW = right - left + 1
     val boxH = bottom - top + 1
-    if (boxW < 3 || boxH < 3) return out
+    if (boxW < 4 || boxH < 4) return out
 
-    // Collect up to ~64 evenly spaced border pixels as background reference colors.
+    // 1) Collect representative background colors from a 2px perimeter ring of the box.
     val stepX = max(1, boxW / 16)
     val stepY = max(1, boxH / 16)
-    val borderColors = ArrayList<Int>(64)
-    var bx = left
-    while (bx <= right) {
-        borderColors += grid.pixels[top * w + bx]
-        borderColors += grid.pixels[bottom * w + bx]
-        bx += stepX
-    }
-    var by = top
-    while (by <= bottom) {
-        borderColors += grid.pixels[by * w + left]
-        borderColors += grid.pixels[by * w + right]
-        by += stepY
+    val borderColors = ArrayList<Int>(96)
+    for (ring in 0..1) {
+        val t = (top + ring).coerceAtMost(bottom)
+        val b = (bottom - ring).coerceAtLeast(top)
+        val l = (left + ring).coerceAtMost(right)
+        val r = (right - ring).coerceAtLeast(left)
+        var bx = l
+        while (bx <= r) {
+            borderColors += grid.pixels[t * w + bx]
+            borderColors += grid.pixels[b * w + bx]
+            bx += stepX
+        }
+        var by = t
+        while (by <= b) {
+            borderColors += grid.pixels[by * w + l]
+            borderColors += grid.pixels[by * w + r]
+            by += stepY
+        }
     }
 
-    val localMask = BooleanArray(w * h)
-    val threshold = 42f
-    var selectedCount = 0
-    for (y in top..bottom) {
-        val row = y * w
-        for (x in left..right) {
-            val c = grid.pixels[row + x]
+    // Quantize down to at most ~24 distinct background swatches for fast & clean scoring.
+    val bgSwatches = ArrayList<Int>(24)
+    for (c in borderColors) {
+        if (bgSwatches.size >= 24) break
+        if (bgSwatches.none { colorDistance(c, it) < 22f }) {
+            bgSwatches += c
+        }
+    }
+
+    // Estimate background variance so noisy tables don't spill speckles.
+    val spreads = FloatArray(bgSwatches.size)
+    for (i in bgSwatches.indices) {
+        var nearest = Float.MAX_VALUE
+        for (j in bgSwatches.indices) {
+            if (i == j) continue
+            val d = colorDistance(bgSwatches[i], bgSwatches[j])
+            if (d < nearest) nearest = d
+        }
+        spreads[i] = if (nearest == Float.MAX_VALUE) 0f else nearest
+    }
+    spreads.sort()
+    val medianSpread = if (spreads.isEmpty()) 0f else spreads[spreads.size / 2]
+    val threshold = (medianSpread * 1.35f + 26f).coerceIn(32f, 76f)
+
+    // 2) Initial foreground mask inside local box coordinates [0..boxW-1, 0..boxH-1].
+    val localSize = boxW * boxH
+    var fg = BooleanArray(localSize)
+    var rawCount = 0
+    for (ly in 0 until boxH) {
+        val imgRow = (top + ly) * w + left
+        val lRow = ly * boxW
+        for (lx in 0 until boxW) {
+            val c = grid.pixels[imgRow + lx]
             var minDist = Float.MAX_VALUE
-            for (i in borderColors.indices) {
-                val d = colorDistance(c, borderColors[i])
+            for (i in bgSwatches.indices) {
+                val d = colorDistance(c, bgSwatches[i])
                 if (d < minDist) {
                     minDist = d
                     if (minDist < threshold) break
                 }
             }
             if (minDist >= threshold) {
-                localMask[row + x] = true
-                selectedCount++
+                fg[lRow + lx] = true
+                rawCount++
             }
         }
     }
 
-    val boxArea = boxW * boxH
-    // If contrast was too uniform/noisy, cleanly select an inscribed ellipse inside the box.
-    if (selectedCount < boxArea * 0.08f) {
+    if (rawCount < localSize * 0.05f) {
+        // Fallback: neat tight ellipse inside the user-drawn box.
         val cx = (left + right) / 2f
         val cy = (top + bottom) / 2f
-        val rx = max(1f, boxW / 2f)
-        val ry = max(1f, boxH / 2f)
+        val rx = max(1f, boxW * 0.44f)
+        val ry = max(1f, boxH * 0.44f)
         for (y in top..bottom) {
             val dy = (y - cy) / ry
             for (x in left..right) {
                 val dx = (x - cx) / rx
-                if (dx * dx + dy * dy <= 1f) {
-                    out[y * w + x] = true
-                }
+                if (dx * dx + dy * dy <= 1f) out[y * w + x] = true
             }
         }
         return out
     }
 
-    // Fill tiny 1-pixel holes inside the selected object so the mask is cohesive.
-    for (y in (top + 1) until bottom) {
-        val row = y * w
-        for (x in (left + 1) until right) {
-            val idx = row + x
-            if (localMask[idx]) {
-                out[idx] = true
-            } else {
-                val neighbors =
-                    (if (localMask[idx - 1]) 1 else 0) +
-                        (if (localMask[idx + 1]) 1 else 0) +
-                        (if (localMask[idx - w]) 1 else 0) +
-                        (if (localMask[idx + w]) 1 else 0)
-                if (neighbors >= 3) out[idx] = true
+    // 3) Morphological closing (dilate 2px, erode 2px) to bridge edge gaps cleanly.
+    fun dilate(src: BooleanArray): BooleanArray {
+        val dst = BooleanArray(localSize)
+        for (ly in 0 until boxH) {
+            val yMin = max(0, ly - 1)
+            val yMax = min(boxH - 1, ly + 1)
+            for (lx in 0 until boxW) {
+                val xMin = max(0, lx - 1)
+                val xMax = min(boxW - 1, lx + 1)
+                var any = false
+                outer@ for (ny in yMin..yMax) {
+                    val row = ny * boxW
+                    for (nx in xMin..xMax) {
+                        if (src[row + nx]) {
+                            any = true
+                            break@outer
+                        }
+                    }
+                }
+                dst[ly * boxW + lx] = any
+            }
+        }
+        return dst
+    }
+
+    fun erode(src: BooleanArray): BooleanArray {
+        val dst = BooleanArray(localSize)
+        for (ly in 0 until boxH) {
+            val yMin = max(0, ly - 1)
+            val yMax = min(boxH - 1, ly + 1)
+            for (lx in 0 until boxW) {
+                val xMin = max(0, lx - 1)
+                val xMax = min(boxW - 1, lx + 1)
+                var all = true
+                outer@ for (ny in yMin..yMax) {
+                    val row = ny * boxW
+                    for (nx in xMin..xMax) {
+                        if (!src[row + nx]) {
+                            all = false
+                            break@outer
+                        }
+                    }
+                }
+                dst[ly * boxW + lx] = all
+            }
+        }
+        return dst
+    }
+
+    fg = erode(erode(dilate(dilate(fg))))
+
+    // 4) Connected-component cleanup: keep largest object + major connected parts only (zero stray dots).
+    val labels = IntArray(localSize)
+    val compSizes = ArrayList<Int>()
+    compSizes += 0 // label 0 unused
+    val queue = ArrayDeque<Int>()
+    var maxCompSize = 0
+    for (idx in 0 until localSize) {
+        if (!fg[idx] || labels[idx] != 0) continue
+        val label = compSizes.size
+        var size = 0
+        labels[idx] = label
+        queue.add(idx)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            size++
+            val cx = cur % boxW
+            val cy = cur / boxW
+            if (cx > 0 && fg[cur - 1] && labels[cur - 1] == 0) {
+                labels[cur - 1] = label
+                queue.add(cur - 1)
+            }
+            if (cx + 1 < boxW && fg[cur + 1] && labels[cur + 1] == 0) {
+                labels[cur + 1] = label
+                queue.add(cur + 1)
+            }
+            if (cy > 0 && fg[cur - boxW] && labels[cur - boxW] == 0) {
+                labels[cur - boxW] = label
+                queue.add(cur - boxW)
+            }
+            if (cy + 1 < boxH && fg[cur + boxW] && labels[cur + boxW] == 0) {
+                labels[cur + boxW] = label
+                queue.add(cur + boxW)
+            }
+        }
+        compSizes += size
+        if (size > maxCompSize) maxCompSize = size
+    }
+    val minKeepSize = max(16, (maxCompSize * 0.16f).toInt())
+    val cleaned = BooleanArray(localSize)
+    for (idx in 0 until localSize) {
+        val lbl = labels[idx]
+        if (lbl > 0 && compSizes[lbl] >= minKeepSize) cleaned[idx] = true
+    }
+
+    // 5) Exterior flood-fill from box border to fill ALL interior holes cleanly.
+    val exterior = BooleanArray(localSize)
+    val bgQueue = ArrayDeque<Int>()
+    for (lx in 0 until boxW) {
+        val tIdx = lx
+        val bIdx = (boxH - 1) * boxW + lx
+        if (!cleaned[tIdx] && !exterior[tIdx]) {
+            exterior[tIdx] = true
+            bgQueue.add(tIdx)
+        }
+        if (!cleaned[bIdx] && !exterior[bIdx]) {
+            exterior[bIdx] = true
+            bgQueue.add(bIdx)
+        }
+    }
+    for (ly in 0 until boxH) {
+        val lIdx = ly * boxW
+        val rIdx = ly * boxW + (boxW - 1)
+        if (!cleaned[lIdx] && !exterior[lIdx]) {
+            exterior[lIdx] = true
+            bgQueue.add(lIdx)
+        }
+        if (!cleaned[rIdx] && !exterior[rIdx]) {
+            exterior[rIdx] = true
+            bgQueue.add(rIdx)
+        }
+    }
+    while (bgQueue.isNotEmpty()) {
+        val cur = bgQueue.removeFirst()
+        val cx = cur % boxW
+        val cy = cur / boxW
+        if (cx > 0 && !cleaned[cur - 1] && !exterior[cur - 1]) {
+            exterior[cur - 1] = true
+            bgQueue.add(cur - 1)
+        }
+        if (cx + 1 < boxW && !cleaned[cur + 1] && !exterior[cur + 1]) {
+            exterior[cur + 1] = true
+            bgQueue.add(cur + 1)
+        }
+        if (cy > 0 && !cleaned[cur - boxW] && !exterior[cur - boxW]) {
+            exterior[cur - boxW] = true
+            bgQueue.add(cur - boxW)
+        }
+        if (cy + 1 < boxH && !cleaned[cur + boxW] && !exterior[cur + boxW]) {
+            exterior[cur + boxW] = true
+            bgQueue.add(cur + boxW)
+        }
+    }
+    val filled = BooleanArray(localSize)
+    for (idx in 0 until localSize) filled[idx] = !exterior[idx]
+
+    // 6) Smooth 3x3 majority pass for a crisp, cohesive contour.
+    var finalCount = 0
+    for (ly in 0 until boxH) {
+        val yMin = max(0, ly - 1)
+        val yMax = min(boxH - 1, ly + 1)
+        for (lx in 0 until boxW) {
+            val xMin = max(0, lx - 1)
+            val xMax = min(boxW - 1, lx + 1)
+            var hits = 0
+            var total = 0
+            for (ny in yMin..yMax) {
+                val row = ny * boxW
+                for (nx in xMin..xMax) {
+                    total++
+                    if (filled[row + nx]) hits++
+                }
+            }
+            if (hits * 2 >= total) {
+                out[(top + ly) * w + (left + lx)] = true
+                finalCount++
+            }
+        }
+    }
+    if (finalCount < localSize * 0.05f) {
+        val cx = (left + right) / 2f
+        val cy = (top + bottom) / 2f
+        val rx = max(1f, boxW * 0.44f)
+        val ry = max(1f, boxH * 0.44f)
+        for (y in top..bottom) {
+            val dy = (y - cy) / ry
+            for (x in left..right) {
+                val dx = (x - cx) / rx
+                if (dx * dx + dy * dy <= 1f) out[y * w + x] = true
             }
         }
     }
@@ -421,6 +640,7 @@ private fun buildPixelGrid(bitmap: Bitmap, maxDim: Int = 360): SelectionPixelGri
     return SelectionPixelGrid(w, h, pixels)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MagicFullscreenImageViewer(
     bitmap: ImageBitmap,
@@ -446,10 +666,11 @@ internal fun MagicFullscreenImageViewer(
 
     // Generate / Replace sheet state
     var showGenerateBar by remember { mutableStateOf(false) }
-    var editPrompt by remember { mutableStateOf("") }
+    val promptState = rememberTextFieldState("")
     var refImageFile by remember { mutableStateOf<File?>(null) }
     var refImageUrl by remember { mutableStateOf<String?>(null) }
     var refImagePreview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var showRefCropPreview by remember { mutableStateOf(false) }
     var refMenuOpen by remember { mutableStateOf(false) }
     var showPinterestPicker by remember { mutableStateOf(false) }
     var showStandaloneBrowser by remember { mutableStateOf(false) }
@@ -482,7 +703,9 @@ internal fun MagicFullscreenImageViewer(
         if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
         if (spoken.isNotEmpty()) {
-            editPrompt = if (editPrompt.isBlank()) spoken else "$editPrompt $spoken"
+            val current = promptState.text.toString()
+            val updated = if (current.isBlank()) spoken else "$current $spoken"
+            promptState.setTextAndPlaceCursorAtEnd(updated)
         }
     }
 
@@ -517,115 +740,169 @@ internal fun MagicFullscreenImageViewer(
         }
     }
 
-    fun pasteRefFromClipboard() {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clip = cm?.primaryClip
-        if (clip == null || clip.itemCount == 0) {
-            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
-            return
-        }
-        var clipUri: Uri? = null
-        var clipText: String? = null
-        for (i in 0 until clip.itemCount) {
-            val item = clip.getItemAt(i) ?: continue
-            if (clipUri == null && item.uri != null) clipUri = item.uri
-            if (clipText == null && !item.text.isNullOrBlank()) clipText = item.text.toString().trim()
-        }
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val dir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
-                // 1) Image URI from clipboard (screenshots, gallery, Pinterest/Behance copy)
-                if (clipUri != null) {
-                    val saved = runCatching {
-                        val mime = context.contentResolver.getType(clipUri).orEmpty()
-                        val ext = when {
-                            mime.contains("png", true) -> "png"
-                            mime.contains("webp", true) -> "webp"
-                            mime.contains("gif", true) -> "gif"
-                            else -> "jpg"
-                        }
-                        val dest = File(dir, "ref_paste_${System.currentTimeMillis()}.$ext")
-                        context.contentResolver.openInputStream(clipUri)?.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        }
-                        val bmp = BitmapFactory.decodeFile(dest.absolutePath)
-                        if (dest.isFile && dest.length() > 0L && bmp != null) Triple(dest, bmp.asImageBitmap(), null as String?) else {
-                            dest.delete()
-                            null
-                        }
-                    }.getOrNull()
-                    if (saved != null) return@withContext saved
-                }
-                // 2) Data URI or HTTP(S) image URL from clipboard
-                val text = clipText ?: return@withContext null
-                if (text.startsWith("data:image/", ignoreCase = true) && text.contains("base64,", ignoreCase = true)) {
-                    return@withContext runCatching {
-                        val b64 = text.substringAfter("base64,", "")
-                        val bytes = Base64.decode(b64, Base64.DEFAULT)
-                        val dest = File(dir, "ref_paste_${System.currentTimeMillis()}.png")
-                        dest.writeBytes(bytes)
-                        val bmp = BitmapFactory.decodeFile(dest.absolutePath)
-                        if (bmp != null) Triple(dest, bmp.asImageBitmap(), null as String?) else {
-                            dest.delete()
-                            null
-                        }
-                    }.getOrNull()
-                }
-                if (text.startsWith("http://", ignoreCase = true) || text.startsWith("https://", ignoreCase = true)) {
-                    return@withContext runCatching {
-                        val url = text.lineSequence().first().trim()
-                        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 10_000
-                            readTimeout = 15_000
-                            instanceFollowRedirects = true
-                            setRequestProperty("User-Agent", "Mozilla/5.0")
-                        }
-                        try {
-                            if (conn.responseCode !in 200..299) return@runCatching null
-                            val cType = conn.contentType.orEmpty()
-                            val ext = when {
-                                cType.contains("png", true) || url.endsWith(".png", true) -> "png"
-                                cType.contains("webp", true) || url.endsWith(".webp", true) -> "webp"
-                                else -> "jpg"
-                            }
-                            val dest = File(dir, "ref_paste_${System.currentTimeMillis()}.$ext")
-                            var total = 0L
-                            val maxBytes = 15L * 1024L * 1024L
-                            conn.inputStream.buffered().use { input ->
-                                dest.outputStream().buffered().use { output ->
-                                    val buf = ByteArray(8192)
-                                    while (true) {
-                                        val n = input.read(buf)
-                                        if (n < 0) break
-                                        total += n
-                                        if (total > maxBytes) {
-                                            dest.delete()
-                                            return@runCatching null
-                                        }
-                                        output.write(buf, 0, n)
-                                    }
-                                }
-                            }
-                            val bmp = BitmapFactory.decodeFile(dest.absolutePath)
-                            if (dest.isFile && dest.length() > 0L && bmp != null) Triple(dest, bmp.asImageBitmap(), url) else {
-                                dest.delete()
-                                null
-                            }
-                        } finally {
-                            conn.disconnect()
-                        }
-                    }.getOrNull()
-                }
+    fun copyUriToRefSync(uri: Uri, prefix: String = "ref_paste_"): Triple<File, ImageBitmap, String?>? {
+        return runCatching {
+            val dir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val ext = when {
+                mime.contains("png", true) -> "png"
+                mime.contains("webp", true) -> "webp"
+                mime.contains("gif", true) -> "gif"
+                else -> "jpg"
+            }
+            val dest = File(dir, "${prefix}${System.currentTimeMillis()}.$ext")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            val bmp = BitmapFactory.decodeFile(dest.absolutePath)
+            if (dest.isFile && dest.length() > 0L && bmp != null) {
+                Triple(dest, bmp.asImageBitmap(), null)
+            } else {
+                dest.delete()
                 null
             }
-            if (result != null) {
-                refImageFile = result.first
-                refImagePreview = result.second
-                refImageUrl = result.third
+        }.getOrNull()
+    }
+
+    fun downloadImageUrlToRef(rawUrl: String): Triple<File, ImageBitmap, String>? {
+        val dir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+        fun fetchBytes(urlStr: String, maxBytes: Long = 15L * 1024L * 1024L): Pair<String, ByteArray>? {
+            var current = urlStr
+            repeat(5) {
+                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 15_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: return null
+                        current = if (loc.startsWith("http", true)) loc else URL(URL(current), loc).toString()
+                        return@repeat
+                    }
+                    if (code !in 200..299) return null
+                    val cType = conn.contentType.orEmpty().lowercase()
+                    val out = java.io.ByteArrayOutputStream()
+                    var total = 0L
+                    conn.inputStream.buffered().use { input ->
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > maxBytes) return null
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    return cType to out.toByteArray()
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            return null
+        }
+
+        val fetched = fetchBytes(rawUrl) ?: return null
+        val (cType, bytes) = fetched
+        // Direct image URL
+        if (cType.startsWith("image/")) {
+            val ext = when {
+                cType.contains("png") -> "png"
+                cType.contains("webp") -> "webp"
+                else -> "jpg"
+            }
+            val dest = File(dir, "ref_share_${System.currentTimeMillis()}.$ext")
+            dest.writeBytes(bytes)
+            val bmp = BitmapFactory.decodeFile(dest.absolutePath)
+            return if (bmp != null) Triple(dest, bmp.asImageBitmap(), rawUrl) else {
+                dest.delete()
+                null
+            }
+        }
+        // HTML page (e.g. Pinterest pin.it / Behance link) -> extract og:image or twitter:image
+        val html = bytes.toString(Charsets.UTF_8)
+        val metaRegex = Regex(
+            """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE,
+        )
+        val altMetaRegex = Regex(
+            """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
+            RegexOption.IGNORE_CASE,
+        )
+        val rawImgUrl = (metaRegex.find(html)?.groupValues?.getOrNull(1)
+            ?: altMetaRegex.find(html)?.groupValues?.getOrNull(1))
+            ?.replace("&amp;", "&")
+            ?.trim()
+            ?.takeIf { it.startsWith("http", ignoreCase = true) }
+            ?: return null
+        val imgBytes = fetchBytes(rawImgUrl)?.second ?: return null
+        val ext = if (rawImgUrl.contains(".png", true)) "png" else if (rawImgUrl.contains(".webp", true)) "webp" else "jpg"
+        val dest = File(dir, "ref_share_${System.currentTimeMillis()}.$ext")
+        dest.writeBytes(imgBytes)
+        val bmp = BitmapFactory.decodeFile(dest.absolutePath)
+        return if (bmp != null) Triple(dest, bmp.asImageBitmap(), rawUrl) else {
+            dest.delete()
+            null
+        }
+    }
+
+    val receiveContentListener = remember(context) {
+        ReceiveContentListener { transferableContent ->
+            val hasMedia = transferableContent.hasMediaType(MediaType.Image) ||
+                transferableContent.clipEntry.clipData.let { data ->
+                    (0 until data.itemCount).any { data.getItemAt(it)?.uri != null }
+                }
+            if (!hasMedia) return@ReceiveContentListener transferableContent
+            val clipData = transferableContent.clipEntry.clipData
+            var pasted: Triple<File, ImageBitmap, String?>? = null
+            for (i in 0 until clipData.itemCount) {
+                val uri = clipData.getItemAt(i)?.uri ?: continue
+                // Copy immediately while IME commitContent temporary URI permission is guaranteed active.
+                pasted = copyUriToRefSync(uri, prefix = "ref_kbd_")
+                if (pasted != null) break
+            }
+            if (pasted != null) {
+                refImageFile = pasted.first
+                refImagePreview = pasted.second
+                refImageUrl = pasted.third
                 showGenerateBar = true
-                Toast.makeText(context, "Image pasted to reference slot", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Reference image pasted", Toast.LENGTH_SHORT).show()
+                null
             } else {
-                Toast.makeText(context, "No image found in clipboard", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Could not paste image", Toast.LENGTH_SHORT).show()
+                transferableContent
+            }
+        }
+    }
+
+    DisposableEffect(context) {
+        val handler: (List<Uri>, String?) -> Unit = { uris, sharedText ->
+            scope.launch {
+                val loaded = withContext(Dispatchers.IO) {
+                    val fromUri = uris.firstNotNullOfOrNull { copyUriToRefSync(it, prefix = "ref_share_") }
+                    if (fromUri != null) return@withContext fromUri
+                    val urlMatch = sharedText?.let {
+                        Regex("""https?://\S+""").find(it)?.value?.trimEnd('.', ',', ')', ']')
+                    } ?: return@withContext null
+                    runCatching { downloadImageUrlToRef(urlMatch) }.getOrNull()
+                }
+                if (loaded != null) {
+                    refImageFile = loaded.first
+                    refImagePreview = loaded.second
+                    refImageUrl = loaded.third
+                    showGenerateBar = true
+                    Toast.makeText(context, "Reference image attached", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Could not load image from share. Try copying the image or screenshot.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        ImageMagicShareBridge.activeHandler = handler
+        onDispose {
+            if (ImageMagicShareBridge.activeHandler === handler) {
+                ImageMagicShareBridge.activeHandler = null
             }
         }
     }
@@ -675,7 +952,7 @@ internal fun MagicFullscreenImageViewer(
             Toast.makeText(context, "Select an area first", Toast.LENGTH_SHORT).show()
             return
         }
-        val cleanPrompt = editPrompt.trim()
+        val cleanPrompt = promptState.text.toString().trim()
         if (cleanPrompt.isEmpty() && voiceFile == null && refImageFile == null && refImageUrl == null) {
             Toast.makeText(context, "Describe the edit, record voice, or pick a replacement image", Toast.LENGTH_SHORT).show()
             return
@@ -766,7 +1043,7 @@ internal fun MagicFullscreenImageViewer(
     if (showPinterestPicker) {
         ReferenceWebImagePickerDialog(
             site = refBrowserSite,
-            initialQuery = editPrompt.trim().ifBlank { label.substringBeforeLast('.').replace('_', ' ') },
+            initialQuery = promptState.text.toString().trim().ifBlank { label.substringBeforeLast('.').replace('_', ' ') },
             onImagePicked = { file, bmp, sourceUrl ->
                 refImageFile = file
                 refImagePreview = bmp
@@ -776,6 +1053,139 @@ internal fun MagicFullscreenImageViewer(
             },
             onDismiss = { showPinterestPicker = false },
         )
+    }
+
+    if (showRefCropPreview && refImagePreview != null) {
+        val currentRefBmp = refImagePreview!!
+        var isCroppingRef by remember(refImageFile?.absolutePath) { mutableStateOf(false) }
+        var refCropRect by remember(refImageFile?.absolutePath) { mutableStateOf(NormalizedCropRect.Full) }
+        Dialog(
+            onDismissRequest = { showRefCropPreview = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.96f))
+                    .navigationBarsPadding(),
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isCroppingRef) "Crop reference image" else "Reference image preview",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!isCroppingRef) {
+                            IconButton(onClick = {
+                                refCropRect = NormalizedCropRect.Full
+                                isCroppingRef = true
+                            }) {
+                                Icon(Icons.Default.Crop, contentDescription = "Crop", tint = Color.White)
+                            }
+                        }
+                        IconButton(onClick = {
+                            if (isCroppingRef) {
+                                isCroppingRef = false
+                                refCropRect = NormalizedCropRect.Full
+                            } else {
+                                showRefCropPreview = false
+                            }
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isCroppingRef) {
+                            InteractiveCropCanvas(
+                                bitmap = currentRefBmp,
+                                contentDescription = "Crop reference",
+                                cropRect = refCropRect,
+                                onCropRectChange = { refCropRect = it },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Image(
+                                bitmap = currentRefBmp,
+                                contentDescription = "Reference preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isCroppingRef) {
+                            Button(
+                                onClick = {
+                                    val src = currentRefBmp.asAndroidBitmap()
+                                    val bounds = refCropRect.toPixelBounds(src.width, src.height)
+                                    scope.launch {
+                                        val saved = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val cropped = Bitmap.createBitmap(
+                                                    src,
+                                                    bounds.left,
+                                                    bounds.top,
+                                                    bounds.width.coerceAtLeast(1),
+                                                    bounds.height.coerceAtLeast(1),
+                                                )
+                                                val dir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+                                                val dest = File(dir, "ref_crop_${System.currentTimeMillis()}.jpg")
+                                                dest.outputStream().use { cropped.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                                                dest to cropped.asImageBitmap()
+                                            }.getOrNull()
+                                        }
+                                        if (saved != null) {
+                                            refImageFile = saved.first
+                                            refImagePreview = saved.second
+                                            isCroppingRef = false
+                                            showRefCropPreview = false
+                                            Toast.makeText(context, "Reference image cropped", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "Could not crop image", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFFF9800),
+                                    contentColor = Color(0xFF1F1105),
+                                ),
+                            ) {
+                                Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Apply crop", fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    refCropRect = NormalizedCropRect.Full
+                                    isCroppingRef = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Color(0xFFFF9800)),
+                            ) {
+                                Icon(Icons.Default.Crop, null, tint = Color(0xFFFFB74D), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Crop image", color = Color(0xFFFFB74D), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Dialog(
@@ -1102,6 +1512,7 @@ internal fun MagicFullscreenImageViewer(
                                                 shape = RoundedCornerShape(10.dp),
                                                 color = Color.White.copy(alpha = 0.1f),
                                                 border = BorderStroke(1.dp, Color(0xFFFF9800).copy(alpha = 0.5f)),
+                                                modifier = Modifier.clickable { showRefCropPreview = true },
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(4.dp),
@@ -1110,19 +1521,27 @@ internal fun MagicFullscreenImageViewer(
                                                 ) {
                                                     Image(
                                                         bitmap = thumb,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)),
+                                                        contentDescription = "Tap to preview or crop",
+                                                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(6.dp)),
                                                         contentScale = ContentScale.Crop,
                                                     )
-                                                    Text(
-                                                        when {
-                                                            refImageUrl?.contains("behance", true) == true -> "Behance ref"
-                                                            refImageUrl != null -> "Pinterest ref"
-                                                            else -> "Image ref"
-                                                        },
-                                                        color = Color.White,
-                                                        fontSize = 11.sp,
-                                                    )
+                                                    Column {
+                                                        Text(
+                                                            when {
+                                                                refImageUrl?.contains("behance", true) == true -> "Behance ref"
+                                                                refImageUrl != null -> "Pinterest ref"
+                                                                else -> "Image ref"
+                                                            },
+                                                            color = Color.White,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                        )
+                                                        Text(
+                                                            "Tap to preview / crop",
+                                                            color = Color(0xFFFFB74D).copy(alpha = 0.85f),
+                                                            fontSize = 9.sp,
+                                                        )
+                                                    }
                                                     Icon(
                                                         Icons.Default.Close,
                                                         contentDescription = "Remove image",
@@ -1163,21 +1582,37 @@ internal fun MagicFullscreenImageViewer(
                                     }
                                 }
 
-                                OutlinedTextField(
-                                    value = editPrompt,
-                                    onValueChange = { editPrompt = it },
-                                    placeholder = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.06f))
+                                        .border(1.dp, Color(0xFFFF9800).copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (promptState.text.isEmpty()) {
                                         Text(
-                                            "என்ன மாற்றணும்? (e.g. replace with banana leaf…)",
+                                            "என்ன மாற்றணும்? (paste screenshot or type…)",
                                             color = Color.White.copy(alpha = 0.5f),
                                             fontSize = 12.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                    },
-                                    singleLine = false,
-                                    maxLines = 3,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                )
+                                    }
+                                    BasicTextField(
+                                        state = promptState,
+                                        textStyle = TextStyle(
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                        ),
+                                        cursorBrush = SolidColor(Color(0xFFFF9800)),
+                                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 3),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .contentReceiver(receiveContentListener),
+                                    )
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1315,21 +1750,6 @@ internal fun MagicFullscreenImageViewer(
                                                 },
                                             )
                                         }
-                                    }
-
-                                    // Paste image / URL from clipboard directly into reference slot
-                                    IconButton(
-                                        onClick = ::pasteRefFromClipboard,
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .background(Color.White.copy(alpha = 0.12f), CircleShape),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.ContentPaste,
-                                            contentDescription = "Paste reference image from clipboard",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(20.dp),
-                                        )
                                     }
 
                                     Spacer(Modifier.weight(1f))
