@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -60,12 +61,19 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -727,14 +735,40 @@ internal fun ChatAgeColorJumpButton(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
+    var initialPickerTarget by remember { mutableStateOf(ColorTarget.TODAY) }
     val palette = LocalChatAgePalette.current
     val todayDot = palette.today
     val yesterdayDot = palette.yesterday
     val olderDot = palette.older
+    val bgDot = palette.background ?: MaterialTheme.colorScheme.background
+    val gapPx = with(LocalDensity.current) { 6.dp.roundToPx() }
+    val marginPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val popupPositionProvider = remember(gapPx, marginPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val x = (anchorBounds.right - popupContentSize.width)
+                    .coerceIn(marginPx, (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx))
+                val aboveY = anchorBounds.top - popupContentSize.height - gapPx
+                val y = if (aboveY >= marginPx) {
+                    aboveY
+                } else {
+                    (anchorBounds.bottom + gapPx)
+                        .coerceAtMost((windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx))
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
 
     if (showColorPicker) {
         ChatAgeColorPickerDialog(
             initial = palette,
+            initialTarget = initialPickerTarget,
             onSave = { updated ->
                 onPaletteChanged(updated)
                 showColorPicker = false
@@ -743,40 +777,76 @@ internal fun ChatAgeColorJumpButton(
         )
     }
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
+    Box(modifier = modifier) {
         if (expanded) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xFF18181B).copy(alpha = 0.96f),
-                shadowElevation = 6.dp,
-                modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
+            Popup(
+                popupPositionProvider = popupPositionProvider,
+                onDismissRequest = { expanded = false },
+                properties = PopupProperties(
+                    focusable = true,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = true,
+                ),
             ) {
-                Column(
-                    modifier = Modifier.padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF18181B).copy(alpha = 0.96f),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
                 ) {
-                    val items = listOf(
-                        Triple(ChatAgeTier.TODAY, "Today ($todayCount)", todayDot),
-                        Triple(ChatAgeTier.YESTERDAY, "Yesterday ($yesterdayCount)", yesterdayDot),
-                        Triple(ChatAgeTier.OLDER, "Older ($olderCount)", olderDot),
-                    )
-                    items.forEach { (tier, label, dotColor) ->
-                        val count = when (tier) {
-                            ChatAgeTier.TODAY -> todayCount
-                            ChatAgeTier.YESTERDAY -> yesterdayCount
-                            ChatAgeTier.OLDER -> olderCount
+                    Column(
+                        modifier = Modifier
+                            .width(IntrinsicSize.Max)
+                            .padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val items = listOf(
+                            Triple(ChatAgeTier.TODAY, "Today ($todayCount)", todayDot),
+                            Triple(ChatAgeTier.YESTERDAY, "Yesterday ($yesterdayCount)", yesterdayDot),
+                            Triple(ChatAgeTier.OLDER, "Older ($olderCount)", olderDot),
+                        )
+                        items.forEach { (tier, label, dotColor) ->
+                            val count = when (tier) {
+                                ChatAgeTier.TODAY -> todayCount
+                                ChatAgeTier.YESTERDAY -> yesterdayCount
+                                ChatAgeTier.OLDER -> olderCount
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (count > 0) dotColor.copy(alpha = 0.16f) else Color.Transparent)
+                                    .clickable(enabled = count > 0) {
+                                        expanded = false
+                                        onJumpToTier(tier)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(if (count > 0) dotColor else dotColor.copy(alpha = 0.3f)),
+                                )
+                                Text(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (count > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (count > 0) Color.White else Color.White.copy(alpha = 0.35f),
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (count > 0) dotColor.copy(alpha = 0.16f) else Color.Transparent)
-                                .clickable(enabled = count > 0) {
+                                .background(bgDot.copy(alpha = 0.2f))
+                                .clickable {
                                     expanded = false
-                                    onJumpToTier(tier)
+                                    initialPickerTarget = ColorTarget.BACKGROUND
+                                    showColorPicker = true
                                 }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -786,40 +856,43 @@ internal fun ChatAgeColorJumpButton(
                                 modifier = Modifier
                                     .size(10.dp)
                                     .clip(CircleShape)
-                                    .background(if (count > 0) dotColor else dotColor.copy(alpha = 0.3f)),
+                                    .background(bgDot)
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.6f), CircleShape),
                             )
                             Text(
-                                text = label,
+                                text = "Background",
                                 fontSize = 11.sp,
-                                fontWeight = if (count > 0) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (count > 0) Color.White else Color.White.copy(alpha = 0.35f),
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
                             )
                         }
-                    }
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                expanded = false
-                                showColorPicker = true
-                            }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Palette,
-                            contentDescription = "Customize colors",
-                            tint = Color(0xFFFFB74D),
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "Colors",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFFFB74D),
-                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    expanded = false
+                                    initialPickerTarget = ColorTarget.TODAY
+                                    showColorPicker = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Palette,
+                                contentDescription = "Customize colors",
+                                tint = Color(0xFFFFB74D),
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Colors",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFFFB74D),
+                            )
+                        }
                     }
                 }
             }
@@ -834,6 +907,7 @@ internal fun ChatAgeColorJumpButton(
                     onClick = { expanded = !expanded },
                     onLongClick = {
                         expanded = false
+                        initialPickerTarget = ColorTarget.TODAY
                         showColorPicker = true
                     },
                 ),
@@ -851,16 +925,17 @@ internal fun ChatAgeColorJumpButton(
     }
 }
 
-private enum class ColorTarget { TODAY, YESTERDAY, OLDER, BACKGROUND }
+internal enum class ColorTarget { TODAY, YESTERDAY, OLDER, BACKGROUND }
 
 @Composable
 internal fun ChatAgeColorPickerDialog(
     initial: ChatAgePalette,
     onSave: (ChatAgePalette) -> Unit,
     onDismiss: () -> Unit,
+    initialTarget: ColorTarget = ColorTarget.TODAY,
 ) {
     val defaultBg = MaterialTheme.colorScheme.background
-    var activeTarget by remember { mutableStateOf(ColorTarget.TODAY) }
+    var activeTarget by remember { mutableStateOf(initialTarget) }
     var todayColor by remember { mutableStateOf(initial.today) }
     var yesterdayColor by remember { mutableStateOf(initial.yesterday) }
     var olderColor by remember { mutableStateOf(initial.older) }
