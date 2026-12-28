@@ -64,3 +64,21 @@ dist/runtime-bundles/sources/
 
 # Generated local in-app update test artifacts.
 dist/update-test/
+
+# Never commit personal chat attachments, screenshots, or voice notes.
+attachments/
+Chat/
+.media_index.json
+Screenshot_*.jpg
+Screenshot_*.jpeg
+Screenshot_*.png
+voice_*.m4a
+note_*.m4a
+*.m4a
+*.mp3
+*.wav
+*.ogg
+*.aac
+.tmp_release*/
+.rel_run*/
+.crop_tmp/
