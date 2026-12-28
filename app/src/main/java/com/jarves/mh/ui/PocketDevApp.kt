@@ -69,6 +69,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -10869,7 +10871,7 @@ private fun ChatMediaPreviewDialog(
                                             translationY = offsetY
                                         }
                                         .pointerInput(file.absolutePath) {
-                                            androidx.compose.foundation.gestures.detectTapGestures(
+                                            detectTapGestures(
                                                 onDoubleTap = {
                                                     if (scale > 1.05f) {
                                                         scale = 1f
@@ -10882,7 +10884,7 @@ private fun ChatMediaPreviewDialog(
                                             )
                                         }
                                         .pointerInput(file.absolutePath) {
-                                            androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoom, _ ->
+                                            detectTransformGestures { _, pan, zoom, _ ->
                                                 val nextScale = (scale * zoom).coerceIn(1f, 5f)
                                                 scale = nextScale
                                                 if (nextScale > 1.01f) {
