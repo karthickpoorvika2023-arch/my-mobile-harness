@@ -9034,12 +9034,16 @@ private fun MessageBubble(
         message.text
     }
     val ageTint = chatBubbleAgeColor(chatAgeTier(message.createdAt), message.fromUser)
+    val bubbleTextColor = autoContrastTextColor(ageTint)
+    val bubbleSecondaryColor = autoContrastSecondaryTextColor(ageTint)
+    val bubbleLinkColor = autoContrastLinkColor(ageTint)
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.fromUser) Alignment.End else Alignment.Start,
     ) {
         Surface(
             color = ageTint,
+            contentColor = bubbleTextColor,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(if (message.fromUser) .82f else .92f),
         ) {
@@ -9050,17 +9054,17 @@ private fun MessageBubble(
                             Text(
                                 text = rememberLinkifiedPlainText(
                                     text = message.text,
-                                    linkColor = MaterialTheme.colorScheme.primary,
+                                    linkColor = bubbleLinkColor,
                                 ),
                                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
                                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = bubbleTextColor,
                             )
                         } else {
                             MarkdownText(
                                 markdown = displayedText,
                                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = bubbleTextColor,
                                 onRunCode = onRunInTerminal,
                             )
                         }
@@ -9070,7 +9074,7 @@ private fun MessageBubble(
                     Text(
                         text = stringResource(R.string.ws_worked_for, formatDuration((message.workedMillis / 1_000L).coerceAtLeast(1L))),
                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = bubbleSecondaryColor,
                         fontSize = 11.sp,
                     )
                 }

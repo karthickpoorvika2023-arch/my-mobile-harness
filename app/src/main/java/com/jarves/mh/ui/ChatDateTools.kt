@@ -138,36 +138,23 @@ internal fun chatDateBucketLabel(date: LocalDate, today: LocalDate = LocalDate.n
 }
 
 /**
- * Subtle WhatsApp-inspired bubble background tint by message age:
- * - Today: soft light green
- * - Yesterday: soft light yellow / off-white
- * - Older: soft light pink
+ * Returns the exact user-selected bubble color & brightness without darkening/dimming.
  */
 @Composable
 internal fun chatBubbleAgeColor(tier: ChatAgeTier, isUser: Boolean): Color {
     val palette = LocalChatAgePalette.current
-    val accent = palette.colorFor(tier)
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    return if (isDark) {
-        val base = Color(0xFF141417)
-        val amount = if (isUser) 0.24f else 0.14f
-        Color(
-            red = base.red + (accent.red - base.red) * amount,
-            green = base.green + (accent.green - base.green) * amount,
-            blue = base.blue + (accent.blue - base.blue) * amount,
-            alpha = 1f,
-        )
-    } else {
-        val base = Color.White
-        val amount = if (isUser) 0.24f else 0.13f
-        Color(
-            red = base.red + (accent.red - base.red) * amount,
-            green = base.green + (accent.green - base.green) * amount,
-            blue = base.blue + (accent.blue - base.blue) * amount,
-            alpha = 1f,
-        )
-    }
+    return palette.colorFor(tier).copy(alpha = 1f)
 }
+
+/** Picks crisp black text on bright bubble colors and white text on dark bubble colors. */
+internal fun autoContrastTextColor(background: Color): Color =
+    if (background.luminance() >= 0.45f) Color(0xFF111111) else Color(0xFFFFFFFF)
+
+internal fun autoContrastSecondaryTextColor(background: Color): Color =
+    if (background.luminance() >= 0.45f) Color(0xFF2B2B2B) else Color(0xFFE0E0E0)
+
+internal fun autoContrastLinkColor(background: Color): Color =
+    if (background.luminance() >= 0.45f) Color(0xFF0B4F9E) else Color(0xFFFFD580)
 
 /** Centered WhatsApp-style rounded date header pill inside the chat timeline. */
 @Composable
@@ -933,9 +920,9 @@ internal fun ChatAgeColorPickerDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val tabs = listOf(
-                        ChatAgeTier.TODAY to "இன்று",
-                        ChatAgeTier.YESTERDAY to "நேற்று",
-                        ChatAgeTier.OLDER to "பழையது",
+                        ChatAgeTier.TODAY to "Today",
+                        ChatAgeTier.YESTERDAY to "Yesterday",
+                        ChatAgeTier.OLDER to "Old Chat",
                     )
                     tabs.forEach { (tier, label) ->
                         val selected = activeTier == tier
@@ -1081,16 +1068,9 @@ internal fun ChatAgeColorPickerDialog(
                     }
                 }
 
-                // Live Preview Row (selected swatch + hex + tinted chat bubble sample)
-                val previewBubble = remember(currentColor) {
-                    val base = Color(0xFF141417)
-                    Color(
-                        red = base.red + (currentColor.red - base.red) * 0.26f,
-                        green = base.green + (currentColor.green - base.green) * 0.26f,
-                        blue = base.blue + (currentColor.blue - base.blue) * 0.26f,
-                        alpha = 1f,
-                    )
-                }
+                // Live Preview Row (exact selected color & brightness + auto-contrast font)
+                val previewBubble = remember(currentColor) { currentColor.copy(alpha = 1f) }
+                val previewTextColor = remember(previewBubble) { autoContrastTextColor(previewBubble) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1108,12 +1088,13 @@ internal fun ChatAgeColorPickerDialog(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = previewBubble,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, currentColor.copy(alpha = 0.45f)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                     ) {
                         Text(
                             "Preview",
-                            color = Color.White,
+                            color = previewTextColor,
                             fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
