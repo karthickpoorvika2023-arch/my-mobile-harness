@@ -8222,6 +8222,30 @@ private fun ChatTab(
                         Spacer(Modifier.width(2.dp))
 
                         if (isRunning) {
+                            var showStopConfirm by remember { mutableStateOf(false) }
+                            if (showStopConfirm) {
+                                AlertDialog(
+                                    onDismissRequest = { showStopConfirm = false },
+                                    title = { Text("Stop running task?") },
+                                    text = { Text("Are you sure you want to stop the current task? Queued follow-up messages will stay safely in your queue.") },
+                                    confirmButton = {
+                                        Button(
+                                            onClick = {
+                                                showStopConfirm = false
+                                                onStop()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                        ) {
+                                            Text("Stop Task")
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { showStopConfirm = false }) {
+                                            Text(stringResource(R.string.action_cancel))
+                                        }
+                                    },
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
@@ -8229,7 +8253,7 @@ private fun ChatTab(
                                         color = MaterialTheme.colorScheme.error,
                                         shape = CircleShape,
                                     )
-                                    .clickable(onClick = onStop),
+                                    .clickable(onClick = { showStopConfirm = true }),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -8467,7 +8491,7 @@ private fun QueuedFollowUpCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onSteer) { Text(stringResource(R.string.an_steer)) }
+            TextButton(onClick = onSteer) { Text("Next") }
             IconButton(onClick = onRemove, modifier = Modifier.size(38.dp)) {
                 Icon(
                     Icons.Default.Delete,

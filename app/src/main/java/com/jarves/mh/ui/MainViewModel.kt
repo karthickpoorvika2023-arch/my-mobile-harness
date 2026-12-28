@@ -548,6 +548,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(runningProjectIds = projectIds, runningChatKeys = keys) }
     }
     @Volatile private var steeringToFollowUp: Boolean = false
+    private val manuallyStoppedKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val failedApiKeyIds = mutableSetOf<String>()
     private val folderMetadataCache = java.util.concurrent.ConcurrentHashMap<String, FolderMetadata>()
     private val folderCountsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -6798,29 +6799,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun steerQueuedFollowUp(id: String) {
-        if (steeringToFollowUp) return
         val selected = pendingFollowUps.firstOrNull { it.id == id } ?: return
         pendingFollowUps.remove(selected)
         pendingFollowUps.addFirst(selected)
         persistQueuedFollowUps()
-        _state.update {
-            it.copy(
-                queuedFollowUps = pendingFollowUps.toList(),
-                toastMessage = str(R.string.an_steering_to_follow_up),
-            )
-        }
         val targetKey = selected.chatId?.let { chatKey(selected.projectId, it) }
-        val targetSessionId = targetKey?.let { keyToSession[it] }
+        val targetRunning = targetKey != null && keyToSession.containsKey(targetKey)
         when {
-            targetSessionId != null -> {
-                steeringToFollowUp = true
-                viewModelScope.launch { activeRuntime().stopSession(targetSessionId) }
+            targetRunning || _state.value.androidBuildRunning -> {
+                // Never interrupt/stop an active task! Just move this follow-up to the front so it runs next.
+                _state.update {
+                    it.copy(
+                        queuedFollowUps = pendingFollowUps.toList(),
+                        toastMessage = "Moved to next — will start automatically after current task finishes",
+                    )
+                }
             }
-            _state.value.androidBuildRunning -> {
-                steeringToFollowUp = true
-                cancelAndroidBuild()
+            else -> {
+                _state.update {
+                    it.copy(
+                        queuedFollowUps = pendingFollowUps.toList(),
+                        toastMessage = str(R.string.an_steering_to_follow_up),
+                    )
+                }
+                startNextFollowUp(preferredKey = targetKey)
             }
-            else -> startNextFollowUp(preferredKey = targetKey)
         }
     }
 
@@ -7102,9 +7105,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val activeKey = currentChatKey() ?: return
         val sessionId = keyToSession[activeKey] ?: _state.value.activeSessionId ?: return
         steeringToFollowUp = false
-        pendingFollowUps.removeAll { it.chatId != null && chatKey(it.projectId, it.chatId) == activeKey }
-        persistQueuedFollowUps()
-        _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
+        // Mark as manually stopped so we keep queued follow-ups safe without auto-launching them.
+        manuallyStoppedKeys.add(activeKey)
         viewModelScope.launch { activeRuntime().stopSession(sessionId) }
     }
 
@@ -7525,7 +7527,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeRuntimeRequest = null
             failedApiKeyIds.clear()
             steeringToFollowUp = false
-            if (finishedKey != null && pendingFollowUps.any {
+            val wasManuallyStopped = finishedKey != null && manuallyStoppedKeys.remove(finishedKey)
+            if (!wasManuallyStopped && finishedKey != null && pendingFollowUps.any {
                     it.chatId != null && chatKey(it.projectId, it.chatId) == finishedKey
                 }
             ) {
