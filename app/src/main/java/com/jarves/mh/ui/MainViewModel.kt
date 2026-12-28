@@ -374,6 +374,8 @@ data class AppUiState(
     val pendingSharedPrompt: String? = null,
     val pendingShareChoice: PendingShareChoice? = null,
     val pendingChatGptSharePrompt: String? = null,
+    val pendingChatGptShareFilePath: String? = null,
+    val pendingChatGptShareFileMime: String? = null,
     val pendingShareNavigateToChatGpt: Boolean = false,
     val pendingApproval: ToolRequest? = null,
     val changes: List<ChangeItem> = emptyList(),
@@ -6185,7 +6187,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun consumePendingChatGptShare() {
-        _state.update { it.copy(pendingChatGptSharePrompt = null, pendingShareNavigateToChatGpt = false) }
+        _state.update {
+            it.copy(
+                pendingChatGptSharePrompt = null,
+                pendingChatGptShareFilePath = null,
+                pendingChatGptShareFileMime = null,
+                pendingShareNavigateToChatGpt = false,
+            )
+        }
     }
 
     fun dismissPendingShare() {
@@ -6210,18 +6219,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun routePendingShareToChatGpt(chosenAgent: AgentKind?) {
         val choice = _state.value.pendingShareChoice ?: return
+        val app = getApplication<Application>()
         if (chosenAgent != null) {
-            getApplication<Application>().getSharedPreferences("standalone_chatgpt_chats", android.content.Context.MODE_PRIVATE)
+            app.getSharedPreferences("standalone_chatgpt_chats", android.content.Context.MODE_PRIVATE)
                 .edit().putString("selected_agent", chosenAgent.name).apply()
         }
-        val fileNames = stagedSharedFiles.map { it.displayName }
+        val attachDir = File(app.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+        val copiedFiles = stagedSharedFiles.mapNotNull { staged ->
+            runCatching {
+                val safeName = sanitizeAttachmentName(staged.displayName)
+                val dest = File(attachDir, "shared_${System.currentTimeMillis()}_$safeName")
+                staged.file.copyTo(dest, overwrite = true)
+                staged.file.delete()
+                Triple(dest, dest.name, staged.mimeType)
+            }.getOrNull()
+        }
         stagedSharedFiles.forEach { runCatching { it.file.delete() } }
         stagedSharedFiles = emptyList()
+        val firstFile = copiedFiles.firstOrNull()
+        val extraNames = copiedFiles.drop(1).map { it.second }
         val combined = buildString {
             if (!choice.text.isNullOrBlank()) append(choice.text)
-            if (fileNames.isNotEmpty()) {
+            if (extraNames.isNotEmpty()) {
                 if (isNotEmpty()) append("\n")
-                append("Shared files: ${fileNames.joinToString(", ")}")
+                append("Shared files: ${extraNames.joinToString(", ")}")
             }
         }.trim().ifBlank { null }
         _state.update {
@@ -6229,6 +6250,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pendingShareChoice = null,
                 pendingSharedPrompt = null,
                 pendingChatGptSharePrompt = combined,
+                pendingChatGptShareFilePath = firstFile?.first?.absolutePath,
+                pendingChatGptShareFileMime = firstFile?.third,
                 pendingShareNavigateToChatGpt = true,
                 workspaceVisible = false,
             )
@@ -6477,19 +6500,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "avi" to "video/x-msvideo",
             "3gp" to "video/3gpp",
         )
-        val mimeType = if (rawMimeType == "application/octet-stream" && extensionLower in videoMimeByExt) {
+        var mimeType = if (rawMimeType == "application/octet-stream" && extensionLower in videoMimeByExt) {
             videoMimeByExt.getValue(extensionLower)
         } else {
             rawMimeType
+        }
+        if (mimeType == "application/octet-stream" || (!displayName.contains('.') && !mimeType.startsWith("image/") && !mimeType.startsWith("video/") && !mimeType.startsWith("audio/"))) {
+            val sniffedImageMime = runCatching {
+                resolver.openInputStream(uri)?.use { stream ->
+                    val header = ByteArray(12)
+                    val read = stream.read(header)
+                    when {
+                        read >= 3 && (header[0].toInt() and 0xFF) == 0xFF && (header[1].toInt() and 0xFF) == 0xD8 && (header[2].toInt() and 0xFF) == 0xFF -> "image/jpeg"
+                        read >= 4 && (header[0].toInt() and 0xFF) == 0x89 && header[1] == 0x50.toByte() && header[2] == 0x4E.toByte() && header[3] == 0x47.toByte() -> "image/png"
+                        read >= 4 && header[0] == 'G'.code.toByte() && header[1] == 'I'.code.toByte() && header[2] == 'F'.code.toByte() && header[3] == '8'.code.toByte() -> "image/gif"
+                        read >= 12 && header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() && header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+                            header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() && header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte() -> "image/webp"
+                        read >= 2 && header[0] == 'B'.code.toByte() && header[1] == 'M'.code.toByte() -> "image/bmp"
+                        else -> null
+                    }
+                }
+            }.getOrNull()
+            if (sniffedImageMime != null) mimeType = sniffedImageMime
         }
         if (!displayName.contains('.') && (mimeType.startsWith("image/") || mimeType.startsWith("video/") || mimeType.startsWith("audio/"))) {
             val fallbackExt = when {
                 mimeType.startsWith("video/") -> "mp4"
                 mimeType.startsWith("audio/") -> "m4a"
+                mimeType == "image/jpeg" -> "jpg"
                 else -> "png"
             }
             val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)?.takeIf { it.isNotBlank() } ?: fallbackExt
-            displayName = "$displayName.$ext"
+            val cleanBase = when {
+                displayName.isBlank() || displayName.equals("attachment", ignoreCase = true) || displayName.all { it.isDigit() } -> {
+                    val prefix = when {
+                        mimeType.startsWith("video/") -> "video"
+                        mimeType.startsWith("audio/") -> "audio"
+                        else -> "image"
+                    }
+                    if (displayName.isNotBlank() && displayName.all { it.isDigit() }) "${prefix}_$displayName" else "${prefix}_${System.currentTimeMillis()}"
+                }
+                else -> displayName
+            }
+            displayName = "$cleanBase.$ext"
         }
         val extension = displayName.substringAfterLast('.', "").lowercase()
         val supportedTextExtensions = setOf(

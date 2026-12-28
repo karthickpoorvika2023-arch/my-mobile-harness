@@ -820,6 +820,7 @@ internal fun InlineAudioPlayer(
     displayName: String,
     sizeLabel: String,
     compact: Boolean = false,
+    onOpen: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -900,7 +901,11 @@ internal fun InlineAudioPlayer(
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
+                ) {
                     Text(
                         text = displayName,
                         style = MaterialTheme.typography.bodySmall,

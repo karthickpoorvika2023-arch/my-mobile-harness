@@ -2761,6 +2761,8 @@ private fun RootScreenHost(
                     onSendWithAgent = viewModel::startStandaloneAgentChat,
                     onStopAgent = viewModel::stopStandaloneAgentChat,
                     pendingIncomingPrompt = state.pendingChatGptSharePrompt,
+                    pendingIncomingFilePath = state.pendingChatGptShareFilePath,
+                    pendingIncomingFileMime = state.pendingChatGptShareFileMime,
                     onConsumeIncomingPrompt = viewModel::consumePendingChatGptShare,
                 )
                 RootScreen.DRIVE -> GoogleDriveScreen(
@@ -7051,6 +7053,7 @@ private fun ChatTab(
     val clipboard = LocalClipboardManager.current
     var previewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var previewIsPending by remember { mutableStateOf(false) }
+    var pendingPagerIndex by remember { mutableStateOf<Int?>(null) }
     var videoPreviewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var pendingSaveAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -7143,6 +7146,47 @@ private fun ChatTab(
     val openImagePreview: (ChatAttachment, Boolean) -> Unit = { attachment, isPending ->
         previewAttachment = attachment
         previewIsPending = isPending
+    }
+    pendingPagerIndex?.let { startIdx ->
+        if (pendingAttachments.isNotEmpty() && project != null) {
+            PendingAttachmentsPagerDialog(
+                attachments = pendingAttachments,
+                initialIndex = startIdx.coerceIn(0, pendingAttachments.lastIndex),
+                canCrop = !readOnly,
+                isImage = ::isImageAttachment,
+                isVideo = ::isVideoAttachment,
+                isAudio = ::isAudioAttachment,
+                resolveFile = { att -> resolveAttachmentFile(context, project, att.relativePath) },
+                loadImageBitmap = { att ->
+                    rememberAttachmentImage(
+                        project = project,
+                        attachment = att,
+                        maxDimensionPx = 2048,
+                        useCache = false,
+                    )
+                },
+                onDismiss = { pendingPagerIndex = null },
+                onOpenExternal = if (!readOnly) {
+                    { att ->
+                        pendingPagerIndex = null
+                        onOpenAttachment(att)
+                    }
+                } else null,
+                onSaveCopy = { att ->
+                    pendingSaveAttachment = att
+                    saveAttachmentLauncher.launch(att.displayName)
+                },
+                onApplyCrop = if (!readOnly) {
+                    { att, cropRect, onDone ->
+                        onCropAttachment(att, cropRect, true) { _ ->
+                            onDone()
+                        }
+                    }
+                } else null,
+            )
+        } else {
+            pendingPagerIndex = null
+        }
     }
     videoPreviewAttachment?.let { selectedVideo ->
         val videoFile = remember(project?.id, project?.rootPath, selectedVideo.relativePath) {
@@ -7952,16 +7996,9 @@ private fun ChatTab(
                                 AttachmentChip(
                                     attachment = attachment,
                                     project = project,
-                                    onOpen = when {
-                                        isImageAttachment(attachment) && project != null -> {
-                                            { openImagePreview(attachment, true) }
-                                        }
-                                        isVideoAttachment(attachment) && project != null -> {
-                                            { videoPreviewAttachment = attachment }
-                                        }
-                                        isAudioAttachment(attachment) && project != null -> null
-                                        else -> null
-                                    },
+                                    onOpen = if (project != null) {
+                                        { pendingPagerIndex = attIdx }
+                                    } else null,
                                     onRemove = { onRemoveAttachment(attachment.id) },
                                 )
                             }
@@ -9523,6 +9560,7 @@ private fun AttachmentChip(
             displayName = attachment.displayName,
             sizeLabel = formatFileSize(attachment.sizeBytes),
             compact = onRemove != null,
+            onOpen = onOpen,
             onRemove = onRemove,
         )
         return

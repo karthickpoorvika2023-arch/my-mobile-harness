@@ -3,12 +3,15 @@ package com.jarves.mh.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.speech.RecognizerIntent
+import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -510,6 +513,119 @@ internal fun MagicFullscreenImageViewer(
                 showGenerateBar = true
             } else {
                 Toast.makeText(context, "Could not load image", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun pasteRefFromClipboard() {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cm?.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        var clipUri: Uri? = null
+        var clipText: String? = null
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i) ?: continue
+            if (clipUri == null && item.uri != null) clipUri = item.uri
+            if (clipText == null && !item.text.isNullOrBlank()) clipText = item.text.toString().trim()
+        }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val dir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+                // 1) Image URI from clipboard (screenshots, gallery, Pinterest/Behance copy)
+                if (clipUri != null) {
+                    val saved = runCatching {
+                        val mime = context.contentResolver.getType(clipUri).orEmpty()
+                        val ext = when {
+                            mime.contains("png", true) -> "png"
+                            mime.contains("webp", true) -> "webp"
+                            mime.contains("gif", true) -> "gif"
+                            else -> "jpg"
+                        }
+                        val dest = File(dir, "ref_paste_${System.currentTimeMillis()}.$ext")
+                        context.contentResolver.openInputStream(clipUri)?.use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        val bmp = BitmapFactory.decodeFile(dest.absolutePath)
+                        if (dest.isFile && dest.length() > 0L && bmp != null) Triple(dest, bmp.asImageBitmap(), null as String?) else {
+                            dest.delete()
+                            null
+                        }
+                    }.getOrNull()
+                    if (saved != null) return@withContext saved
+                }
+                // 2) Data URI or HTTP(S) image URL from clipboard
+                val text = clipText ?: return@withContext null
+                if (text.startsWith("data:image/", ignoreCase = true) && text.contains("base64,", ignoreCase = true)) {
+                    return@withContext runCatching {
+                        val b64 = text.substringAfter("base64,", "")
+                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                        val dest = File(dir, "ref_paste_${System.currentTimeMillis()}.png")
+                        dest.writeBytes(bytes)
+                        val bmp = BitmapFactory.decodeFile(dest.absolutePath)
+                        if (bmp != null) Triple(dest, bmp.asImageBitmap(), null as String?) else {
+                            dest.delete()
+                            null
+                        }
+                    }.getOrNull()
+                }
+                if (text.startsWith("http://", ignoreCase = true) || text.startsWith("https://", ignoreCase = true)) {
+                    return@withContext runCatching {
+                        val url = text.lineSequence().first().trim()
+                        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 10_000
+                            readTimeout = 15_000
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "Mozilla/5.0")
+                        }
+                        try {
+                            if (conn.responseCode !in 200..299) return@runCatching null
+                            val cType = conn.contentType.orEmpty()
+                            val ext = when {
+                                cType.contains("png", true) || url.endsWith(".png", true) -> "png"
+                                cType.contains("webp", true) || url.endsWith(".webp", true) -> "webp"
+                                else -> "jpg"
+                            }
+                            val dest = File(dir, "ref_paste_${System.currentTimeMillis()}.$ext")
+                            var total = 0L
+                            val maxBytes = 15L * 1024L * 1024L
+                            conn.inputStream.buffered().use { input ->
+                                dest.outputStream().buffered().use { output ->
+                                    val buf = ByteArray(8192)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        total += n
+                                        if (total > maxBytes) {
+                                            dest.delete()
+                                            return@runCatching null
+                                        }
+                                        output.write(buf, 0, n)
+                                    }
+                                }
+                            }
+                            val bmp = BitmapFactory.decodeFile(dest.absolutePath)
+                            if (dest.isFile && dest.length() > 0L && bmp != null) Triple(dest, bmp.asImageBitmap(), url) else {
+                                dest.delete()
+                                null
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }.getOrNull()
+                }
+                null
+            }
+            if (result != null) {
+                refImageFile = result.first
+                refImagePreview = result.second
+                refImageUrl = result.third
+                showGenerateBar = true
+                Toast.makeText(context, "Image pasted to reference slot", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "No image found in clipboard", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1199,6 +1315,21 @@ internal fun MagicFullscreenImageViewer(
                                                 },
                                             )
                                         }
+                                    }
+
+                                    // Paste image / URL from clipboard directly into reference slot
+                                    IconButton(
+                                        onClick = ::pasteRefFromClipboard,
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .background(Color.White.copy(alpha = 0.12f), CircleShape),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ContentPaste,
+                                            contentDescription = "Paste reference image from clipboard",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp),
+                                        )
                                     }
 
                                     Spacer(Modifier.weight(1f))

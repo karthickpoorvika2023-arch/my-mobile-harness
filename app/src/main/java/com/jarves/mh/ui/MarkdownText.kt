@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -279,8 +280,8 @@ private fun InlineMarkdownImageBlock(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var fullScreen by remember { mutableStateOf(false) }
-    var showRedactEditor by remember { mutableStateOf(false) }
+    var fullScreen by rememberSaveable(source) { mutableStateOf(false) }
+    var showRedactEditor by rememberSaveable(source) { mutableStateOf(false) }
     var saveMenuOpen by remember { mutableStateOf(false) }
     val bitmapState = produceState<Pair<Boolean, ImageBitmap?>>(
         initialValue = false to null,
