@@ -2765,6 +2765,11 @@ private fun RootScreenHost(
                 RootScreen.CHATGPT -> ChatGptScreen(
                     activeAgent = state.agentKind,
                     antigravityModel = state.antigravityModel,
+                    antigravityModels = state.antigravityModels,
+                    antigravityModelsLoading = state.antigravityModelsLoading,
+                    antigravitySignedIn = state.antigravityAuth.status == AntigravityAuthStatus.SIGNED_IN,
+                    onSelectAntigravityModel = viewModel::setAntigravityModel,
+                    onRefreshAntigravityModels = { viewModel.refreshAntigravityModels(quiet = false) },
                     installedAgents = state.installedAgentVersions.keys,
                     onSelectAgent = viewModel::selectAgent,
                     themeMode = state.themeMode,
@@ -6979,7 +6984,7 @@ private fun slashAntigravityModelQuery(draft: String): String? {
 }
 
 @Composable
-private fun AntigravitySlashModelPicker(
+internal fun AntigravitySlashModelPicker(
     models: List<String>,
     selectedModel: String,
     query: String,

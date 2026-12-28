@@ -21,8 +21,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -69,6 +71,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
@@ -228,6 +231,15 @@ private class StandaloneChatStore(context: Context) {
         prefs.edit().putString(CGPT_KEY_AGENT, agent.name).apply()
     }
 
+    fun loadFolderLocation(folder: String): String? =
+        prefs.getString("folder_loc_${cleanFolderDisplayName(folder).lowercase(Locale.ROOT)}", null)?.takeIf(String::isNotBlank)
+
+    fun saveFolderLocation(folder: String, uriString: String?) {
+        val key = "folder_loc_${cleanFolderDisplayName(folder).lowercase(Locale.ROOT)}"
+        if (uriString.isNullOrBlank()) prefs.edit().remove(key).apply()
+        else prefs.edit().putString(key, uriString).apply()
+    }
+
     fun loadActiveChatId(): String? =
         prefs.getString(CGPT_KEY_ACTIVE_CHAT_ID, null)?.takeIf { it.isNotBlank() }
 
@@ -332,11 +344,16 @@ private class StandaloneChatStore(context: Context) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatGptScreen(
     activeAgent: AgentKind = AgentKind.ANTIGRAVITY,
     antigravityModel: String = "",
+    antigravityModels: List<String> = emptyList(),
+    antigravityModelsLoading: Boolean = false,
+    antigravitySignedIn: Boolean = false,
+    onSelectAntigravityModel: (String) -> Unit = {},
+    onRefreshAntigravityModels: () -> Unit = {},
     installedAgents: Set<AgentKind> = emptySet(),
     onSelectAgent: (AgentKind) -> Unit = {},
     themeMode: AppThemeMode,
@@ -448,6 +465,9 @@ internal fun ChatGptScreen(
 
     var showMenuDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
+    var showModelPickerPopup by remember { mutableStateOf(false) }
+    var showNewProjectFolderDialog by remember { mutableStateOf(false) }
+    var pendingNewFolderLocationUri by remember { mutableStateOf<String?>(null) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showHeaderOptionsMenu by remember { mutableStateOf(false) }
     var showUploadedFilesDialog by remember { mutableStateOf(false) }
@@ -544,16 +564,30 @@ internal fun ChatGptScreen(
         }
     }
 
-    val activeAgentLabel = STANDALONE_AGENT_OPTIONS.firstOrNull { it.first == standaloneAgent }?.second ?: "AI"
-    val isInTemporaryFolder = activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
-    val headerLabel = when (standaloneAgent) {
-        AgentKind.CHATGPT -> if (isInTemporaryFolder) "ChatGPT · $selectedModel" else "ChatGPT · $activeChatFolder"
-        AgentKind.ANTIGRAVITY -> antigravityModel.substringAfterLast('/').ifBlank { "Antigravity" }
-        else -> activeAgentLabel
+    val folderTreePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            pendingNewFolderLocationUri = uri.toString()
+        }
     }
 
-    fun persistCurrentChat(targetFolder: String = activeChatFolder, showToast: Boolean = false) {
-        if (messages.isEmpty()) return
+    val activeAgentLabel = STANDALONE_AGENT_OPTIONS.firstOrNull { it.first == standaloneAgent }?.second ?: "AI"
+    val isInTemporaryFolder = activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
+    val activeModelLabel = when (standaloneAgent) {
+        AgentKind.CHATGPT -> selectedModel
+        AgentKind.ANTIGRAVITY -> antigravityModel.substringAfterLast('/').ifBlank { "Select model" }
+        AgentKind.CLAUDE_CODE -> "Claude"
+        AgentKind.DEEPSEEK_HARNESS -> "DeepSeek"
+    }
+    val headerLabel = activeAgentLabel
+
+    fun persistCurrentChat(targetFolder: String = activeChatFolder, showToast: Boolean = false, allowEmpty: Boolean = false) {
+        if (!allowEmpty && messages.isEmpty()) return
         val cleanFolder = cleanFolderDisplayName(targetFolder)
         if (folders.none { it.equals(cleanFolder, ignoreCase = true) }) {
             folders = (folders + cleanFolder).distinctBy { it.lowercase() }
@@ -561,7 +595,7 @@ internal fun ChatGptScreen(
         }
         val existing = savedChats.firstOrNull { it.id == activeChatId }
         val firstUser = messages.firstOrNull { it.fromUser }?.text?.trim().orEmpty()
-        val autoTitle = firstUser.replace(Regex("\\s+"), " ").take(42).ifBlank { "Chat" }
+        val autoTitle = firstUser.replace(Regex("\\s+"), " ").take(42).ifBlank { "New chat" }
         val resolvedTitle = if (existing?.isCustomTitle == true && existing.title.isNotBlank()) existing.title else autoTitle
         val entry = SavedStandaloneChat(
             id = activeChatId,
@@ -1104,6 +1138,75 @@ internal fun ChatGptScreen(
         }
     }
 
+    // New Project / Folder dialog with optional save location picker
+    if (showNewProjectFolderDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showNewProjectFolderDialog = false
+                pendingNewFolderLocationUri = null
+            },
+            title = { Text("New project folder") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newFolderDraft,
+                        onValueChange = { newFolderDraft = it },
+                        label = { Text("Folder name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedButton(
+                        onClick = { runCatching { folderTreePicker.launch(null) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (pendingNewFolderLocationUri != null) "Save location selected" else "Choose save location (optional)",
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    pendingNewFolderLocationUri?.let { loc ->
+                        Text(
+                            Uri.parse(loc).lastPathSegment?.substringAfter(':') ?: loc,
+                            fontSize = 11.sp,
+                            color = chatGptBlue,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newFolderDraft.isNotBlank(),
+                    onClick = {
+                        val clean = cleanFolderDisplayName(newFolderDraft)
+                        if (folders.none { it.equals(clean, ignoreCase = true) }) {
+                            folders = folders + clean
+                            store.saveFolders(folders)
+                        }
+                        pendingNewFolderLocationUri?.let { store.saveFolderLocation(clean, it) }
+                        folderFilter = clean
+                        drawerSection = "projects"
+                        newFolderDraft = ""
+                        pendingNewFolderLocationUri = null
+                        showNewProjectFolderDialog = false
+                        Toast.makeText(context, "Folder \"$clean\" created", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showNewProjectFolderDialog = false
+                    pendingNewFolderLocationUri = null
+                }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
     // Uploaded files in current chat dialog
     if (showUploadedFilesDialog) {
         val attachedMessages = messages.filter { !it.attachmentLabel.isNullOrBlank() || !it.audioPath.isNullOrBlank() }
@@ -1243,17 +1346,33 @@ internal fun ChatGptScreen(
                     color = surfaceColor,
                     modifier = Modifier.clickable { showModelMenu = true },
                 ) {
-                    Text(
-                        text = headerLabel,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 155.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = headerLabel,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 140.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Switch agent",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-                DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
+                DropdownMenu(
+                    expanded = showModelMenu,
+                    onDismissRequest = { showModelMenu = false },
+                    shape = RoundedCornerShape(18.dp),
+                ) {
                     STANDALONE_AGENT_OPTIONS.forEach { (kind, label) ->
                         val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
                         DropdownMenuItem(
@@ -1267,22 +1386,10 @@ internal fun ChatGptScreen(
                             onClick = {
                                 standaloneAgent = kind
                                 store.saveAgent(kind)
+                                onSelectAgent(kind)
                                 showModelMenu = false
                             },
                         )
-                    }
-                    if (standaloneAgent == AgentKind.CHATGPT) {
-                        HorizontalDivider()
-                        STANDALONE_MODELS.forEach { model ->
-                            DropdownMenuItem(
-                                text = { Text(model, fontWeight = if (model == selectedModel) FontWeight.Bold else FontWeight.Normal) },
-                                onClick = {
-                                    selectedModel = model
-                                    store.selectedModel = model
-                                    showModelMenu = false
-                                },
-                            )
-                        }
                     }
                     HorizontalDivider()
                     DropdownMenuItem(
@@ -1379,10 +1486,9 @@ internal fun ChatGptScreen(
                         DropdownMenuItem(
                             leadingIcon = { Icon(if (isChatPinned) Icons.Default.PushPin else Icons.Outlined.PushPin, null, Modifier.size(20.dp), tint = if (isChatPinned) chatGptBlue else MaterialTheme.colorScheme.onSurface) },
                             text = { Text(if (isChatPinned) "Unpin" else "Pin", fontWeight = FontWeight.Medium) },
-                            enabled = messages.isNotEmpty() || currentSaved != null,
                             onClick = {
                                 showHeaderOptionsMenu = false
-                                if (currentSaved == null && messages.isNotEmpty()) persistCurrentChat(activeChatFolder)
+                                if (currentSaved == null) persistCurrentChat(activeChatFolder, allowEmpty = true)
                                 val nextPin = !isChatPinned
                                 savedChats = savedChats.map {
                                     if (it.id == activeChatId) it.copy(isPinned = nextPin) else it
@@ -1397,7 +1503,8 @@ internal fun ChatGptScreen(
                             text = { Text("Add to project", fontWeight = FontWeight.Medium) },
                             onClick = {
                                 showHeaderOptionsMenu = false
-                                if (messages.isEmpty()) showMenuDialog = true else showSaveDialog = true
+                                if (currentSaved == null && messages.isEmpty()) persistCurrentChat(activeChatFolder, allowEmpty = true)
+                                showSaveDialog = true
                             },
                         )
                         DropdownMenuItem(
@@ -1419,22 +1526,22 @@ internal fun ChatGptScreen(
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(20.dp)) },
                             text = { Text("Rename", fontWeight = FontWeight.Medium) },
-                            enabled = currentSaved != null,
                             onClick = {
                                 showHeaderOptionsMenu = false
-                                currentSaved?.let {
-                                    renameTargetChat = it
-                                    renameDraft = it.title
+                                if (currentSaved == null) persistCurrentChat(activeChatFolder, allowEmpty = true)
+                                val target = savedChats.firstOrNull { it.id == activeChatId }
+                                if (target != null) {
+                                    renameTargetChat = target
+                                    renameDraft = target.title
                                 }
                             },
                         )
                         DropdownMenuItem(
                             leadingIcon = { Icon(if (isChatArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive, null, Modifier.size(20.dp)) },
                             text = { Text(if (isChatArchived) "Unarchive" else "Archive", fontWeight = FontWeight.Medium) },
-                            enabled = messages.isNotEmpty() || currentSaved != null,
                             onClick = {
                                 showHeaderOptionsMenu = false
-                                if (currentSaved == null && messages.isNotEmpty()) persistCurrentChat(activeChatFolder)
+                                if (currentSaved == null) persistCurrentChat(activeChatFolder, allowEmpty = true)
                                 val nextArchived = !isChatArchived
                                 savedChats = savedChats.map {
                                     if (it.id == activeChatId) it.copy(isArchived = nextArchived) else it
@@ -1484,6 +1591,94 @@ internal fun ChatGptScreen(
                 }) {
                     Icon(Icons.Default.Close, contentDescription = "Close search")
                 }
+            }
+        }
+
+        // Clean compact Model selector pill below Agent top bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = surfaceColor.copy(alpha = 0.72f),
+                    modifier = Modifier.clickable {
+                        showModelPickerPopup = !showModelPickerPopup
+                        if (standaloneAgent == AgentKind.ANTIGRAVITY && showModelPickerPopup) {
+                            onRefreshAntigravityModels()
+                        }
+                    },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = activeModelLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = chatGptBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 200.dp),
+                        )
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Choose model",
+                            modifier = Modifier.size(14.dp),
+                            tint = chatGptBlue,
+                        )
+                    }
+                }
+                if (standaloneAgent == AgentKind.CHATGPT) {
+                    DropdownMenu(
+                        expanded = showModelPickerPopup,
+                        onDismissRequest = { showModelPickerPopup = false },
+                        shape = RoundedCornerShape(18.dp),
+                    ) {
+                        STANDALONE_MODELS.forEach { model ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(model, fontWeight = if (model == selectedModel) FontWeight.Bold else FontWeight.Normal)
+                                },
+                                trailingIcon = {
+                                    if (model == selectedModel) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = chatGptBlue)
+                                },
+                                onClick = {
+                                    selectedModel = model
+                                    store.selectedModel = model
+                                    showModelPickerPopup = false
+                                    Toast.makeText(context, "Switched to $model", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Antigravity account model picker card
+        if (standaloneAgent == AgentKind.ANTIGRAVITY && showModelPickerPopup) {
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                AntigravitySlashModelPicker(
+                    models = antigravityModels,
+                    selectedModel = antigravityModel,
+                    query = "",
+                    loading = antigravityModelsLoading,
+                    signedIn = antigravitySignedIn,
+                    onRefresh = onRefreshAntigravityModels,
+                    onChoose = { chosen ->
+                        onSelectAntigravityModel(chosen)
+                        showModelPickerPopup = false
+                        Toast.makeText(context, "Switched to ${formatAntigravityModelName(chosen)}", Toast.LENGTH_SHORT).show()
+                    },
+                    onClose = { showModelPickerPopup = false },
+                )
             }
         }
 
@@ -1881,8 +2076,8 @@ internal fun ChatGptScreen(
                         ) {
                             Icon(
                                 Icons.Default.Add,
-                                contentDescription = "Attach or options",
-                                tint = if (thinkHarder) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                                contentDescription = "Attach",
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
@@ -1956,44 +2151,6 @@ internal fun ChatGptScreen(
                                     }
                                 },
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(if (thinkHarder) chatGptBlue.copy(alpha = 0.14f) else badgeBg),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Speed,
-                                            null,
-                                            Modifier.size(18.dp),
-                                            tint = if (thinkHarder) chatGptBlue else MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                },
-                                text = {
-                                    Text(
-                                        "Think harder",
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 15.sp,
-                                        color = if (thinkHarder) chatGptBlue else MaterialTheme.colorScheme.onSurface,
-                                    )
-                                },
-                                trailingIcon = {
-                                    if (thinkHarder) {
-                                        Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = chatGptBlue)
-                                    }
-                                },
-                                onClick = {
-                                    thinkHarder = !thinkHarder
-                                    attachMenuOpen = false
-                                    Toast.makeText(
-                                        context,
-                                        if (thinkHarder) "Think harder enabled" else "Think harder off",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
-                            )
                         }
                     }
                     Box(
@@ -2019,6 +2176,30 @@ internal fun ChatGptScreen(
                             maxLines = 5,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                    // Dedicated Think harder toggle button right beside Mic (matching ChatGPT screenshot)
+                    Surface(
+                        shape = CircleShape,
+                        color = if (thinkHarder) chatGptBlue.copy(alpha = 0.16f) else Color.Transparent,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clickable {
+                                thinkHarder = !thinkHarder
+                                Toast.makeText(
+                                    context,
+                                    if (thinkHarder) "Think harder ON" else "Think harder OFF",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Speed,
+                                contentDescription = "Think harder",
+                                tint = if (thinkHarder) chatGptBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                     var micMenuOpen by remember { mutableStateOf(false) }
                     Box {
@@ -2111,9 +2292,9 @@ internal fun ChatGptScreen(
             modifier = Modifier.align(Alignment.CenterStart),
         ) {
             val tempCount = savedChats.count { it.folder.equals(TEMPORARY_FOLDER, ignoreCase = true) }
-            val drawerBg = if (isDark) Color(0xFF141418) else Color(0xFFFDFDFE)
-            val cardBg = if (isDark) Color(0xFF1F1F25) else Color(0xFFF2F3F7)
-            val activeCardBg = if (isDark) Color(0xFF332314) else Color(0xFFFFF0E0)
+            val drawerBg = if (isDark) Color(0xFF141418) else Color(0xFFFFFFFF)
+            val cardBg = if (isDark) Color(0xFF1F1F25) else Color(0xFFF3F4F6)
+            val activeCardBg = if (isDark) Color(0xFF23252C) else Color(0xFFEFF1F5)
             Surface(
                 modifier = Modifier
                     .fillMaxHeight()
@@ -2242,56 +2423,69 @@ internal fun ChatGptScreen(
                         onClick = { drawerSection = if (drawerSection == "projects") "all" else "projects" },
                     )
 
-                    // Folder chips when browsing Projects
+                    // Clean ChatGPT-style vertical folder list when browsing Projects
                     if (drawerSection == "projects") {
                         val displayFolders = (folders + GALLERY_FOLDER).map { cleanFolderDisplayName(it) }.distinctBy { it.lowercase() }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            FilterChip(
-                                selected = folderFilter == null,
-                                onClick = { folderFilter = null },
-                                label = { Text("All (${savedChats.size})", fontSize = 11.sp) },
-                            )
                             displayFolders.forEach { folder ->
                                 val count = savedChats.count { it.folder.equals(folder, ignoreCase = true) }
-                                FilterChip(
-                                    selected = folderFilter.equals(folder, ignoreCase = true),
-                                    onClick = { folderFilter = if (folderFilter.equals(folder, ignoreCase = true)) null else folder },
-                                    leadingIcon = { Icon(Icons.Default.Folder, null, Modifier.size(14.dp)) },
-                                    label = { Text("$folder ($count)", fontSize = 11.sp) },
-                                )
-                            }
-                            FilterChip(
-                                selected = false,
-                                onClick = { showCreateFolderRow = !showCreateFolderRow },
-                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(14.dp)) },
-                                label = { Text("New", fontSize = 11.sp) },
-                            )
-                        }
-                        if (showCreateFolderRow) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(
-                                    value = newFolderDraft,
-                                    onValueChange = { newFolderDraft = it },
-                                    placeholder = { Text("New folder name", fontSize = 12.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    enabled = newFolderDraft.isNotBlank(),
-                                    onClick = {
-                                        val clean = cleanFolderDisplayName(newFolderDraft)
-                                        if (folders.none { it.equals(clean, ignoreCase = true) }) {
-                                            folders = folders + clean
-                                            store.saveFolders(folders)
-                                        }
-                                        newFolderDraft = ""
-                                        showCreateFolderRow = false
+                                val selectedFolder = folderFilter.equals(folder, ignoreCase = true)
+                                val hasCustomLoc = store.loadFolderLocation(folder) != null
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selectedFolder) activeCardBg else Color.Transparent,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        folderFilter = if (selectedFolder) null else folder
                                     },
-                                ) { Text("Add") }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Folder,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (selectedFolder) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = if (hasCustomLoc) "$folder" else folder,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (selectedFolder) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            "$count",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.Transparent,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    newFolderDraft = ""
+                                    pendingNewFolderLocationUri = null
+                                    showNewProjectFolderDialog = true
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(Icons.Default.CreateNewFolder, null, Modifier.size(16.dp), tint = chatGptBlue)
+                                    Text("New folder…", fontSize = 13.sp, color = chatGptBlue, fontWeight = FontWeight.Medium)
+                                }
                             }
                         }
                     }
@@ -2322,83 +2516,116 @@ internal fun ChatGptScreen(
                     val archivedChats = filteredAll.filter { it.isArchived }
 
                     @Composable
-                    fun DrawerChatRow(saved: SavedStandaloneChat) {
+                    fun DrawerChatRow(saved: SavedStandaloneChat, showBubbleIcon: Boolean = false) {
                         val isCurrent = saved.id == activeChatId
                         val cleanFolder = cleanFolderDisplayName(saved.folder)
-                        val isTemp = cleanFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isCurrent) activeCardBg else Color.Transparent,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                messages.clear()
-                                messages.addAll(saved.messages)
-                                activeChatId = saved.id
-                                activeChatFolder = cleanFolder
-                                store.saveActiveChatId(saved.id)
-                                showMenuDialog = false
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                        var rowMenuOpen by remember(saved.id) { mutableStateOf(false) }
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isCurrent) activeCardBg else Color.Transparent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {
+                                            messages.clear()
+                                            messages.addAll(saved.messages)
+                                            activeChatId = saved.id
+                                            activeChatFolder = cleanFolder
+                                            store.saveActiveChatId(saved.id)
+                                            showMenuDialog = false
+                                        },
+                                        onLongClick = { rowMenuOpen = true },
+                                    ),
                             ) {
-                                Column(Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            saved.title,
-                                            fontSize = 14.sp,
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (isCurrent) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(chatGptBlue),
-                                            )
-                                        }
-                                    }
-                                    if (drawerSection == "projects" || !isTemp) {
-                                        Text(
-                                            "$cleanFolder · ${formatChatTime(saved.updatedAt)}",
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        renameTargetChat = saved
-                                        renameDraft = saved.title
-                                    },
-                                    modifier = Modifier.size(26.dp),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Rename", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                    if (showBubbleIcon) {
+                                        Icon(
+                                            Icons.Outlined.ChatBubbleOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    Text(
+                                        saved.title,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (isCurrent) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(chatGptBlue),
+                                        )
+                                    }
                                 }
-                                IconButton(
+                            }
+                            DropdownMenu(
+                                expanded = rowMenuOpen,
+                                onDismissRequest = { rowMenuOpen = false },
+                                shape = RoundedCornerShape(18.dp),
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(if (saved.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin, null, Modifier.size(18.dp), tint = if (saved.isPinned) chatGptBlue else MaterialTheme.colorScheme.onSurface) },
+                                    text = { Text(if (saved.isPinned) "Unpin" else "Pin") },
                                     onClick = {
+                                        rowMenuOpen = false
                                         savedChats = savedChats.map {
                                             if (it.id == saved.id) it.copy(isPinned = !it.isPinned) else it
                                         }
                                         store.saveChats(savedChats)
                                     },
-                                    modifier = Modifier.size(26.dp),
-                                ) {
-                                    Icon(
-                                        if (saved.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                                        contentDescription = "Pin",
-                                        modifier = Modifier.size(14.dp),
-                                        tint = if (saved.isPinned) chatGptBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                    )
-                                }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)) },
+                                    text = { Text("Rename") },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        renameTargetChat = saved
+                                        renameDraft = saved.title
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp)) },
+                                    text = { Text("Add to project") },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        moveFolderTargetChat = saved
+                                        moveFolderDraft = ""
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(if (saved.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive, null, Modifier.size(18.dp)) },
+                                    text = { Text(if (saved.isArchived) "Unarchive" else "Archive") },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        savedChats = savedChats.map {
+                                            if (it.id == saved.id) it.copy(isArchived = !it.isArchived) else it
+                                        }
+                                        store.saveChats(savedChats)
+                                    },
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) },
+                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        savedChats = savedChats.filterNot { it.id == saved.id }
+                                        store.saveChats(savedChats)
+                                        if (activeChatId == saved.id) startNewChat()
+                                    },
+                                )
                             }
                         }
                     }
@@ -2427,7 +2654,7 @@ internal fun ChatGptScreen(
                                     )
                                 }
                                 items(pinnedChats, key = { "pin_${it.id}" }) { saved ->
-                                    DrawerChatRow(saved)
+                                    DrawerChatRow(saved, showBubbleIcon = true)
                                 }
                             }
                             if (regularChats.isNotEmpty()) {
