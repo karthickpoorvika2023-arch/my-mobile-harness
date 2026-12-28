@@ -566,6 +566,8 @@ internal fun ChatGptScreen(
     var drawerSearchQuery by remember { mutableStateOf("") }
     var drawerSection by remember { mutableStateOf("all") } // "all" | "images" | "library" | "projects"
     var showArchivedChats by remember { mutableStateOf(false) }
+    var showAllPinned by remember { mutableStateOf(false) }
+    var showAllChats by remember { mutableStateOf(false) }
     var isTemporaryChatMode by remember { mutableStateOf(false) }
     var thinkHarder by remember { mutableStateOf(false) }
     // Chat lock state (session-unlocked IDs clear on app restart)
@@ -3067,23 +3069,6 @@ internal fun ChatGptScreen(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    leadingIcon = { Icon(if (saved.isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null, Modifier.size(18.dp), tint = if (saved.isLocked) chatGptBlue else MaterialTheme.colorScheme.onSurface) },
-                                    text = { Text(if (saved.isLocked) "Unlock chat" else "Lock chat") },
-                                    onClick = {
-                                        rowMenuOpen = false
-                                        if (saved.isLocked) requestUnlockChat(saved.id, removeLock = true)
-                                        else lockChatById(saved.id)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Outlined.Home, null, Modifier.size(18.dp)) },
-                                    text = { Text("Add to home") },
-                                    onClick = {
-                                        rowMenuOpen = false
-                                        pinChatToHomeScreen(context, saved.id, saved.title)
-                                    },
-                                )
-                                DropdownMenuItem(
                                     leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)) },
                                     text = { Text("Rename") },
                                     onClick = {
@@ -3094,6 +3079,7 @@ internal fun ChatGptScreen(
                                 )
                                 DropdownMenuItem(
                                     leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp)) },
+                                    trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp)) },
                                     text = { Text("Add to project") },
                                     onClick = {
                                         rowMenuOpen = false
@@ -3110,6 +3096,23 @@ internal fun ChatGptScreen(
                                             if (it.id == saved.id) it.copy(isArchived = !it.isArchived) else it
                                         }
                                         store.saveChats(savedChats)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(if (saved.isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null, Modifier.size(18.dp), tint = if (saved.isLocked) chatGptBlue else MaterialTheme.colorScheme.onSurface) },
+                                    text = { Text(if (saved.isLocked) "Unlock chat" else "Lock chat") },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        if (saved.isLocked) requestUnlockChat(saved.id, removeLock = true)
+                                        else lockChatById(saved.id)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Home, null, Modifier.size(18.dp)) },
+                                    text = { Text("Add to home") },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        pinChatToHomeScreen(context, saved.id, saved.title)
                                     },
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -3150,8 +3153,22 @@ internal fun ChatGptScreen(
                                         modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 4.dp),
                                     )
                                 }
-                                items(pinnedChats, key = { "pin_${it.id}" }) { saved ->
+                                val visiblePinned = if (showAllPinned || drawerSearchQuery.isNotBlank()) pinnedChats else pinnedChats.take(4)
+                                items(visiblePinned, key = { "pin_${it.id}" }) { saved ->
                                     DrawerChatRow(saved, showBubbleIcon = true)
+                                }
+                                if (pinnedChats.size > 4 && drawerSearchQuery.isBlank()) {
+                                    item(key = "pinned_toggle") {
+                                        Text(
+                                            text = if (showAllPinned) "Show less" else "Show more",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { showAllPinned = !showAllPinned }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        )
+                                    }
                                 }
                             }
                             if (regularChats.isNotEmpty()) {
@@ -3182,8 +3199,22 @@ internal fun ChatGptScreen(
                                         }
                                     }
                                 }
-                                items(regularChats, key = { it.id }) { saved ->
+                                val visibleRegular = if (showAllChats || drawerSearchQuery.isNotBlank()) regularChats else regularChats.take(6)
+                                items(visibleRegular, key = { it.id }) { saved ->
                                     DrawerChatRow(saved)
+                                }
+                                if (regularChats.size > 6 && drawerSearchQuery.isBlank()) {
+                                    item(key = "chats_toggle") {
+                                        Text(
+                                            text = if (showAllChats) "Show less" else "See all…",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { showAllChats = !showAllChats }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        )
+                                    }
                                 }
                             }
                             if (archivedChats.isNotEmpty()) {
