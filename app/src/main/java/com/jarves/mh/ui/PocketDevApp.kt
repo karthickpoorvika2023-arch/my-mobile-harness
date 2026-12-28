@@ -70,6 +70,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -6497,6 +6498,19 @@ private fun FilesTab(
     var showRea by remember { mutableStateOf(false) }
     var reaTarget by remember { mutableStateOf<ReaTarget?>(null) }
     if (showRea) ReaWorkspace(reaTarget) { showRea = false }
+    var previewChatMedia by remember { mutableStateOf<Triple<WorkspaceEntry, File, String>?>(null) }
+    previewChatMedia?.let { (mediaEntry, mediaFile, mediaKind) ->
+        ChatMediaPreviewDialog(
+            entry = mediaEntry,
+            file = mediaFile,
+            mediaKind = mediaKind,
+            onDismiss = { previewChatMedia = null },
+            onGoToChat = {
+                previewChatMedia = null
+                onOpenFile(mediaEntry)
+            },
+        )
+    }
     var showCommitDialog by remember { mutableStateOf(false) }
     if (showCommitDialog) {
         var commitMessage by remember { mutableStateOf("") }
@@ -6683,7 +6697,19 @@ private fun FilesTab(
                                 expandedDirectories + entry.path
                             }
                         } else {
-                            onOpenFile(entry)
+                            val normPath = entry.path.replace('\\', '/').trimStart('/')
+                            val isInChatFolder = normPath.startsWith("Chat/")
+                            val mediaKind = when {
+                                isImageFile -> "image"
+                                isVideoFile -> "video"
+                                isAudioFile -> "audio"
+                                else -> null
+                            }
+                            if (isInChatFolder && resolvedFile != null && mediaKind != null) {
+                                previewChatMedia = Triple(entry, resolvedFile, mediaKind)
+                            } else {
+                                onOpenFile(entry)
+                            }
                         }
                     }
                     .padding(start = (entry.depth * 20).dp)
@@ -10701,6 +10727,323 @@ private fun FilesMediaThumbnail(
                 tint = PocketOrange.copy(alpha = 0.8f),
                 modifier = Modifier.size(22.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun ChatMediaPreviewDialog(
+    entry: WorkspaceEntry,
+    file: File,
+    mediaKind: String,
+    onDismiss: () -> Unit,
+    onGoToChat: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val isImage = mediaKind == "image"
+    val isVideo = mediaKind == "video"
+    val isAudio = mediaKind == "audio"
+
+    var fullBitmap by remember(file.absolutePath, file.lastModified(), mediaKind) {
+        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    }
+    var loadFailed by remember(file.absolutePath, file.lastModified(), mediaKind) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(file.absolutePath, file.lastModified(), mediaKind) {
+        if (!isImage && !isVideo) return@LaunchedEffect
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                if (isVideo) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?.asImageBitmap()
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                } else {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (maxDim / sample > 2048) sample *= 2
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+        fullBitmap = decoded
+        loadFailed = decoded == null
+    }
+
+    val playbackKey = "preview:${file.absolutePath}"
+    val isAudioActive = isAudio && InlineAudioPlaybackManager.activeKey == playbackKey
+    val isAudioPlaying = isAudioActive && InlineAudioPlaybackManager.isPlaying
+    LaunchedEffect(isAudioPlaying) {
+        while (isAudioPlaying) {
+            InlineAudioPlaybackManager.pollPosition()
+            kotlinx.coroutines.delay(200)
+        }
+    }
+
+    var scale by remember(file.absolutePath) { mutableStateOf(1f) }
+    var offsetX by remember(file.absolutePath) { mutableStateOf(0f) }
+    var offsetY by remember(file.absolutePath) { mutableStateOf(0f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.96f))
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                // Top toolbar with file name, size, and Close (X) button
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = entry.name,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = formatFileSize(file.length()),
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clickable(onClick = onDismiss),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close preview",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Center preview area
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        isImage -> {
+                            val bmp = fullBitmap
+                            when {
+                                bmp != null -> Image(
+                                    bitmap = bmp,
+                                    contentDescription = entry.name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = offsetX
+                                            translationY = offsetY
+                                        }
+                                        .pointerInput(file.absolutePath) {
+                                            androidx.compose.foundation.gestures.detectTapGestures(
+                                                onDoubleTap = {
+                                                    if (scale > 1.05f) {
+                                                        scale = 1f
+                                                        offsetX = 0f
+                                                        offsetY = 0f
+                                                    } else {
+                                                        scale = 2.5f
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        .pointerInput(file.absolutePath) {
+                                            androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoom, _ ->
+                                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                                scale = nextScale
+                                                if (nextScale > 1.01f) {
+                                                    offsetX += pan.x
+                                                    offsetY += pan.y
+                                                } else {
+                                                    offsetX = 0f
+                                                    offsetY = 0f
+                                                }
+                                            }
+                                        },
+                                )
+                                loadFailed -> Text(
+                                    text = "Unable to preview image",
+                                    color = Color.White.copy(alpha = 0.7f),
+                                    fontSize = 14.sp,
+                                )
+                                else -> CircularProgressIndicator(color = PocketOrange)
+                            }
+                        }
+                        isVideo -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .clickable {
+                                        runCatching {
+                                            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(uri, "video/*")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            ctx.startActivity(Intent.createChooser(intent, "Play video"))
+                                        }.onFailure {
+                                            Toast.makeText(ctx, "No video player found", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val bmp = fullBitmap
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = entry.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 460.dp),
+                                    )
+                                } else {
+                                    Spacer(Modifier.height(220.dp))
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+                                    modifier = Modifier.size(64.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "Play video",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(36.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        isAudio -> {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = Color(0xFF1E1E24),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isAudioPlaying) PocketOrange else PocketOrange.copy(alpha = 0.2f),
+                                        border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.7f)),
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clickable {
+                                                InlineAudioPlaybackManager.toggle(playbackKey, file) {
+                                                    Toast.makeText(ctx, "Could not play audio", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (isAudioPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = if (isAudioPlaying) "Pause" else "Play",
+                                                tint = if (isAudioPlaying) Color(0xFF1F1105) else PocketOrange,
+                                                modifier = Modifier.size(34.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = entry.name,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (isAudioActive) {
+                                        val total = InlineAudioPlaybackManager.durationMs.coerceAtLeast(1)
+                                        val pos = InlineAudioPlaybackManager.positionMs.coerceIn(0, total)
+                                        val fraction = (pos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                        LinearProgressIndicator(
+                                            progress = { fraction },
+                                            color = PocketOrange,
+                                            trackColor = Color.White.copy(alpha = 0.15f),
+                                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                        )
+                                        Text(
+                                            text = "${formatAudioClock(pos)} / ${formatAudioClock(total)}",
+                                            color = Color.White.copy(alpha = 0.75f),
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom action bar: Go to this chat
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = onGoToChat,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PocketOrange,
+                            contentColor = Color(0xFF1F1105),
+                        ),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Chat,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Go to this chat",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
         }
     }
 }
