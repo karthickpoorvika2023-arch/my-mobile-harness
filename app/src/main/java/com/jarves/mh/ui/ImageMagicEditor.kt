@@ -140,8 +140,14 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenter
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 /** Payload emitted when a user taps Generate on a masked region inside the fullscreen image viewer. */
@@ -156,6 +162,176 @@ data class ImageGenerativeEditRequest(
 
 /** Optional handler provided by ChatGPT / chat screens to receive AI inpainting/replace requests. */
 val LocalImageGenerativeEditHandler = compositionLocalOf<((ImageGenerativeEditRequest) -> Unit)?>(defaultFactory = { null })
+
+/**
+ * Photoshop-grade on-device AI Object Selection using Google ML Kit Subject Segmentation.
+ * Crops to the user's dragged box (with 12% context padding), runs ML Kit neural foreground segmentation,
+ * maps the exact pixel-level confidence mask back to the grid, and keeps the primary object inside the box.
+ * Returns null if Play Services model is still downloading or unavailable (caller falls back to objectSelectBox).
+ */
+private suspend fun segmentObjectWithMlKit(
+    segmenter: SubjectSegmenter,
+    sourceBitmap: Bitmap,
+    grid: SelectionPixelGrid,
+    x0: Int,
+    y0: Int,
+    x1: Int,
+    y1: Int,
+    existing: BooleanArray?,
+    addToExisting: Boolean = true,
+): BooleanArray? {
+    val gw = grid.width
+    val gh = grid.height
+    val bw = sourceBitmap.width
+    val bh = sourceBitmap.height
+    val gLeft = min(x0, x1).coerceIn(0, gw - 1)
+    val gRight = max(x0, x1).coerceIn(0, gw - 1)
+    val gTop = min(y0, y1).coerceIn(0, gh - 1)
+    val gBottom = max(y0, y1).coerceIn(0, gh - 1)
+    val boxGw = gRight - gLeft + 1
+    val boxGh = gBottom - gTop + 1
+    if (boxGw < 3 || boxGh < 3) return null
+
+    // Map grid box to full-resolution bitmap coordinates with 12% padding for clean neural context.
+    val padX = ((boxGw * 0.12f) * bw / gw.toFloat()).roundToInt()
+    val padY = ((boxGh * 0.12f) * bh / gh.toFloat()).roundToInt()
+    val srcLeft = ((gLeft.toFloat() / gw) * bw).roundToInt().coerceIn(0, bw - 1)
+    val srcRight = (((gRight + 1).toFloat() / gw) * bw).roundToInt().coerceIn(srcLeft + 1, bw)
+    val srcTop = ((gTop.toFloat() / gh) * bh).roundToInt().coerceIn(0, bh - 1)
+    val srcBottom = (((gBottom + 1).toFloat() / gh) * bh).roundToInt().coerceIn(srcTop + 1, bh)
+
+    val cropLeft = (srcLeft - padX).coerceAtLeast(0)
+    val cropTop = (srcTop - padY).coerceAtLeast(0)
+    val cropRight = (srcRight + padX).coerceAtMost(bw)
+    val cropBottom = (srcBottom + padY).coerceAtMost(bh)
+    val cropW = (cropRight - cropLeft).coerceAtLeast(1)
+    val cropH = (cropBottom - cropTop).coerceAtLeast(1)
+
+    val cropBmp = withContext(Dispatchers.Default) {
+        runCatching { Bitmap.createBitmap(sourceBitmap, cropLeft, cropTop, cropW, cropH) }.getOrNull()
+    } ?: return null
+
+    val confArray: FloatArray = try {
+        suspendCancellableCoroutine { cont ->
+            val input = InputImage.fromBitmap(cropBmp, 0)
+            segmenter.process(input)
+                .addOnSuccessListener { result ->
+                    val buf = result.foregroundConfidenceMask
+                    if (buf != null && buf.remaining() >= cropW * cropH) {
+                        val arr = FloatArray(cropW * cropH)
+                        buf.rewind()
+                        buf.get(arr)
+                        if (cont.isActive) cont.resume(arr)
+                    } else {
+                        if (cont.isActive) cont.resume(FloatArray(0))
+                    }
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(FloatArray(0))
+                }
+        }
+    } finally {
+        if (!cropBmp.isRecycled) cropBmp.recycle()
+    }
+
+    if (confArray.size < cropW * cropH) return null
+
+    return withContext(Dispatchers.Default) {
+        // Sample the ML Kit neural confidence mask strictly inside the user's dragged box.
+        val localSize = boxGw * boxGh
+        val rawMask = BooleanArray(localSize)
+        var rawCount = 0
+        for (ly in 0 until boxGh) {
+            val gy = gTop + ly
+            val sy = (((gy + 0.5f) / gh) * bh).toInt().coerceIn(cropTop, cropBottom - 1) - cropTop
+            val cropRow = sy * cropW
+            val lRow = ly * boxGw
+            for (lx in 0 until boxGw) {
+                val gx = gLeft + lx
+                val sx = (((gx + 0.5f) / gw) * bw).toInt().coerceIn(cropLeft, cropRight - 1) - cropLeft
+                if (confArray[cropRow + sx] >= 0.45f) {
+                    rawMask[lRow + lx] = true
+                    rawCount++
+                }
+            }
+        }
+        if (rawCount < max(8, (localSize * 0.02f).toInt())) return@withContext null
+
+        // Keep the primary subject component overlapping the box center (or largest component).
+        val labels = IntArray(localSize)
+        val compSizes = ArrayList<Int>().apply { add(0) }
+        val compCenterHits = ArrayList<Int>().apply { add(0) }
+        val queue = ArrayDeque<Int>()
+        val cX0 = (boxGw * 0.3f).toInt()
+        val cX1 = (boxGw * 0.7f).toInt()
+        val cY0 = (boxGh * 0.3f).toInt()
+        val cY1 = (boxGh * 0.7f).toInt()
+        for (idx in 0 until localSize) {
+            if (!rawMask[idx] || labels[idx] != 0) continue
+            val lbl = compSizes.size
+            var size = 0
+            var centerHits = 0
+            labels[idx] = lbl
+            queue.add(idx)
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                size++
+                val cx = cur % boxGw
+                val cy = cur / boxGw
+                if (cx in cX0..cX1 && cy in cY0..cY1) centerHits++
+                if (cx > 0 && rawMask[cur - 1] && labels[cur - 1] == 0) {
+                    labels[cur - 1] = lbl
+                    queue.add(cur - 1)
+                }
+                if (cx + 1 < boxGw && rawMask[cur + 1] && labels[cur + 1] == 0) {
+                    labels[cur + 1] = lbl
+                    queue.add(cur + 1)
+                }
+                if (cy > 0 && rawMask[cur - boxGw] && labels[cur - boxGw] == 0) {
+                    labels[cur - boxGw] = lbl
+                    queue.add(cur - boxGw)
+                }
+                if (cy + 1 < boxGh && rawMask[cur + boxGw] && labels[cur + boxGw] == 0) {
+                    labels[cur + boxGw] = lbl
+                    queue.add(cur + boxGw)
+                }
+            }
+            compSizes.add(size)
+            compCenterHits.add(centerHits)
+        }
+        var bestLabel = 1
+        var bestScore = -1
+        for (lbl in 1 until compSizes.size) {
+            val score = compCenterHits[lbl] * 4 + compSizes[lbl]
+            if (score > bestScore) {
+                bestScore = score
+                bestLabel = lbl
+            }
+        }
+        val minKeep = max(12, (compSizes[bestLabel] * 0.15f).toInt())
+        val cleaned = BooleanArray(localSize)
+        for (idx in 0 until localSize) {
+            val lbl = labels[idx]
+            if (lbl == bestLabel || (lbl > 0 && compSizes[lbl] >= minKeep && compCenterHits[lbl] > 0)) {
+                cleaned[idx] = true
+            }
+        }
+
+        val out = if (addToExisting && existing != null && existing.size == gw * gh) {
+            existing.copyOf()
+        } else {
+            BooleanArray(gw * gh)
+        }
+        for (ly in 0 until boxGh) {
+            val imgRow = (gTop + ly) * gw + gLeft
+            val lRow = ly * boxGw
+            for (lx in 0 until boxGw) {
+                if (cleaned[lRow + lx]) out[imgRow + lx] = true
+            }
+        }
+        out
+    }
+}
 
 /** Shared helper to download direct image URLs or resolve og:image/twitter:image from Pinterest/Behance/web links. */
 internal fun downloadSharedImageUrl(context: Context, rawUrl: String): Triple<File, ImageBitmap, String>? {
@@ -797,10 +973,20 @@ internal fun MagicFullscreenImageViewer(
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceFile by remember { mutableStateOf<File?>(null) }
     var voiceMenuOpen by remember { mutableStateOf(false) }
+    var isDetectingObject by remember { mutableStateOf(false) }
+
+    // On-device AI Subject Segmenter (Google ML Kit) for Photoshop-grade exact object shapes
+    val subjectSegmenter = remember {
+        val opts = SubjectSegmenterOptions.Builder()
+            .enableForegroundConfidenceMask()
+            .build()
+        SubjectSegmentation.getClient(opts)
+    }
 
     DisposableEffect(Unit) {
         onDispose {
             if (voiceRecorder.isRecording) voiceRecorder.cancel()
+            runCatching { subjectSegmenter.close() }
         }
     }
 
@@ -1305,16 +1491,44 @@ internal fun MagicFullscreenImageViewer(
                                                 if (g0 != null && g1 != null &&
                                                     (abs(g1.first - g0.first) > 2 || abs(g1.second - g0.second) > 2)
                                                 ) {
-                                                    val next = objectSelectBox(
-                                                        grid = pixelGrid,
-                                                        x0 = g0.first,
-                                                        y0 = g0.second,
-                                                        x1 = g1.first,
-                                                        y1 = g1.second,
-                                                        existing = mask,
-                                                        addToExisting = true,
-                                                    )
-                                                    pushMask(next)
+                                                    val prevMask = mask
+                                                    isDetectingObject = true
+                                                    scope.launch {
+                                                        val aiMask = runCatching {
+                                                            segmentObjectWithMlKit(
+                                                                segmenter = subjectSegmenter,
+                                                                sourceBitmap = androidBitmap,
+                                                                grid = pixelGrid,
+                                                                x0 = g0.first,
+                                                                y0 = g0.second,
+                                                                x1 = g1.first,
+                                                                y1 = g1.second,
+                                                                existing = prevMask,
+                                                                addToExisting = true,
+                                                            )
+                                                        }.getOrNull()
+                                                        isDetectingObject = false
+                                                        if (aiMask != null) {
+                                                            pushMask(aiMask)
+                                                        } else {
+                                                            Toast.makeText(
+                                                                context,
+                                                                "AI model downloading/unavailable — used basic selection",
+                                                                Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                            pushMask(
+                                                                objectSelectBox(
+                                                                    grid = pixelGrid,
+                                                                    x0 = g0.first,
+                                                                    y0 = g0.second,
+                                                                    x1 = g1.first,
+                                                                    y1 = g1.second,
+                                                                    existing = prevMask,
+                                                                    addToExisting = true,
+                                                                ),
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         },
@@ -1411,12 +1625,13 @@ internal fun MagicFullscreenImageViewer(
                             border = BorderStroke(1.dp, Color(0xFFFF9800).copy(alpha = 0.6f)),
                         ) {
                             Text(
-                                text = when (activeTool) {
-                                    MagicSelectionTool.MAGIC_WAND -> "Tap color to select"
-                                    MagicSelectionTool.OBJECT_SELECT -> "Drag box around object"
-                                    MagicSelectionTool.BRUSH_ADD -> "Brush to add"
-                                    MagicSelectionTool.BRUSH_ERASE -> "Brush to erase"
-                                    MagicSelectionTool.NONE -> "Area selected"
+                                text = when {
+                                    isDetectingObject -> "AI detecting object…"
+                                    activeTool == MagicSelectionTool.MAGIC_WAND -> "Tap color to select"
+                                    activeTool == MagicSelectionTool.OBJECT_SELECT -> "Drag box around object"
+                                    activeTool == MagicSelectionTool.BRUSH_ADD -> "Brush to add"
+                                    activeTool == MagicSelectionTool.BRUSH_ERASE -> "Brush to erase"
+                                    else -> "Area selected"
                                 },
                                 color = Color(0xFFFFB74D),
                                 fontSize = 11.sp,
