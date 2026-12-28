@@ -26,15 +26,19 @@ import android.widget.Toast
 import com.jarves.mh.BuildConfig
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -73,6 +77,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -140,6 +145,9 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoCamera as OutlinedPhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.PlayArrow
@@ -204,6 +212,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -4890,6 +4899,10 @@ private fun WorkspaceScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = onAddAttachments,
     )
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(),
+        onResult = { uris -> if (uris.isNotEmpty()) onAddAttachments(uris) },
+    )
     val localUploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -5276,7 +5289,16 @@ private fun WorkspaceScreen(
                         onSelectSkill = onSelectSkill,
                         onClearSkill = onClearSkill,
                         onAttach = {
-                            attachmentLauncher.launch(arrayOf("image/*", "video/*", "audio/*", "text/*", "application/json", "application/xml"))
+                            attachmentLauncher.launch(arrayOf("*/*"))
+                        },
+                        onPickPhotos = {
+                            runCatching {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                )
+                            }.onFailure {
+                                attachmentLauncher.launch(arrayOf("image/*", "video/*"))
+                            }
                         },
                         onUploadLocal = {
                             val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -7172,6 +7194,7 @@ private fun ChatTab(
     onSwitchAgent: ((AgentKind) -> Unit)? = null,
     pendingAttachments: List<ChatAttachment>,
     onAttach: () -> Unit,
+    onPickPhotos: () -> Unit = onAttach,
     onUploadLocal: () -> Unit = onAttach,
     allProjects: List<Project> = emptyList(),
     onShareChatToNewProject: (String, Boolean) -> Unit = { _, _ -> },
@@ -8164,72 +8187,122 @@ private fun ChatTab(
                     }
                 }
                 if (pendingAttachments.isNotEmpty()) {
-                    Row(
-                        Modifier
+                    val attListState = rememberLazyListState()
+                    val attScope = rememberCoroutineScope()
+                    val haptic = LocalHapticFeedback.current
+                    var draggingAttId by remember { mutableStateOf<String?>(null) }
+                    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+                    val latestAttachments by rememberUpdatedState(pendingAttachments)
+
+                    LazyRow(
+                        state = attListState,
+                        modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
                             .padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
                     ) {
-                        val haptic = LocalHapticFeedback.current
-                        pendingAttachments.forEachIndexed { attIdx, attachment ->
-                            var isDragging by remember(attachment.id) { mutableStateOf(false) }
-                            var dragOffsetPx by remember(attachment.id) { mutableStateOf(0f) }
-                            var latestIdx by remember(attachment.id) { mutableStateOf(attIdx) }
-                            latestIdx = attIdx
+                        itemsIndexed(pendingAttachments, key = { _, a -> a.id }) { attIdx, attachment ->
+                            val isDragging = draggingAttId == attachment.id
                             Box(
                                 modifier = Modifier
                                     .zIndex(if (isDragging) 10f else 0f)
+                                    .then(
+                                        if (!isDragging) {
+                                            Modifier.animateItem(
+                                                fadeInSpec = null,
+                                                placementSpec = spring(
+                                                    stiffness = Spring.StiffnessMediumLow,
+                                                    visibilityThreshold = IntOffset.VisibilityThreshold,
+                                                ),
+                                                fadeOutSpec = null,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .graphicsLayer {
-                                        translationX = if (isDragging) dragOffsetPx else 0f
+                                        translationX = if (isDragging) dragOffsetX else 0f
                                         scaleX = if (isDragging) 1.06f else 1f
                                         scaleY = if (isDragging) 1.06f else 1f
                                     }
                                     .then(
                                         if (isDragging) {
+                                            Modifier.border(2.dp, PocketOrange, RoundedCornerShape(12.dp))
+                                        } else {
                                             Modifier
-                                                .border(2.dp, PocketOrange, RoundedCornerShape(14.dp))
-                                                .padding(2.dp)
-                                        } else Modifier,
+                                        },
                                     )
-                                    .pointerInput(attachment.id, pendingAttachments.size) {
-                                        if (pendingAttachments.size > 1) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = {
-                                                    isDragging = true
-                                                    dragOffsetPx = 0f
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                },
-                                                onDragEnd = {
-                                                    isDragging = false
-                                                    dragOffsetPx = 0f
-                                                },
-                                                onDragCancel = {
-                                                    isDragging = false
-                                                    dragOffsetPx = 0f
-                                                },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    dragOffsetPx += dragAmount.x
-                                                    val stridePx = 76.dp.toPx()
-                                                    if (dragOffsetPx >= stridePx && latestIdx < pendingAttachments.lastIndex) {
-                                                        onMoveAttachment(attachment.id, 1)
-                                                        dragOffsetPx -= stridePx
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragOffsetPx <= -stridePx && latestIdx > 0) {
-                                                        onMoveAttachment(attachment.id, -1)
-                                                        dragOffsetPx += stridePx
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    .pointerInput(attachment.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                if (latestAttachments.size <= 1) return@detectDragGesturesAfterLongPress
+                                                draggingAttId = attachment.id
+                                                dragOffsetX = 0f
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            },
+                                            onDragEnd = {
+                                                draggingAttId = null
+                                                dragOffsetX = 0f
+                                            },
+                                            onDragCancel = {
+                                                draggingAttId = null
+                                                dragOffsetX = 0f
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                if (draggingAttId != attachment.id) return@detectDragGesturesAfterLongPress
+                                                dragOffsetX += dragAmount.x
+
+                                                val layoutInfo = attListState.layoutInfo
+                                                val visible = layoutInfo.visibleItemsInfo
+                                                val draggedInfo = visible.firstOrNull { it.key == attachment.id }
+                                                    ?: return@detectDragGesturesAfterLongPress
+                                                val currentStart = draggedInfo.offset + dragOffsetX
+                                                val currentEnd = currentStart + draggedInfo.size
+                                                val currentCenter = (currentStart + currentEnd) / 2f
+
+                                                val currentItems = latestAttachments
+                                                val currentIdx = currentItems.indexOfFirst { it.id == attachment.id }
+                                                if (currentIdx >= 0) {
+                                                    if (dragOffsetX < 0f && currentIdx > 0) {
+                                                        val prevItem = currentItems[currentIdx - 1]
+                                                        val prevInfo = visible.firstOrNull { it.key == prevItem.id }
+                                                        if (prevInfo != null && currentCenter < prevInfo.offset + prevInfo.size / 2f) {
+                                                            val offsetDiff = draggedInfo.offset - prevInfo.offset
+                                                            onMoveAttachment(attachment.id, -1)
+                                                            dragOffsetX += offsetDiff
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
+                                                    } else if (dragOffsetX > 0f && currentIdx < currentItems.lastIndex) {
+                                                        val nextItem = currentItems[currentIdx + 1]
+                                                        val nextInfo = visible.firstOrNull { it.key == nextItem.id }
+                                                        if (nextInfo != null && currentCenter > nextInfo.offset + nextInfo.size / 2f) {
+                                                            val offsetDiff = draggedInfo.offset - nextInfo.offset
+                                                            onMoveAttachment(attachment.id, 1)
+                                                            dragOffsetX += offsetDiff
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
                                                     }
-                                                },
-                                            )
-                                        }
+                                                }
+
+                                                val edgePx = 56f
+                                                val scrollDelta = when {
+                                                    currentStart < layoutInfo.viewportStartOffset + edgePx -> -16f
+                                                    currentEnd > layoutInfo.viewportEndOffset - edgePx -> 16f
+                                                    else -> 0f
+                                                }
+                                                if (scrollDelta != 0f) {
+                                                    attScope.launch { attListState.scrollBy(scrollDelta) }
+                                                }
+                                            },
+                                        )
                                     },
                             ) {
                                 AttachmentChip(
                                     attachment = attachment,
                                     project = project,
-                                    onOpen = if (project != null) {
+                                    onOpen = if (project != null && !isDragging) {
                                         { pendingPagerIndex = attIdx }
                                     } else null,
                                     onRemove = { onRemoveAttachment(attachment.id) },
@@ -8406,40 +8479,39 @@ private fun ChatTab(
                                 modifier = Modifier.size(38.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.AttachFile,
+                                    imageVector = Icons.Default.Add,
                                     contentDescription = stringResource(R.string.chat_attach_files),
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(22.dp),
                                     tint = if (pendingAttachments.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            DropdownMenu(expanded = attachMenuOpen, onDismissRequest = { attachMenuOpen = false }) {
+                            DropdownMenu(
+                                expanded = attachMenuOpen,
+                                onDismissRequest = { attachMenuOpen = false },
+                                shape = RoundedCornerShape(18.dp),
+                            ) {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.chat_take_photo)) },
-                                    leadingIcon = { Icon(Icons.Default.PhotoCamera, null) },
+                                    text = { Text("Camera", fontWeight = FontWeight.Medium) },
+                                    leadingIcon = { Icon(OutlinedPhotoCamera, null, modifier = Modifier.size(20.dp)) },
                                     onClick = { attachMenuOpen = false; onTakePhoto() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.chat_choose_files)) },
-                                    leadingIcon = { Icon(Icons.Default.AttachFile, null) },
+                                    text = { Text("Files", fontWeight = FontWeight.Medium) },
+                                    leadingIcon = { Icon(Icons.Default.AttachFile, null, modifier = Modifier.size(20.dp)) },
                                     onClick = { attachMenuOpen = false; onAttach() },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.chat_upload_local)) },
-                                    leadingIcon = { Icon(Icons.Default.UploadFile, null) },
-                                    onClick = { attachMenuOpen = false; onUploadLocal() },
                                 )
                             }
                         }
 
                         IconButton(
-                            onClick = onUploadLocal,
+                            onClick = onPickPhotos,
                             enabled = true,
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Default.UploadFile,
-                                contentDescription = stringResource(R.string.chat_upload_local),
-                                modifier = Modifier.size(19.dp),
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = "Photos",
+                                modifier = Modifier.size(20.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
