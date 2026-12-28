@@ -1439,12 +1439,12 @@ internal fun ChatGptScreen(
                 unlockPasswordDraft = ""
                 unlockErrorText = null
             },
-            title = { Text(if (unlockRemoveLock) "Remove chat lock" else "Unlock chat") },
+            title = { Text(if (unlockRemoveLock) "Unlock chat" else "Open locked chat") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         if (unlockRemoveLock) "Enter your password to permanently unlock this chat."
-                        else "Enter your password to open this locked chat.",
+                        else "Enter your password to open this chat. It stays locked when you leave.",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1493,7 +1493,7 @@ internal fun ChatGptScreen(
                                 }
                                 store.saveChats(savedChats)
                                 unlockedChatIds.remove(targetId)
-                                Toast.makeText(context, "Chat lock removed", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Chat unlocked", Toast.LENGTH_SHORT).show()
                             } else {
                                 if (targetId !in unlockedChatIds) unlockedChatIds.add(targetId)
                             }
@@ -1502,7 +1502,7 @@ internal fun ChatGptScreen(
                         unlockPasswordDraft = ""
                         unlockErrorText = null
                     },
-                ) { Text(if (unlockRemoveLock) "Remove lock" else "Unlock") }
+                ) { Text(if (unlockRemoveLock) "Unlock" else "Open") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -2209,7 +2209,13 @@ internal fun ChatGptScreen(
                     ) {
                         Icon(Icons.Outlined.LockOpen, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Unlock chat", fontWeight = FontWeight.SemiBold)
+                        Text("Open chat", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { requestUnlockChat(activeChatId, removeLock = true) },
+                        shape = RoundedCornerShape(22.dp),
+                    ) {
+                        Text("Unlock chat", fontWeight = FontWeight.Medium)
                     }
                 }
             }
