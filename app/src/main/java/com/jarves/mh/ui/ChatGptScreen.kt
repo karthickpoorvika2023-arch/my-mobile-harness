@@ -90,6 +90,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
@@ -179,7 +180,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -225,6 +228,8 @@ private data class StandaloneMessage(
     val pinFolder: String? = null,
     val isBookmarked: Boolean = false,
     val bookmarkFolder: String? = null,
+    val hiddenPrompt: String? = null,
+    val hiddenPromptTa: String? = null,
 )
 
 private data class SavedStandaloneChat(
@@ -387,6 +392,8 @@ private class StandaloneChatStore(context: Context) {
                         pinFolder = m.optString("pinFolder").takeIf(String::isNotBlank),
                         isBookmarked = m.optBoolean("isBookmarked", false),
                         bookmarkFolder = m.optString("bookmarkFolder").takeIf(String::isNotBlank),
+                        hiddenPrompt = m.optString("hiddenPrompt").takeIf(String::isNotBlank),
+                        hiddenPromptTa = m.optString("hiddenPromptTa").takeIf(String::isNotBlank),
                     )
                 }
                 SavedStandaloneChat(
@@ -421,7 +428,9 @@ private class StandaloneChatStore(context: Context) {
                         .put("isPinned", m.isPinned)
                         .put("pinFolder", m.pinFolder.orEmpty())
                         .put("isBookmarked", m.isBookmarked)
-                        .put("bookmarkFolder", m.bookmarkFolder.orEmpty()),
+                        .put("bookmarkFolder", m.bookmarkFolder.orEmpty())
+                        .put("hiddenPrompt", m.hiddenPrompt.orEmpty())
+                        .put("hiddenPromptTa", m.hiddenPromptTa.orEmpty()),
                 )
             }
             arr.put(
@@ -559,6 +568,190 @@ private fun pinChatToHomeScreen(context: Context, chatId: String, title: String)
     }
 }
 
+/**
+ * Process-scoped background runner for ChatGPT tab generations.
+ * Keeps streaming tokens, status updates, and final disk persistence alive even when
+ * the user switches to Projects, Drive, Agent, or Settings tabs or browses another chat.
+ */
+private object StandaloneChatBgRunner {
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    var runningChatId by mutableStateOf<String?>(null)
+    var liveStatus by mutableStateOf<String?>(null)
+    var errorChatId by mutableStateOf<String?>(null)
+    var errorMessage by mutableStateOf<String?>(null)
+    var revision by mutableStateOf(0)
+
+    private var assistantMsgId: String? = null
+    private var startedAt: Long = 0L
+    private var targetFolder: String = TEMPORARY_FOLDER
+    private var isTemporary: Boolean = false
+    private var lastPersistAt: Long = 0L
+    private var snapshotMessages: MutableList<StandaloneMessage> = mutableListOf()
+
+    var lastCompletedChatId: String? = null
+        private set
+    var lastCompletedMessages: List<StandaloneMessage> = emptyList()
+        private set
+
+    fun activeMessagesFor(chatId: String): List<StandaloneMessage>? = when {
+        runningChatId == chatId && snapshotMessages.isNotEmpty() -> snapshotMessages.toList()
+        lastCompletedChatId == chatId && lastCompletedMessages.isNotEmpty() -> lastCompletedMessages
+        else -> null
+    }
+
+    fun errorFor(chatId: String): String? = if (errorChatId == chatId) errorMessage else null
+
+    fun consumeCompletedIfNonTemp(chatId: String) {
+        if (lastCompletedChatId == chatId && runningChatId != chatId && !isTemporary) {
+            lastCompletedChatId = null
+            lastCompletedMessages = emptyList()
+        }
+    }
+
+    fun clearError(chatId: String) {
+        if (errorChatId == chatId) {
+            errorChatId = null
+            errorMessage = null
+        }
+    }
+
+    fun begin(
+        appContext: Context,
+        chatId: String,
+        folder: String,
+        temporary: Boolean,
+        messagesSnapshot: List<StandaloneMessage>,
+        assistantMessageId: String,
+        startMillis: Long,
+    ) {
+        runningChatId = chatId
+        liveStatus = "யோசிக்கிறேன்…"
+        errorChatId = null
+        errorMessage = null
+        assistantMsgId = assistantMessageId
+        startedAt = startMillis
+        targetFolder = cleanFolderDisplayName(folder)
+        isTemporary = temporary
+        lastPersistAt = 0L
+        snapshotMessages = messagesSnapshot.toMutableList()
+        if (lastCompletedChatId == chatId) {
+            lastCompletedChatId = null
+            lastCompletedMessages = emptyList()
+        }
+        if (!temporary) {
+            persistSnapshot(appContext, chatId, force = true)
+        }
+        revision++
+    }
+
+    fun handleEvent(
+        appContext: Context,
+        expectedChatId: String,
+        expectedAssistantMsgId: String,
+        delta: String?,
+        status: String?,
+        error: String?,
+        done: Boolean,
+    ) {
+        mainScope.launch {
+            if (runningChatId != expectedChatId || assistantMsgId != expectedAssistantMsgId) {
+                return@launch
+            }
+            if (status != null) {
+                liveStatus = status
+            }
+            if (!delta.isNullOrEmpty()) {
+                val idx = snapshotMessages.indexOfFirst { it.id == expectedAssistantMsgId }
+                if (idx >= 0) {
+                    val existing = snapshotMessages[idx]
+                    snapshotMessages[idx] = existing.copy(text = existing.text + delta)
+                } else {
+                    snapshotMessages.add(
+                        StandaloneMessage(
+                            id = expectedAssistantMsgId,
+                            fromUser = false,
+                            text = delta,
+                            timestampMillis = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                if (!isTemporary) {
+                    persistSnapshot(appContext, expectedChatId, force = false)
+                }
+            }
+            if (!error.isNullOrBlank()) {
+                errorChatId = expectedChatId
+                errorMessage = error
+            }
+            if (done) {
+                val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(100L)
+                val idx = snapshotMessages.indexOfFirst { it.id == expectedAssistantMsgId }
+                if (idx >= 0) {
+                    snapshotMessages[idx] = snapshotMessages[idx].copy(durationMillis = elapsed)
+                }
+                val finalList = snapshotMessages.toList()
+                lastCompletedChatId = expectedChatId
+                lastCompletedMessages = finalList
+                if (!isTemporary) {
+                    persistSnapshot(appContext, expectedChatId, force = true)
+                }
+                runningChatId = null
+                liveStatus = null
+                assistantMsgId = null
+            }
+            revision++
+        }
+    }
+
+    fun stopCurrent(appContext: Context) {
+        val cid = runningChatId ?: return
+        val finalList = snapshotMessages.toList()
+        if (finalList.isNotEmpty()) {
+            lastCompletedChatId = cid
+            lastCompletedMessages = finalList
+            if (!isTemporary) {
+                persistSnapshot(appContext, cid, force = true)
+            }
+        }
+        runningChatId = null
+        liveStatus = null
+        assistantMsgId = null
+        revision++
+    }
+
+    private fun persistSnapshot(appContext: Context, chatId: String, force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPersistAt < 1500L) return
+        if (snapshotMessages.isEmpty()) return
+        lastPersistAt = now
+        val store = StandaloneChatStore(appContext)
+        val cleanFolder = cleanFolderDisplayName(targetFolder)
+        val folders = store.loadFolders()
+        if (folders.none { it.equals(cleanFolder, ignoreCase = true) }) {
+            store.saveFolders((folders + cleanFolder).distinctBy { it.lowercase() })
+        }
+        val allChats = store.loadChats()
+        val existing = allChats.firstOrNull { it.id == chatId }
+        val firstUser = snapshotMessages.firstOrNull { it.fromUser }?.text?.trim().orEmpty()
+        val autoTitle = firstUser.replace(Regex("\\s+"), " ").take(42).ifBlank { "New chat" }
+        val resolvedTitle = if (existing?.isCustomTitle == true && existing.title.isNotBlank()) existing.title else autoTitle
+        val entry = SavedStandaloneChat(
+            id = chatId,
+            title = resolvedTitle,
+            folder = cleanFolder,
+            updatedAt = now,
+            messages = snapshotMessages.toList(),
+            isCustomTitle = existing?.isCustomTitle == true,
+            isPinned = existing?.isPinned == true,
+            isArchived = existing?.isArchived == true,
+            isLocked = existing?.isLocked == true,
+        )
+        store.saveChats((listOf(entry) + allChats.filterNot { it.id == chatId }).sortedByDescending { it.updatedAt })
+        store.saveActiveChatId(chatId)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatGptScreen(
@@ -591,6 +784,7 @@ internal fun ChatGptScreen(
     onConsumePendingOpenChatId: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val uriHandler = LocalUriHandler.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -601,15 +795,24 @@ internal fun ChatGptScreen(
     var savedChats by remember { mutableStateOf(store.loadChats()) }
     var selectedModel by remember { mutableStateOf(store.selectedModel) }
     val initialChat = remember {
-        val savedId = store.loadActiveChatId()
+        val savedId = StandaloneChatBgRunner.runningChatId ?: store.loadActiveChatId()
         if (savedId != null) savedChats.firstOrNull { it.id == savedId } else savedChats.firstOrNull()
     }
-    var activeChatId by remember { mutableStateOf(initialChat?.id ?: store.loadActiveChatId() ?: UUID.randomUUID().toString()) }
+    var activeChatId by remember {
+        mutableStateOf(
+            StandaloneChatBgRunner.runningChatId
+                ?: initialChat?.id
+                ?: store.loadActiveChatId()
+                ?: UUID.randomUUID().toString(),
+        )
+    }
     var activeChatFolder by remember { mutableStateOf(cleanFolderDisplayName(initialChat?.folder ?: TEMPORARY_FOLDER)) }
 
     val messages = remember {
         mutableStateListOf<StandaloneMessage>().apply {
-            if (initialChat != null) addAll(initialChat.messages)
+            val bg = StandaloneChatBgRunner.activeMessagesFor(activeChatId)
+            if (bg != null) addAll(bg)
+            else if (initialChat != null) addAll(initialChat.messages)
         }
     }
     var promptDraft by remember { mutableStateOf("") }
@@ -705,9 +908,21 @@ internal fun ChatGptScreen(
             if (granted) startVoiceRecord() else recordPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    var isSending by remember { mutableStateOf(false) }
-    var liveStatus by remember { mutableStateOf<String?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val isSending = StandaloneChatBgRunner.runningChatId == activeChatId
+    val liveStatus = if (isSending) StandaloneChatBgRunner.liveStatus else null
+    val errorMessage = StandaloneChatBgRunner.errorFor(activeChatId)
+
+    LaunchedEffect(StandaloneChatBgRunner.revision, activeChatId) {
+        val bgMsgs = StandaloneChatBgRunner.activeMessagesFor(activeChatId)
+        if (bgMsgs != null) {
+            messages.clear()
+            messages.addAll(bgMsgs)
+            StandaloneChatBgRunner.consumeCompletedIfNonTemp(activeChatId)
+        }
+        if (StandaloneChatBgRunner.runningChatId == null) {
+            savedChats = store.loadChats()
+        }
+    }
 
     var showMenuDialog by remember { mutableStateOf(false) }
     var showImagesHub by remember { mutableStateOf(false) }
@@ -952,10 +1167,11 @@ internal fun ChatGptScreen(
 
     fun startNewChat(temporary: Boolean = false) {
         unlockedChatIds.clear()
-        if (isSending) onStopAgent()
-        isSending = false
-        liveStatus = null
-        errorMessage = null
+        if (StandaloneChatBgRunner.runningChatId != null) {
+            onStopAgent()
+            StandaloneChatBgRunner.stopCurrent(appContext)
+        }
+        StandaloneChatBgRunner.clearError(activeChatId)
         messages.clear()
         pendingAttachmentLabel = null
         pendingAttachmentMime = null
@@ -973,6 +1189,8 @@ internal fun ChatGptScreen(
     fun sendMessage(
         overrideText: String? = null,
         displayUserText: String? = null,
+        hiddenPromptText: String? = null,
+        hiddenPromptTaText: String? = null,
         appendUserBubble: Boolean = true,
         overrideAttachmentFile: File? = null,
         overrideAttachmentMime: String? = null,
@@ -988,7 +1206,7 @@ internal fun ChatGptScreen(
             showKeyDialog = true
             return
         }
-        errorMessage = null
+        StandaloneChatBgRunner.clearError(activeChatId)
 
         // Ensure attached file lives inside mounted /workspace/standalone-chat/attachments/
         val guestAttachFile = attFile?.takeIf { it.isFile }?.let { src ->
@@ -1011,6 +1229,8 @@ internal fun ChatGptScreen(
                     attachmentLabel = attLabel,
                     audioPath = attachedPath,
                     timestampMillis = System.currentTimeMillis(),
+                    hiddenPrompt = hiddenPromptText?.takeIf(String::isNotBlank),
+                    hiddenPromptTa = hiddenPromptTaText?.takeIf(String::isNotBlank),
                 ),
             )
             promptDraft = ""
@@ -1041,44 +1261,31 @@ internal fun ChatGptScreen(
 
         val assistantMsgId = UUID.randomUUID().toString()
         val startedAt = System.currentTimeMillis()
-        val historyForAgent = messages.map { ChatMessage(fromUser = it.fromUser, text = it.text) }
-        isSending = true
-        liveStatus = "யோசிக்கிறேன்…"
+        val targetChatId = activeChatId
+        val targetFolderNow = activeChatFolder
+        val targetTemporaryNow = isTemporaryChatMode
+        val historyForAgent = messages.map { ChatMessage(fromUser = it.fromUser, text = it.hiddenPrompt ?: it.text) }
+
+        StandaloneChatBgRunner.begin(
+            appContext = appContext,
+            chatId = targetChatId,
+            folder = targetFolderNow,
+            temporary = targetTemporaryNow,
+            messagesSnapshot = messages.toList(),
+            assistantMessageId = assistantMsgId,
+            startMillis = startedAt,
+        )
 
         onSendWithAgent(standaloneAgent, runtimePrompt, selectedModel, historyForAgent) { delta, status, error, done ->
-            scope.launch {
-                if (status != null) liveStatus = status
-                if (!delta.isNullOrEmpty()) {
-                    val idx = messages.indexOfFirst { it.id == assistantMsgId }
-                    if (idx >= 0) {
-                        val existing = messages[idx]
-                        messages[idx] = existing.copy(text = existing.text + delta)
-                    } else {
-                        messages.add(
-                            StandaloneMessage(
-                                id = assistantMsgId,
-                                fromUser = false,
-                                text = delta,
-                                timestampMillis = System.currentTimeMillis(),
-                            ),
-                        )
-                    }
-                }
-                if (!error.isNullOrBlank()) {
-                    errorMessage = error
-                }
-                if (done) {
-                    val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(100L)
-                    val idx = messages.indexOfFirst { it.id == assistantMsgId }
-                    if (idx >= 0) {
-                        messages[idx] = messages[idx].copy(durationMillis = elapsed)
-                    }
-                    isSending = false
-                    liveStatus = null
-                    // Always auto-save into current folder (defaults to "Temporary" so user can delete anytime!)
-                    persistCurrentChat(activeChatFolder)
-                }
-            }
+            StandaloneChatBgRunner.handleEvent(
+                appContext = appContext,
+                expectedChatId = targetChatId,
+                expectedAssistantMsgId = assistantMsgId,
+                delta = delta,
+                status = status,
+                error = error,
+                done = done,
+            )
         }
     }
 
@@ -1089,13 +1296,33 @@ internal fun ChatGptScreen(
         if (msg.fromUser) {
             while (messages.size > idx + 1) messages.removeAt(messages.lastIndex)
             val attach = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
-            sendMessage(overrideText = msg.text, appendUserBubble = false, overrideAttachmentFile = attach)
+            val fallbackPreset = if (msg.hiddenPrompt.isNullOrBlank() && msg.audioPath?.contains("/style_") == true) {
+                IMAGE_STYLE_PRESETS.firstOrNull { it.title == msg.text }
+            } else null
+            sendMessage(
+                overrideText = msg.hiddenPrompt ?: fallbackPreset?.prompt ?: msg.text,
+                displayUserText = msg.text,
+                hiddenPromptText = msg.hiddenPrompt ?: fallbackPreset?.prompt,
+                hiddenPromptTaText = msg.hiddenPromptTa ?: fallbackPreset?.let { IMAGE_PRESET_PROMPTS_TA[it.id] },
+                appendUserBubble = false,
+                overrideAttachmentFile = attach,
+            )
         } else {
             val prevUserIdx = (idx - 1 downTo 0).firstOrNull { messages[it].fromUser } ?: return
             val prevMsg = messages[prevUserIdx]
             val attach = prevMsg.audioPath?.let { File(it) }?.takeIf { it.isFile }
+            val fallbackPreset = if (prevMsg.hiddenPrompt.isNullOrBlank() && prevMsg.audioPath?.contains("/style_") == true) {
+                IMAGE_STYLE_PRESETS.firstOrNull { it.title == prevMsg.text }
+            } else null
             while (messages.size > prevUserIdx + 1) messages.removeAt(messages.lastIndex)
-            sendMessage(overrideText = prevMsg.text, appendUserBubble = false, overrideAttachmentFile = attach)
+            sendMessage(
+                overrideText = prevMsg.hiddenPrompt ?: fallbackPreset?.prompt ?: prevMsg.text,
+                displayUserText = prevMsg.text,
+                hiddenPromptText = prevMsg.hiddenPrompt ?: fallbackPreset?.prompt,
+                hiddenPromptTaText = prevMsg.hiddenPromptTa ?: fallbackPreset?.let { IMAGE_PRESET_PROMPTS_TA[it.id] },
+                appendUserBubble = false,
+                overrideAttachmentFile = attach,
+            )
         }
     }
 
@@ -1567,13 +1794,16 @@ internal fun ChatGptScreen(
     if (showImagesHub) {
         ChatGptImagesHubDialog(
             onDismiss = { showImagesHub = false },
-            onSubmitImagePrompt = { prompt, imageFile, mime, displayTitle ->
+            onSubmitImagePrompt = { prompt, imageFile, mime, displayTitle, promptTa ->
                 showImagesHub = false
                 if (prompt.isNotBlank()) {
                     startNewChat(temporary = false)
+                    val hasDisplayTitle = !displayTitle.isNullOrBlank()
                     sendMessage(
                         overrideText = prompt,
                         displayUserText = displayTitle?.takeIf(String::isNotBlank),
+                        hiddenPromptText = if (hasDisplayTitle) prompt else null,
+                        hiddenPromptTaText = if (hasDisplayTitle) promptTa else null,
                         appendUserBubble = true,
                         overrideAttachmentFile = imageFile,
                         overrideAttachmentMime = mime,
@@ -2807,6 +3037,80 @@ internal fun ChatGptScreen(
                                     if (msg.text.isNotBlank()) {
                                         Text(msg.text, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
                                     }
+                                    val fallbackPreset = remember(msg.id, msg.text, msg.audioPath, msg.hiddenPrompt) {
+                                        if (msg.hiddenPrompt.isNullOrBlank() && msg.audioPath?.contains("/style_") == true) {
+                                            IMAGE_STYLE_PRESETS.firstOrNull { it.title == msg.text }
+                                        } else null
+                                    }
+                                    val promptEn = msg.hiddenPrompt?.takeIf(String::isNotBlank) ?: fallbackPreset?.prompt
+                                    val promptTa = msg.hiddenPromptTa?.takeIf(String::isNotBlank) ?: fallbackPreset?.let { IMAGE_PRESET_PROMPTS_TA[it.id] }
+                                    if (!promptEn.isNullOrBlank() && promptEn != msg.text) {
+                                        var showPromptDetail by remember(msg.id) { mutableStateOf(false) }
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { showPromptDetail = !showPromptDetail }
+                                                .padding(vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = if (showPromptDetail) "Prompt மறை" else "Prompt பார் (தமிழ் / EN)",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Icon(
+                                                imageVector = if (showPromptDetail) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        if (showPromptDetail) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.background.copy(alpha = 0.7f),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    if (!promptTa.isNullOrBlank()) {
+                                                        Text(
+                                                            text = "தமிழ்",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                        Text(
+                                                            text = promptTa,
+                                                            fontSize = 12.sp,
+                                                            lineHeight = 17.sp,
+                                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                                                        )
+                                                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                                    }
+                                                    Text(
+                                                        text = "English",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                    Text(
+                                                        text = promptEn,
+                                                        fontSize = 12.sp,
+                                                        lineHeight = 17.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         } else {
@@ -3243,8 +3547,7 @@ internal fun ChatGptScreen(
                     .clickable {
                         if (isSending) {
                             onStopAgent()
-                            isSending = false
-                            liveStatus = null
+                            StandaloneChatBgRunner.stopCurrent(appContext)
                         } else if (canSend) {
                             sendMessage()
                         } else {

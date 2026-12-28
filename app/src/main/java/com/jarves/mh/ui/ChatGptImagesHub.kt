@@ -540,10 +540,59 @@ internal val IMAGE_STYLE_PRESETS: List<ImageStylePreset> = listOf(
     ),
 )
 
+internal val IMAGE_PRESET_PROMPTS_TA: Map<String, String> = mapOf(
+    "anime_reaction" to "இந்தப் போட்டோவில் உள்ளவரை பிரகாசமான, இதயம் போன்ற கண்கள், pastel starburst பின்னணி, சுத்தமான கோடுகள் மற்றும் வண்ணமயமான anime reaction ஓவியமாக மாற்று.",
+    "80s_flashback" to "இந்தப் போட்டோவை 1980-களின் vintage இந்திய studio portrait ஆக உருவாக்கு: பழைய கால hairstyle, வண்ணமயமான '80s geometric சட்டை, aviator கண்ணாடி, warm 35mm film grain மற்றும் மங்கலான studio பின்னணி.",
+    "childhood_portrait" to "இந்தப் போட்டோவில் உள்ளவரை பொன்னிற மாலை சூரிய ஒளி விழும் இந்திய வீட்டில் சந்தோஷமாக விளையாடும் இளமை/குழந்தைப் பருவ portrait ஆக யதார்த்தமாக மாற்று.",
+    "movie_poster" to "இந்தப் போட்டோவை பொன்னிற golden-hour வண்ணம், கம்பீரமான hero pose, கடற்கரை சாலை பின்னணி மற்றும் title இடத்துடன் சினிமா movie poster ஆக மாற்று.",
+    "rickshaw_selfie" to "இந்தப் போட்டோவில் உள்ளவரை வண்ண விளக்குகளும் ஓவியங்களும் நிறைந்த இந்திய auto-rickshaw உள்ளே, மாலை நகர வெளிச்சப் பின்னணியில் சிரிக்கும் candid selfie ஆக மாற்று.",
+    "comic_hero" to "இந்தப் போட்டோவை தடித்த ink கோடுகள், halftone நிழல், பழைய கால வண்ணங்களுடன் adventure comic புத்தக cover ஆக மாற்று.",
+    "indian_mixtape" to "இந்தப் போட்டோவில் உள்ளவரை 1990-களின் இந்திய cassette mixtape album cover ஆக உருவாக்கு: பழைய paper sleeve, கையால் எழுதிய பாடல் பட்டியல், மர மேசையில் audio cassette.",
+    "good_morning" to "இந்தப் போட்டோவிலிருந்து ஆவி பறக்கும் coffee mug, சிறிய வெள்ளைப் பூக்கள், பனிமலை மீது உதயமாகும் தங்க சூரிய ஒளியுடன் அமைதியான காலை வணக்கப் படம் உருவாக்கு.",
+    "cricket_victory" to "இந்தப் போட்டோவில் உள்ளவரை நீல cricket jersey அணிந்து, crowd நிறைந்த stadium floodlights மற்றும் confetti நடுவில் வெற்றி கொண்டாடும் காட்சியாக மாற்று.",
+    "luxe_collage" to "இந்தப் போட்டோவை இரண்டு அழகான கோணங்கள், மலர்ந்த lily பூக்கள், தங்க ஒளி மற்றும் textured paper அடுக்குகளுடன் luxury magazine collage ஆக மாற்று.",
+    "aerial_view" to "இந்தப் போட்டோவை பசுமையான புல்வெளியில் மேலிருந்து drone மூலம் எடுத்தது போன்ற இயற்கையான நிழலுடன் கூடிய top-down aerial காட்சியாக மாற்று.",
+    "collectors_tin" to "இந்தப் போட்டோவின் கருப்பொருளை mini polaroid படங்கள், சிறிய பொம்மை, pins மற்றும் vintage camera நிறைந்த பழைய metal collector's tin ஆக உருவாக்கு.",
+    "caricature" to "இந்தப் போட்டோவில் உள்ளவரை பெரிய அழகான கண்கள், வேடிக்கையான props மற்றும் தெளிவான வானப் பின்னணியுடன் stylized 3D caricature ஆக மாற்று.",
+    "sketch" to "இந்தப் போட்டோவை வெள்ளை sketchbook காகிதத்தில் கையால் வரைந்த ink மற்றும் colored-pencil doodle ஓவியமாக மாற்று.",
+    "stickers" to "இந்தப் போட்டோவிலிருந்து தடித்த கருப்பு மற்றும் வெள்ளை எல்லைகளுடன் கூடிய அழகான die-cut vinyl sticker தொகுப்பாக மாற்று.",
+    "photo_booth" to "இந்தப் போட்டோவை சிரித்தபடி எடுத்த கருப்பு-வெள்ளை classic photo booth portrait strip ஆக film contrast உடன் மாற்று.",
+    "y2k_digicam" to "இந்தப் போட்டோவை 2000-களின் ஆரம்ப Y2K digital camera direct-flash portrait ஆக metallic கண்ணாடி மற்றும் pastel வண்ணங்களுடன் மாற்று.",
+    "anime" to "இந்தப் போட்டோவில் உள்ளவரை நவீன anime character art style-இல் கூர்மையான கோடுகள், உணர்ச்சிப்பூர்வமான கண்கள் மற்றும் moody பின்னணியுடன் வரை.",
+    "70s_portrait" to "இந்தப் போட்டோவை 1970-களின் retro portrait ஆக உருவாக்கு: printed collar சட்டை, suede jacket, tinted aviator கண்ணாடி, பனைமர பின்னணி மற்றும் Kodachrome film grain.",
+    "impressionist" to "இந்தப் போட்டோவை தெளிவான brush strokes, தங்க மாலை பிரதிபலிப்புகள் மற்றும் ஆழமான நீல வண்ணங்களுடன் Impressionist எண்ணெய் ஓவியமாக மாற்று.",
+    "pin_collection" to "இந்தப் போட்டோவின் உருவத்தையும் பொருட்களையும் மென்மையான lavender அட்டையில் அடுக்கப்பட்ட glossy enamel lapel pins தொகுப்பாக மாற்று.",
+    "underwater" to "இந்தப் போட்டோவை முகத்தில் சூரிய நீரலைகள், பளிங்கு குமிழ்கள் மற்றும் ஆழமான emerald-teal கடல் தெளிவுடன் underwater கனவுக் காட்சியாக மாற்று.",
+    "3d_avatar" to "இந்தப் போட்டோவில் உள்ளவரை மென்மையான ஒளி, அழகான accessories மற்றும் நீல வானப் பின்னணியுடன் Pixar-style 3D avatar ஆக மாற்று.",
+    "acrylic_painting" to "இந்தப் போட்டோவை தடித்த palette-knife strokes, துடிப்பான மஞ்சள் மற்றும் ஆரஞ்சு வண்ணத் தொகுதிகளுடன் நவீன acrylic canvas ஓவியமாக மாற்று.",
+    "felted_miniature" to "இந்தப் போட்டோவில் உள்ளவரை கையால் செய்த பஞ்சு போன்ற wool needle-felted miniature பொம்மைக் காட்சியாக warm studio ஒளியுடன் உருவாக்கு.",
+    "tarot_card" to "இந்தப் போட்டோவை சூரியன்/நட்சத்திர சின்னங்கள், teal மற்றும் emerald ink கோடுகள் மற்றும் பழைய cream காகித எல்லைகளுடன் mystical tarot card ஆக வரை.",
+    "statue" to "இந்தப் போட்டோவில் உள்ளவரை சூரிய ஒளி படும் அருங்காட்சியகத்தில் பீடத்தின் மீது நிற்கும் வெள்ளை பளிங்கு (marble) சிற்பமாக மாற்று.",
+    "claymation" to "இந்தப் போட்டோவை களிமண்ணால் செய்தது போன்ற stop-motion claymation கதாபாத்திரமாக இரவு நகர bokeh விளக்குகளுடன் மாற்று.",
+    "model_kit" to "இந்தப் போட்டோவில் உள்ளவரையும் பொருட்களையும் emerald-green plastic miniature sprue model kit சட்டத்திற்குள் நேர்த்தியாக அடுக்கியவாறு மாற்று.",
+    "16bit_arcade" to "இந்தப் போட்டோவை ஒளிரும் neon நகர விளக்குகள் மற்றும் சண்டை விளையாட்டு pose உடன் 16-bit retro arcade pixel art காட்சியாக மாற்று.",
+    "handwritten_style" to "இந்தப் போட்டோவில் தெளிவான வானப் பின்னணியில் வெள்ளை கையெழுத்து doodles, சிறிய நட்சத்திரங்கள் மற்றும் இனிமையான scrapbook குறிப்புகளைச் சேர்.",
+    "makeup_guide" to "இந்தப் போட்டோவிலிருந்து புருவம், கண்கள், முகம், உதடுகள் close-up படங்களுடன் நேர்த்தியான editorial beauty & makeup guide sheet உருவாக்கு.",
+    "scribble" to "இந்தப் போட்டோவை நகைச்சுவையான பழைய MS-Paint பாணி wobbly கோடுகள் மற்றும் flat வண்ணங்களுடன் scribble கார்ட்டூனாக மாற்று.",
+    "bobblehead" to "இந்தப் போட்டோவில் உள்ளவரை வட்டக் கருப்பு மேடையுடன் கூடிய collectible vinyl bobblehead பொம்மையாக நகர வீதி bokeh பின்னணியில் மாற்று.",
+    "mini_me" to "இந்தப் போட்டோவில் உள்ளவரின் தோள்களிலும் மர மேசையிலும் 4–5 மிகச் சிறிய miniature உருவங்கள் விளையாடும் வேடிக்கையான surreal portrait உருவாக்கு.",
+    "cross_section" to "இந்தப் போட்டோவில் உள்ள பொருளின் உள்ளே இருக்கும் துல்லியமான பாகங்களைக் காட்டும் technical cutaway cross-section வரைபடமாக உருவாக்கு.",
+    "enhance_photos" to "இந்தப் போட்டோவின் இயற்கை முகத் தோற்றம் மாறாமல் கூர்மை, ஒளி, உண்மையான வண்ணம் மற்றும் DSLR தரத்துடன் மேம்படுத்து (enhance & restore).",
+    "wanderlust" to "இந்தப் போட்டோவை மர மேசையில் சாய்த்து வைத்திருக்கும் travel postcard, கையெழுத்து குறிப்புகள் மற்றும் கடற்கரை தங்க ஒளியுடன் collage ஆக உருவாக்கு.",
+    "nighttime_flash" to "இந்தப் போட்டோவை இரவு நேர direct-flash 35mm தெருப் புகைப்படமாக கூர்மையான ஒளியும் ஆழமான நிழலும் கொண்டு உருவாக்கு.",
+    "blueprint_poster" to "இந்தப் போட்டோவின் பொருளை வெள்ளை தொழில்நுட்ப அளவுக் கோடுகள் மற்றும் ஆழமான நீல grid உடன் architectural blueprint poster ஆக மாற்று.",
+    "color_analysis" to "இந்தப் போட்டோவிலிருந்து பொருத்தமான வண்ண swatch வட்டங்கள் மற்றும் உடை ஒப்பீடுகளுடன் கூடிய personal color analysis chart உருவாக்கு.",
+    "comic" to "இந்தப் போட்டோவை தடித்த கருப்பு கோடுகள், halftone நிழல் மற்றும் பிரகாசமான வண்ணங்களுடன் retro pop-art comic panel ஆக மாற்று.",
+    "anime_comic" to "இந்தப் போட்டோவை screentone நிழல் மற்றும் speech bubbles உடன் கூடிய 2-panel கருப்பு-வெள்ளை Japanese manga comic strip ஆக மாற்று.",
+    "fantasy_newspaper" to "இந்தப் போட்டோவை பெரிய தலைப்பு எழுத்துக்கள் மற்றும் halftone புகைப்படத்துடன் பழைய கருப்பு-வெள்ளை செய்தித்தாள் (newspaper) முதல் பக்கமாக மாற்று.",
+    "film_strip" to "இந்தப் போட்டோவை சினிமாத்தனமான contrast மற்றும் grain உடன் 2-frame stacked 35mm movie film strip ஆக மாற்று.",
+    "hyperreal_wallpaper" to "இந்தப் போட்டோவின் வண்ணங்களையும் உணர்வையும் கொண்டு ultra-macro இயற்கை நுணுக்கங்களுடன் hyperrealistic wallpaper உருவாக்கு.",
+)
+
 @Composable
 internal fun ChatGptImagesHubDialog(
     onDismiss: () -> Unit,
-    onSubmitImagePrompt: (prompt: String, imageFile: File?, mime: String, displayTitle: String?) -> Unit,
+    onSubmitImagePrompt: (prompt: String, imageFile: File?, mime: String, displayTitle: String?, promptTa: String?) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -587,7 +636,7 @@ internal fun ChatGptImagesHubDialog(
             val saved = withContext(Dispatchers.IO) { saveUriToAttachment(uri, "style_${preset.id}_") }
             if (saved != null) {
                 ChatGptMyImagesStore.record(context, saved, preset.title)
-                onSubmitImagePrompt(preset.prompt, saved, mimeFor(saved), preset.title)
+                onSubmitImagePrompt(preset.prompt, saved, mimeFor(saved), preset.title, IMAGE_PRESET_PROMPTS_TA[preset.id])
             } else {
                 Toast.makeText(context, "Could not load selected photo", Toast.LENGTH_SHORT).show()
             }
@@ -602,7 +651,7 @@ internal fun ChatGptImagesHubDialog(
         pendingCameraFile = null
         if (!ok || preset == null || file == null || !file.isFile || file.length() == 0L) return@rememberLauncherForActivityResult
         ChatGptMyImagesStore.record(context, file, preset.title)
-        onSubmitImagePrompt(preset.prompt, file, mimeFor(file), preset.title)
+        onSubmitImagePrompt(preset.prompt, file, mimeFor(file), preset.title, IMAGE_PRESET_PROMPTS_TA[preset.id])
     }
 
     val composerPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -902,7 +951,7 @@ internal fun ChatGptImagesHubDialog(
                                             val f = composerPhotoFile
                                             if (f != null) ChatGptMyImagesStore.record(context, f, composerPrompt.take(28).ifBlank { "Image" })
                                             val promptText = composerPrompt.trim().ifBlank { "Generate an image based on this photo." }
-                                            onSubmitImagePrompt(promptText, f, f?.let(::mimeFor) ?: "image/jpeg", null)
+                                            onSubmitImagePrompt(promptText, f, f?.let(::mimeFor) ?: "image/jpeg", null, null)
                                         },
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -1077,7 +1126,7 @@ internal fun ChatGptImagesHubDialog(
                             onClick = {
                                 val f = File(entry.path)
                                 previewMyImage = null
-                                onSubmitImagePrompt("", f, mimeFor(f), null)
+                                onSubmitImagePrompt("", f, mimeFor(f), null, null)
                             },
                             shape = RoundedCornerShape(24.dp),
                         ) {
