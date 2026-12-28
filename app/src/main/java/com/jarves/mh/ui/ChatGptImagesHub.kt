@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.speech.RecognizerIntent
+import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -542,7 +543,7 @@ internal val IMAGE_STYLE_PRESETS: List<ImageStylePreset> = listOf(
 @Composable
 internal fun ChatGptImagesHubDialog(
     onDismiss: () -> Unit,
-    onSubmitImagePrompt: (prompt: String, imageFile: File?, mime: String) -> Unit,
+    onSubmitImagePrompt: (prompt: String, imageFile: File?, mime: String, displayTitle: String?) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -586,7 +587,7 @@ internal fun ChatGptImagesHubDialog(
             val saved = withContext(Dispatchers.IO) { saveUriToAttachment(uri, "style_${preset.id}_") }
             if (saved != null) {
                 ChatGptMyImagesStore.record(context, saved, preset.title)
-                onSubmitImagePrompt(preset.prompt, saved, mimeFor(saved))
+                onSubmitImagePrompt(preset.prompt, saved, mimeFor(saved), preset.title)
             } else {
                 Toast.makeText(context, "Could not load selected photo", Toast.LENGTH_SHORT).show()
             }
@@ -601,7 +602,7 @@ internal fun ChatGptImagesHubDialog(
         pendingCameraFile = null
         if (!ok || preset == null || file == null || !file.isFile || file.length() == 0L) return@rememberLauncherForActivityResult
         ChatGptMyImagesStore.record(context, file, preset.title)
-        onSubmitImagePrompt(preset.prompt, file, mimeFor(file))
+        onSubmitImagePrompt(preset.prompt, file, mimeFor(file), preset.title)
     }
 
     val composerPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -901,7 +902,7 @@ internal fun ChatGptImagesHubDialog(
                                             val f = composerPhotoFile
                                             if (f != null) ChatGptMyImagesStore.record(context, f, composerPrompt.take(28).ifBlank { "Image" })
                                             val promptText = composerPrompt.trim().ifBlank { "Generate an image based on this photo." }
-                                            onSubmitImagePrompt(promptText, f, f?.let(::mimeFor) ?: "image/jpeg")
+                                            onSubmitImagePrompt(promptText, f, f?.let(::mimeFor) ?: "image/jpeg", null)
                                         },
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -1076,7 +1077,7 @@ internal fun ChatGptImagesHubDialog(
                             onClick = {
                                 val f = File(entry.path)
                                 previewMyImage = null
-                                onSubmitImagePrompt("", f, mimeFor(f))
+                                onSubmitImagePrompt("", f, mimeFor(f), null)
                             },
                             shape = RoundedCornerShape(24.dp),
                         ) {
@@ -1091,12 +1092,34 @@ internal fun ChatGptImagesHubDialog(
     }
 }
 
+private val PresetAssetBitmapCache = LruCache<String, ImageBitmap>(50)
+
 @Composable
 private fun ImagePresetCard(
     preset: ImageStylePreset,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val assetKey = "image_presets/${preset.id}.jpg"
+    var previewBmp by remember(assetKey) {
+        mutableStateOf(PresetAssetBitmapCache.get(assetKey))
+    }
+    LaunchedEffect(assetKey) {
+        if (previewBmp != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                context.assets.open(assetKey).use { stream ->
+                    BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            PresetAssetBitmapCache.put(assetKey, loaded)
+            previewBmp = loaded
+        }
+    }
+
     Box(
         modifier = modifier
             .aspectRatio(0.84f)
@@ -1105,29 +1128,39 @@ private fun ImagePresetCard(
             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
     ) {
-        // Subtle ambient glow circle for rich card depth
-        Box(
-            modifier = Modifier
-                .size(130.dp)
-                .align(Alignment.TopEnd)
-                .padding(top = 8.dp, end = 8.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f)),
-        )
-        Text(
-            text = preset.emoji,
-            fontSize = 54.sp,
-            modifier = Modifier.align(Alignment.Center).padding(bottom = 14.dp),
-        )
+        val img = previewBmp
+        if (img != null) {
+            Image(
+                bitmap = img,
+                contentDescription = preset.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // Subtle fallback only while loading or if an asset is missing
+            Box(
+                modifier = Modifier
+                    .size(130.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(top = 8.dp, end = 8.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f)),
+            )
+            Text(
+                text = preset.emoji,
+                fontSize = 54.sp,
+                modifier = Modifier.align(Alignment.Center).padding(bottom = 14.dp),
+            )
+        }
         // Bottom gradient scrim for crisp readable white title
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(68.dp)
+                .height(74.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
                     ),
                 ),
         )

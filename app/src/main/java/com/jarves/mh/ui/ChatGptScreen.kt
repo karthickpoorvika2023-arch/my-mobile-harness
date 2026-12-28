@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -37,6 +38,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -152,7 +154,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -174,7 +179,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -704,6 +711,7 @@ internal fun ChatGptScreen(
 
     var showMenuDialog by remember { mutableStateOf(false) }
     var showImagesHub by remember { mutableStateOf(false) }
+    var previewChatImageFile by remember { mutableStateOf<File?>(null) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showModelPickerPopup by remember { mutableStateOf(false) }
     var showNewProjectFolderDialog by remember { mutableStateOf(false) }
@@ -964,11 +972,13 @@ internal fun ChatGptScreen(
 
     fun sendMessage(
         overrideText: String? = null,
+        displayUserText: String? = null,
         appendUserBubble: Boolean = true,
         overrideAttachmentFile: File? = null,
         overrideAttachmentMime: String? = null,
     ) {
         val text = (overrideText ?: promptDraft).trim()
+        val bubbleText = displayUserText?.trim()?.takeIf(String::isNotBlank) ?: text
         val attFile = overrideAttachmentFile ?: pendingAudioFile
         val attLabel = attFile?.name ?: pendingAttachmentLabel
         val attMime = overrideAttachmentMime ?: pendingAttachmentMime ?: if (attLabel?.endsWith(".m4a", true) == true) "audio/mp4" else "application/octet-stream"
@@ -997,7 +1007,7 @@ internal fun ChatGptScreen(
             messages.add(
                 StandaloneMessage(
                     fromUser = true,
-                    text = text,
+                    text = bubbleText,
                     attachmentLabel = attLabel,
                     audioPath = attachedPath,
                     timestampMillis = System.currentTimeMillis(),
@@ -1557,11 +1567,13 @@ internal fun ChatGptScreen(
     if (showImagesHub) {
         ChatGptImagesHubDialog(
             onDismiss = { showImagesHub = false },
-            onSubmitImagePrompt = { prompt, imageFile, mime ->
+            onSubmitImagePrompt = { prompt, imageFile, mime, displayTitle ->
                 showImagesHub = false
                 if (prompt.isNotBlank()) {
+                    startNewChat(temporary = false)
                     sendMessage(
                         overrideText = prompt,
+                        displayUserText = displayTitle?.takeIf(String::isNotBlank),
                         appendUserBubble = true,
                         overrideAttachmentFile = imageFile,
                         overrideAttachmentMime = mime,
@@ -1573,6 +1585,62 @@ internal fun ChatGptScreen(
                 }
             },
         )
+    }
+
+    // Fullscreen preview when tapping a photo thumbnail inside a chat message bubble
+    previewChatImageFile?.let { imgFile ->
+        var fullBmp by remember(imgFile.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(imgFile.absolutePath) {
+            fullBmp = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(imgFile.absolutePath, bounds)
+                    var sample = 1
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (maxDim / sample > 2048) sample *= 2
+                    BitmapFactory.decodeFile(
+                        imgFile.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sample },
+                    )?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { previewChatImageFile = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.96f))
+                    .statusBarsPadding()
+                    .clickable { previewChatImageFile = null },
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = fullBmp
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = imgFile.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(12.dp),
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .size(40.dp)
+                        .clickable { previewChatImageFile = null },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
     }
 
     // Set unique chat lock password dialog (per chat)
@@ -2677,7 +2745,9 @@ internal fun ChatGptScreen(
                             ) {
                                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                     val attachedFile = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
-                                    val isAudio = attachedFile != null && attachedFile.extension.lowercase(Locale.US) in setOf("m4a", "mp3", "wav", "ogg", "aac", "flac")
+                                    val ext = attachedFile?.extension?.lowercase(Locale.US).orEmpty()
+                                    val isAudio = attachedFile != null && ext in setOf("m4a", "mp3", "wav", "ogg", "aac", "flac")
+                                    val isImage = attachedFile != null && ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
                                     if (attachedFile != null && isAudio) {
                                         InlineAudioPlayer(
                                             playbackKey = "cgpt:${msg.id}",
@@ -2686,6 +2756,48 @@ internal fun ChatGptScreen(
                                             sizeLabel = "${(attachedFile.length() / 1024L).coerceAtLeast(1L)} KB",
                                         )
                                         if (msg.text.isNotBlank()) Spacer(Modifier.height(6.dp))
+                                    } else if (attachedFile != null && isImage) {
+                                        var thumbBmp by remember(attachedFile.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
+                                        LaunchedEffect(attachedFile.absolutePath) {
+                                            thumbBmp = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                                    BitmapFactory.decodeFile(attachedFile.absolutePath, bounds)
+                                                    var sample = 1
+                                                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                                                    while (maxDim / sample > 720) sample *= 2
+                                                    BitmapFactory.decodeFile(
+                                                        attachedFile.absolutePath,
+                                                        BitmapFactory.Options().apply { inSampleSize = sample },
+                                                    )?.asImageBitmap()
+                                                }.getOrNull()
+                                            }
+                                        }
+                                        val bmp = thumbBmp
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp,
+                                                contentDescription = msg.text.ifBlank { "Attached image" },
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 120.dp, max = 230.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable { previewChatImageFile = attachedFile },
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(140.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                            }
+                                        }
+                                        if (msg.text.isNotBlank()) Spacer(Modifier.height(8.dp))
                                     } else {
                                         msg.attachmentLabel?.let { lbl ->
                                             Text("📎 $lbl", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
