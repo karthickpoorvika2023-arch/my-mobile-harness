@@ -12,7 +12,9 @@ import java.io.File
 import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,8 +54,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
@@ -69,13 +73,26 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -180,6 +197,8 @@ private data class SavedStandaloneChat(
     val updatedAt: Long,
     val messages: List<StandaloneMessage>,
     val isCustomTitle: Boolean = false,
+    val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
 )
 
 private fun formatChatTime(millis: Long): String =
@@ -270,6 +289,8 @@ private class StandaloneChatStore(context: Context) {
                     updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                     messages = msgs,
                     isCustomTitle = obj.optBoolean("isCustomTitle", false),
+                    isPinned = obj.optBoolean("isPinned", false),
+                    isArchived = obj.optBoolean("isArchived", false),
                 )
             }.sortedByDescending { it.updatedAt }
         }.getOrDefault(emptyList())
@@ -302,6 +323,8 @@ private class StandaloneChatStore(context: Context) {
                     .put("folder", chat.folder)
                     .put("updatedAt", chat.updatedAt)
                     .put("isCustomTitle", chat.isCustomTitle)
+                    .put("isPinned", chat.isPinned)
+                    .put("isArchived", chat.isArchived)
                     .put("messages", msgArr),
             )
         }
@@ -426,6 +449,17 @@ internal fun ChatGptScreen(
     var showMenuDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showHeaderOptionsMenu by remember { mutableStateOf(false) }
+    var showUploadedFilesDialog by remember { mutableStateOf(false) }
+    var showFindInChat by remember { mutableStateOf(false) }
+    var findInChatQuery by remember { mutableStateOf("") }
+    var drawerSearchOpen by remember { mutableStateOf(false) }
+    var drawerSearchQuery by remember { mutableStateOf("") }
+    var drawerSection by remember { mutableStateOf("all") } // "all" | "images" | "library" | "projects"
+    var showArchivedChats by remember { mutableStateOf(false) }
+    var thinkHarder by remember { mutableStateOf(false) }
+    var attachMenuOpen by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var bookmarkTargetMsgId by remember { mutableStateOf<String?>(null) }
     var pinTargetMsgId by remember { mutableStateOf<String?>(null) }
     var timingTargetMsg by remember { mutableStateOf<StandaloneMessage?>(null) }
@@ -452,34 +486,54 @@ internal fun ChatGptScreen(
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
-            val mime = context.contentResolver.getType(uri) ?: "image/*"
-            val ext = when {
-                mime.contains("png") -> "png"
-                mime.contains("webp") -> "webp"
-                mime.contains("gif") -> "gif"
-                else -> "jpg"
-            }
-            val safeName = (uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[^A-Za-z0-9._-]"), "_"))
-                ?.takeIf { it.isNotBlank() && it.contains('.') }
-                ?: "image_${System.currentTimeMillis()}.$ext"
-            val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
-            val dest = File(attachDir, safeName)
-            val copied = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                }
-                dest.isFile && dest.length() > 0L
-            }.getOrDefault(false)
-            if (copied) {
-                pendingAudioFile = dest
-                pendingAttachmentLabel = dest.name
-                pendingAttachmentMime = mime
-            } else {
-                Toast.makeText(context, "Could not attach file", Toast.LENGTH_SHORT).show()
-            }
+    fun attachPickedUri(uri: Uri, forceImage: Boolean = false) {
+        val rawMime = context.contentResolver.getType(uri).orEmpty()
+        val mime = if (forceImage && !rawMime.startsWith("image/")) "image/jpeg" else rawMime.ifBlank { "application/octet-stream" }
+        val ext = when {
+            mime.contains("png", true) -> "png"
+            mime.contains("webp", true) -> "webp"
+            mime.contains("gif", true) -> "gif"
+            mime.contains("mp4", true) -> "mp4"
+            mime.contains("pdf", true) -> "pdf"
+            mime.startsWith("image/") -> "jpg"
+            else -> "bin"
         }
+        val safeName = (uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            ?.takeIf { it.isNotBlank() && it.contains('.') }
+            ?: "file_${System.currentTimeMillis()}.$ext"
+        val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+        val dest = File(attachDir, safeName)
+        val copied = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            dest.isFile && dest.length() > 0L
+        }.getOrDefault(false)
+        if (copied) {
+            pendingAudioFile = dest
+            pendingAttachmentLabel = dest.name
+            pendingAttachmentMime = mime
+        } else {
+            Toast.makeText(context, "Could not attach file", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) attachPickedUri(uri)
+    }
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) attachPickedUri(uri)
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) attachPickedUri(uri, forceImage = true)
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (saved && uri != null) attachPickedUri(uri, forceImage = true)
     }
 
     val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -516,6 +570,8 @@ internal fun ChatGptScreen(
             updatedAt = System.currentTimeMillis(),
             messages = messages.toList(),
             isCustomTitle = existing?.isCustomTitle == true,
+            isPinned = existing?.isPinned == true,
+            isArchived = existing?.isArchived == true,
         )
         savedChats = (listOf(entry) + savedChats.filterNot { it.id == activeChatId }).sortedByDescending { it.updatedAt }
         store.saveChats(savedChats)
@@ -606,10 +662,15 @@ internal fun ChatGptScreen(
             persistCurrentChat()
         }
 
-        val runtimePrompt = if (guestAttachFile == null) {
-            text
+        val effectiveText = if (thinkHarder && text.isNotBlank()) {
+            "$text\n\n[Think carefully step-by-step and double-check details before answering.]"
         } else {
-            val requestText = text.ifBlank { "Please listen to or inspect the attached file and respond directly to the user's request." }
+            text
+        }
+        val runtimePrompt = if (guestAttachFile == null) {
+            effectiveText
+        } else {
+            val requestText = effectiveText.ifBlank { "Please listen to or inspect the attached file and respond directly to the user's request." }
             buildString {
                 appendLine(requestText)
                 appendLine()
@@ -1043,6 +1104,64 @@ internal fun ChatGptScreen(
         }
     }
 
+    // Uploaded files in current chat dialog
+    if (showUploadedFilesDialog) {
+        val attachedMessages = messages.filter { !it.attachmentLabel.isNullOrBlank() || !it.audioPath.isNullOrBlank() }
+        AlertDialog(
+            onDismissRequest = { showUploadedFilesDialog = false },
+            title = { Text("Uploaded files (${attachedMessages.size})") },
+            text = {
+                if (attachedMessages.isEmpty()) {
+                    Text(
+                        "No files uploaded in this chat yet.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(attachedMessages, key = { it.id }) { m ->
+                            val f = m.audioPath?.let { File(it) }?.takeIf { it.isFile }
+                            val sizeLabel = f?.let { "${(it.length() / 1024L).coerceAtLeast(1L)} KB" } ?: ""
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Default.AttachFile, null, Modifier.size(16.dp), tint = chatGptBlue)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            m.attachmentLabel ?: f?.name ?: "Attachment",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            listOfNotNull(sizeLabel.takeIf { it.isNotBlank() }, formatChatTime(m.timestampMillis)).joinToString(" · "),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showUploadedFilesDialog = false }) { Text(stringResource(R.string.action_close)) }
+            },
+        )
+    }
+
     // OpenAI API Key dialog
     if (showKeyDialog) {
         AlertDialog(
@@ -1196,36 +1315,174 @@ internal fun ChatGptScreen(
                 }
                 Surface(
                     shape = CircleShape,
-                    color = if (!isInTemporaryFolder) chatGptBlue.copy(alpha = 0.16f) else surfaceColor,
-                    modifier = Modifier.size(40.dp).clickable {
-                        if (messages.isEmpty()) {
-                            showMenuDialog = true
-                        } else {
-                            showSaveDialog = true
-                        }
-                    },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            if (!isInTemporaryFolder) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                            contentDescription = "Save to folder",
-                            tint = if (!isInTemporaryFolder) chatGptBlue else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
-                Surface(
-                    shape = CircleShape,
                     color = surfaceColor,
                     modifier = Modifier.size(40.dp).clickable { startNewChat() },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Outlined.ChatBubbleOutline,
-                            contentDescription = "New temporary chat",
+                            contentDescription = "New chat",
                             modifier = Modifier.size(19.dp),
                         )
                     }
+                }
+                Box {
+                    Surface(
+                        shape = CircleShape,
+                        color = surfaceColor,
+                        modifier = Modifier.size(40.dp).clickable { showHeaderOptionsMenu = true },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "Chat options",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    val currentSaved = savedChats.firstOrNull { it.id == activeChatId }
+                    val currentTitle = currentSaved?.title?.takeIf(String::isNotBlank) ?: headerLabel
+                    val isChatPinned = currentSaved?.isPinned == true
+                    val isChatArchived = currentSaved?.isArchived == true
+                    DropdownMenu(
+                        expanded = showHeaderOptionsMenu,
+                        onDismissRequest = { showHeaderOptionsMenu = false },
+                        shape = RoundedCornerShape(22.dp),
+                    ) {
+                        Text(
+                            text = currentTitle,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(min = 210.dp, max = 260.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Outlined.Share, null, Modifier.size(20.dp)) },
+                            text = { Text("Share", fontWeight = FontWeight.Medium) },
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                val transcript = messages.joinToString("\n\n") { m ->
+                                    val role = if (m.fromUser) "You" else activeAgentLabel
+                                    "$role:\n${m.text}"
+                                }.ifBlank { currentTitle }
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, currentTitle)
+                                    putExtra(Intent.EXTRA_TEXT, transcript)
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(sendIntent, "Share chat")) }
+                            },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(if (isChatPinned) Icons.Default.PushPin else Icons.Outlined.PushPin, null, Modifier.size(20.dp), tint = if (isChatPinned) chatGptBlue else MaterialTheme.colorScheme.onSurface) },
+                            text = { Text(if (isChatPinned) "Unpin" else "Pin", fontWeight = FontWeight.Medium) },
+                            enabled = messages.isNotEmpty() || currentSaved != null,
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                if (currentSaved == null && messages.isNotEmpty()) persistCurrentChat(activeChatFolder)
+                                val nextPin = !isChatPinned
+                                savedChats = savedChats.map {
+                                    if (it.id == activeChatId) it.copy(isPinned = nextPin) else it
+                                }
+                                store.saveChats(savedChats)
+                                Toast.makeText(context, if (nextPin) "Chat pinned" else "Chat unpinned", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(20.dp)) },
+                            trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp)) },
+                            text = { Text("Add to project", fontWeight = FontWeight.Medium) },
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                if (messages.isEmpty()) showMenuDialog = true else showSaveDialog = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.AttachFile, null, Modifier.size(20.dp)) },
+                            text = { Text("Uploaded files", fontWeight = FontWeight.Medium) },
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                showUploadedFilesDialog = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp)) },
+                            text = { Text("Find in chat", fontWeight = FontWeight.Medium) },
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                showFindInChat = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(20.dp)) },
+                            text = { Text("Rename", fontWeight = FontWeight.Medium) },
+                            enabled = currentSaved != null,
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                currentSaved?.let {
+                                    renameTargetChat = it
+                                    renameDraft = it.title
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(if (isChatArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive, null, Modifier.size(20.dp)) },
+                            text = { Text(if (isChatArchived) "Unarchive" else "Archive", fontWeight = FontWeight.Medium) },
+                            enabled = messages.isNotEmpty() || currentSaved != null,
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                if (currentSaved == null && messages.isNotEmpty()) persistCurrentChat(activeChatFolder)
+                                val nextArchived = !isChatArchived
+                                savedChats = savedChats.map {
+                                    if (it.id == activeChatId) it.copy(isArchived = nextArchived) else it
+                                }
+                                store.saveChats(savedChats)
+                                Toast.makeText(context, if (nextArchived) "Chat archived" else "Chat unarchived", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Outlined.Delete, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error) },
+                            text = { Text("Delete", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                showHeaderOptionsMenu = false
+                                savedChats = savedChats.filterNot { it.id == activeChatId }
+                                store.saveChats(savedChats)
+                                startNewChat()
+                                Toast.makeText(context, "Chat deleted", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Inline Find in chat bar
+        if (showFindInChat) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = findInChatQuery,
+                    onValueChange = { findInChatQuery = it },
+                    placeholder = { Text("Find in chat…", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = {
+                    findInChatQuery = ""
+                    showFindInChat = false
+                }) {
+                    Icon(Icons.Default.Close, contentDescription = "Close search")
                 }
             }
         }
@@ -1315,7 +1572,15 @@ internal fun ChatGptScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(messages, key = { it.id }) { msg ->
+            items(
+                items = messages.filter {
+                    val q = findInChatQuery.trim()
+                    !showFindInChat || q.isEmpty() ||
+                        it.text.contains(q, ignoreCase = true) ||
+                        it.attachmentLabel.orEmpty().contains(q, ignoreCase = true)
+                },
+                key = { it.id },
+            ) { msg ->
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = if (msg.fromUser) Alignment.End else Alignment.Start,
@@ -1609,11 +1874,127 @@ internal fun ChatGptScreen(
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(
-                        onClick = { imagePicker.launch("image/*") },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Attach image", modifier = Modifier.size(22.dp))
+                    Box {
+                        IconButton(
+                            onClick = { attachMenuOpen = true },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = "Attach or options",
+                                tint = if (thinkHarder) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = attachMenuOpen,
+                            onDismissRequest = { attachMenuOpen = false },
+                            shape = RoundedCornerShape(24.dp),
+                        ) {
+                            val badgeBg = MaterialTheme.colorScheme.surfaceVariant
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(badgeBg),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(18.dp))
+                                    }
+                                },
+                                text = { Text("Camera", fontWeight = FontWeight.Medium, fontSize = 15.sp, modifier = Modifier.padding(end = 16.dp)) },
+                                onClick = {
+                                    attachMenuOpen = false
+                                    runCatching {
+                                        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+                                        val f = File(dir, "cgpt_${System.currentTimeMillis()}.jpg")
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", f)
+                                        pendingCameraUri = uri
+                                        cameraLauncher.launch(uri)
+                                    }.onFailure {
+                                        pendingCameraUri = null
+                                        Toast.makeText(context, "Camera unavailable", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(badgeBg),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(18.dp))
+                                    }
+                                },
+                                text = { Text("Photos", fontWeight = FontWeight.Medium, fontSize = 15.sp) },
+                                onClick = {
+                                    attachMenuOpen = false
+                                    runCatching {
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                        )
+                                    }.onFailure {
+                                        imagePicker.launch("image/*")
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(badgeBg),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Default.AttachFile, null, Modifier.size(18.dp))
+                                    }
+                                },
+                                text = { Text("Files", fontWeight = FontWeight.Medium, fontSize = 15.sp) },
+                                onClick = {
+                                    attachMenuOpen = false
+                                    runCatching {
+                                        filePicker.launch(arrayOf("*/*"))
+                                    }.onFailure {
+                                        imagePicker.launch("*/*")
+                                    }
+                                },
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(if (thinkHarder) chatGptBlue.copy(alpha = 0.14f) else badgeBg),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Speed,
+                                            null,
+                                            Modifier.size(18.dp),
+                                            tint = if (thinkHarder) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                },
+                                text = {
+                                    Text(
+                                        "Think harder",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp,
+                                        color = if (thinkHarder) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (thinkHarder) {
+                                        Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = chatGptBlue)
+                                    }
+                                },
+                                onClick = {
+                                    thinkHarder = !thinkHarder
+                                    attachMenuOpen = false
+                                    Toast.makeText(
+                                        context,
+                                        if (thinkHarder) "Think harder enabled" else "Think harder off",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 8.dp),
@@ -1748,31 +2129,50 @@ internal fun ChatGptScreen(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Drawer Header
+                    // ChatGPT-style Drawer Header: Title + Search + Theme
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            activeAgentLabel,
-                            fontSize = 18.sp,
+                            if (standaloneAgent == AgentKind.CHATGPT) "ChatGPT" else activeAgentLabel,
+                            fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(start = 4.dp),
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(
-                                if (isDark) Icons.Default.DarkMode else Icons.Default.LightMode,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Switch(checked = isDark, onCheckedChange = { onToggleTheme() })
+                            Surface(
+                                shape = CircleShape,
+                                color = cardBg,
+                                modifier = Modifier.size(36.dp).clickable {
+                                    drawerSearchOpen = !drawerSearchOpen
+                                    if (!drawerSearchOpen) drawerSearchQuery = ""
+                                },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Search, contentDescription = "Search chats", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = cardBg,
+                                modifier = Modifier.size(36.dp).clickable { onToggleTheme() },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        if (isDark) Icons.Default.DarkMode else Icons.Default.LightMode,
+                                        contentDescription = "Toggle theme",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { showMenuDialog = false },
                                 modifier = Modifier.size(32.dp),
@@ -1782,104 +2182,231 @@ internal fun ChatGptScreen(
                         }
                     }
 
-                    // New chat + Clear Temp
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = {
-                                startNewChat()
-                                showMenuDialog = false
-                            },
-                            modifier = Modifier.weight(1f),
+                    if (drawerSearchOpen) {
+                        OutlinedTextField(
+                            value = drawerSearchQuery,
+                            onValueChange = { drawerSearchQuery = it },
+                            placeholder = { Text("Search chats…", fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
+                            singleLine = true,
                             shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    // Clean ChatGPT-style Navigation Rows (Images, Library, Projects, All Chats)
+                    @Composable
+                    fun DrawerNavItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) activeCardBg else Color.Transparent,
+                            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
                         ) {
-                            Icon(Icons.Default.Add, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("New chat", maxLines = 1, fontSize = 13.sp)
-                        }
-                        if (tempCount > 0) {
-                            OutlinedButton(
-                                onClick = {
-                                    savedChats = savedChats.filterNot { it.folder.equals(TEMPORARY_FOLDER, ignoreCase = true) }
-                                    store.saveChats(savedChats)
-                                    if (activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)) {
-                                        messages.clear()
-                                        val nextId = UUID.randomUUID().toString()
-                                        activeChatId = nextId
-                                        store.saveActiveChatId(null)
-                                    }
-                                    Toast.makeText(context, "Temporary chats cleared", Toast.LENGTH_SHORT).show()
-                                },
-                                shape = RoundedCornerShape(14.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text("Clear Temp", maxLines = 1, fontSize = 12.sp)
+                                Icon(
+                                    icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = if (selected) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    label,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) chatGptBlue else MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         }
                     }
 
-                    // Filter tabs: All | Temporary | Gallery / Folders
-                    val displayFolders = (folders + GALLERY_FOLDER).map { cleanFolderDisplayName(it) }.distinctBy { it.lowercase() }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilterChip(
-                            selected = folderFilter == null,
-                            onClick = { folderFilter = null },
-                            label = { Text("All (${savedChats.size})", fontSize = 11.sp) },
-                        )
-                        displayFolders.forEach { folder ->
-                            val count = savedChats.count { it.folder.equals(folder, ignoreCase = true) }
+                    DrawerNavItem(
+                        icon = Icons.Outlined.PhotoLibrary,
+                        label = "Images",
+                        selected = drawerSection == "images",
+                        onClick = { drawerSection = if (drawerSection == "images") "all" else "images"; folderFilter = null },
+                    )
+                    DrawerNavItem(
+                        icon = Icons.Outlined.CollectionsBookmark,
+                        label = "Library",
+                        selected = drawerSection == "library",
+                        onClick = { drawerSection = if (drawerSection == "library") "all" else "library"; folderFilter = null },
+                    )
+                    DrawerNavItem(
+                        icon = Icons.Outlined.Folder,
+                        label = "Projects",
+                        selected = drawerSection == "projects",
+                        onClick = { drawerSection = if (drawerSection == "projects") "all" else "projects" },
+                    )
+
+                    // Folder chips when browsing Projects
+                    if (drawerSection == "projects") {
+                        val displayFolders = (folders + GALLERY_FOLDER).map { cleanFolderDisplayName(it) }.distinctBy { it.lowercase() }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             FilterChip(
-                                selected = folderFilter.equals(folder, ignoreCase = true),
-                                onClick = {
-                                    folderFilter = if (folderFilter.equals(folder, ignoreCase = true)) null else folder
-                                },
-                                leadingIcon = { Icon(Icons.Default.Folder, null, Modifier.size(14.dp)) },
-                                label = { Text("$folder ($count)", fontSize = 11.sp) },
+                                selected = folderFilter == null,
+                                onClick = { folderFilter = null },
+                                label = { Text("All (${savedChats.size})", fontSize = 11.sp) },
+                            )
+                            displayFolders.forEach { folder ->
+                                val count = savedChats.count { it.folder.equals(folder, ignoreCase = true) }
+                                FilterChip(
+                                    selected = folderFilter.equals(folder, ignoreCase = true),
+                                    onClick = { folderFilter = if (folderFilter.equals(folder, ignoreCase = true)) null else folder },
+                                    leadingIcon = { Icon(Icons.Default.Folder, null, Modifier.size(14.dp)) },
+                                    label = { Text("$folder ($count)", fontSize = 11.sp) },
+                                )
+                            }
+                            FilterChip(
+                                selected = false,
+                                onClick = { showCreateFolderRow = !showCreateFolderRow },
+                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(14.dp)) },
+                                label = { Text("New", fontSize = 11.sp) },
                             )
                         }
-                        FilterChip(
-                            selected = false,
-                            onClick = { showCreateFolderRow = !showCreateFolderRow },
-                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(14.dp)) },
-                            label = { Text("New", fontSize = 11.sp) },
-                        )
+                        if (showCreateFolderRow) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = newFolderDraft,
+                                    onValueChange = { newFolderDraft = it },
+                                    placeholder = { Text("New folder name", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    enabled = newFolderDraft.isNotBlank(),
+                                    onClick = {
+                                        val clean = cleanFolderDisplayName(newFolderDraft)
+                                        if (folders.none { it.equals(clean, ignoreCase = true) }) {
+                                            folders = folders + clean
+                                            store.saveFolders(folders)
+                                        }
+                                        newFolderDraft = ""
+                                        showCreateFolderRow = false
+                                    },
+                                ) { Text("Add") }
+                            }
+                        }
                     }
 
-                    if (showCreateFolderRow) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedTextField(
-                                value = newFolderDraft,
-                                onValueChange = { newFolderDraft = it },
-                                placeholder = { Text("New folder name", fontSize = 12.sp) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                enabled = newFolderDraft.isNotBlank(),
-                                onClick = {
-                                    val clean = cleanFolderDisplayName(newFolderDraft)
-                                    if (folders.none { it.equals(clean, ignoreCase = true) }) {
-                                        folders = folders + clean
-                                        store.saveFolders(folders)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                    // Filtered chats grouped into Pinned / Chats / Archived
+                    val q = drawerSearchQuery.trim()
+                    val filteredAll = savedChats.filter { chat ->
+                        val matchesQuery = q.isEmpty() ||
+                            chat.title.contains(q, ignoreCase = true) ||
+                            chat.messages.any { it.text.contains(q, ignoreCase = true) }
+                        val matchesSection = when (drawerSection) {
+                            "images" -> chat.folder.equals(GALLERY_FOLDER, ignoreCase = true) ||
+                                chat.messages.any { m ->
+                                    val lbl = m.attachmentLabel.orEmpty().lowercase(Locale.US)
+                                    lbl.endsWith(".jpg") || lbl.endsWith(".jpeg") || lbl.endsWith(".png") || lbl.endsWith(".webp") || lbl.endsWith(".gif")
+                                }
+                            "library" -> !chat.folder.equals(TEMPORARY_FOLDER, ignoreCase = true) ||
+                                chat.messages.any { it.isBookmarked || it.isPinned }
+                            "projects" -> folderFilter == null || chat.folder.equals(folderFilter, ignoreCase = true)
+                            else -> true
+                        }
+                        matchesQuery && matchesSection
+                    }
+                    val pinnedChats = filteredAll.filter { it.isPinned && !it.isArchived }
+                    val regularChats = filteredAll.filter { !it.isPinned && !it.isArchived }
+                    val archivedChats = filteredAll.filter { it.isArchived }
+
+                    @Composable
+                    fun DrawerChatRow(saved: SavedStandaloneChat) {
+                        val isCurrent = saved.id == activeChatId
+                        val cleanFolder = cleanFolderDisplayName(saved.folder)
+                        val isTemp = cleanFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) activeCardBg else Color.Transparent,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                messages.clear()
+                                messages.addAll(saved.messages)
+                                activeChatId = saved.id
+                                activeChatFolder = cleanFolder
+                                store.saveActiveChatId(saved.id)
+                                showMenuDialog = false
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            saved.title,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isCurrent) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(chatGptBlue),
+                                            )
+                                        }
                                     }
-                                    newFolderDraft = ""
-                                    showCreateFolderRow = false
-                                },
-                            ) { Text("Add") }
+                                    if (drawerSection == "projects" || !isTemp) {
+                                        Text(
+                                            "$cleanFolder · ${formatChatTime(saved.updatedAt)}",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        renameTargetChat = saved
+                                        renameDraft = saved.title
+                                    },
+                                    modifier = Modifier.size(26.dp),
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Rename", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        savedChats = savedChats.map {
+                                            if (it.id == saved.id) it.copy(isPinned = !it.isPinned) else it
+                                        }
+                                        store.saveChats(savedChats)
+                                    },
+                                    modifier = Modifier.size(26.dp),
+                                ) {
+                                    Icon(
+                                        if (saved.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                                        contentDescription = "Pin",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (saved.isPinned) chatGptBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    val visibleChats = savedChats.filter {
-                        folderFilter == null || it.folder.equals(folderFilter, ignoreCase = true)
-                    }
-                    if (visibleChats.isEmpty()) {
+                    if (pinnedChats.isEmpty() && regularChats.isEmpty() && archivedChats.isEmpty()) {
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Text(
-                                "No chats in this folder yet.",
+                                "No chats found.",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1887,117 +2414,119 @@ internal fun ChatGptScreen(
                     } else {
                         LazyColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            items(visibleChats, key = { it.id }) { saved ->
-                                val isCurrent = saved.id == activeChatId
-                                val cleanFolder = cleanFolderDisplayName(saved.folder)
-                                val isTemp = cleanFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isCurrent) activeCardBg else cardBg,
-                                    border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        messages.clear()
-                                        messages.addAll(saved.messages)
-                                        activeChatId = saved.id
-                                        activeChatFolder = cleanFolder
-                                        store.saveActiveChatId(saved.id)
-                                        showMenuDialog = false
-                                    },
-                                ) {
+                            if (pinnedChats.isNotEmpty()) {
+                                item(key = "hdr_pinned") {
+                                    Text(
+                                        "Pinned",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 4.dp),
+                                    )
+                                }
+                                items(pinnedChats, key = { "pin_${it.id}" }) { saved ->
+                                    DrawerChatRow(saved)
+                                }
+                            }
+                            if (regularChats.isNotEmpty()) {
+                                item(key = "hdr_chats") {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Chats",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (tempCount > 0) {
                                             Text(
-                                                saved.title,
-                                                fontSize = 13.sp,
-                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                            Spacer(Modifier.height(2.dp))
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = if (isTemp) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                                ) {
-                                                    Text(
-                                                        cleanFolder,
-                                                        fontSize = 10.sp,
-                                                        color = if (isTemp) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                                                        fontWeight = FontWeight.Medium,
-                                                        maxLines = 1,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                                    )
-                                                }
-                                                Text(
-                                                    formatChatTime(saved.updatedAt),
-                                                    fontSize = 10.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
-                                        // Rename button
-                                        IconButton(
-                                            onClick = {
-                                                renameTargetChat = saved
-                                                renameDraft = saved.title
-                                            },
-                                            modifier = Modifier.size(30.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Edit,
-                                                contentDescription = "Rename",
-                                                modifier = Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        // Save / Move to folder button
-                                        IconButton(
-                                            onClick = {
-                                                moveFolderTargetChat = saved
-                                                moveFolderDraft = ""
-                                            },
-                                            modifier = Modifier.size(30.dp),
-                                        ) {
-                                            Icon(
-                                                if (isTemp) Icons.Default.Download else Icons.Default.Folder,
-                                                contentDescription = "Save to folder",
-                                                modifier = Modifier.size(16.dp),
-                                                tint = if (isTemp) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        // Delete button
-                                        IconButton(
-                                            onClick = {
-                                                savedChats = savedChats.filterNot { it.id == saved.id }
-                                                store.saveChats(savedChats)
-                                                if (activeChatId == saved.id) {
-                                                    messages.clear()
-                                                    activeChatId = UUID.randomUUID().toString()
-                                                    activeChatFolder = TEMPORARY_FOLDER
-                                                    store.saveActiveChatId(null)
-                                                }
-                                            },
-                                            modifier = Modifier.size(30.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = "Delete",
-                                                modifier = Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                "Clear Temp",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.clickable {
+                                                    savedChats = savedChats.filterNot { it.folder.equals(TEMPORARY_FOLDER, ignoreCase = true) }
+                                                    store.saveChats(savedChats)
+                                                    if (activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)) startNewChat()
+                                                    Toast.makeText(context, "Temporary chats cleared", Toast.LENGTH_SHORT).show()
+                                                },
                                             )
                                         }
                                     }
                                 }
+                                items(regularChats, key = { it.id }) { saved ->
+                                    DrawerChatRow(saved)
+                                }
+                            }
+                            if (archivedChats.isNotEmpty()) {
+                                item(key = "hdr_archived") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showArchivedChats = !showArchivedChats }
+                                            .padding(start = 10.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "Archived (${archivedChats.size})",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Icon(
+                                            if (showArchivedChats) Icons.Default.Close else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            null,
+                                            Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (showArchivedChats) {
+                                    items(archivedChats, key = { "arch_${it.id}" }) { saved ->
+                                        DrawerChatRow(saved)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom ChatGPT-style footer bar: rounded blue "Chat" pill + avatar circle
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = {
+                                startNewChat()
+                                showMenuDialog = false
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = chatGptBlue,
+                                contentColor = Color.White,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Chat", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFD93025),
+                            modifier = Modifier.size(40.dp).clickable {
+                                showMenuDialog = false
+                                showModelMenu = true
+                            },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("MH", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         }
                     }
