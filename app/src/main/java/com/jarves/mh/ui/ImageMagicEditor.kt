@@ -157,6 +157,89 @@ data class ImageGenerativeEditRequest(
 /** Optional handler provided by ChatGPT / chat screens to receive AI inpainting/replace requests. */
 val LocalImageGenerativeEditHandler = compositionLocalOf<((ImageGenerativeEditRequest) -> Unit)?>(defaultFactory = { null })
 
+/** Shared helper to download direct image URLs or resolve og:image/twitter:image from Pinterest/Behance/web links. */
+internal fun downloadSharedImageUrl(context: Context, rawUrl: String): Triple<File, ImageBitmap, String>? {
+    val dir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+    fun fetchBytes(urlStr: String, maxBytes: Long = 15L * 1024L * 1024L): Pair<String, ByteArray>? {
+        var current = urlStr
+        repeat(5) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location") ?: return null
+                    current = if (loc.startsWith("http", true)) loc else URL(URL(current), loc).toString()
+                    return@repeat
+                }
+                if (code !in 200..299) return null
+                val cType = conn.contentType.orEmpty().lowercase()
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0L
+                conn.inputStream.buffered().use { input ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) return null
+                        out.write(buf, 0, n)
+                    }
+                }
+                return cType to out.toByteArray()
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return null
+    }
+
+    val fetched = fetchBytes(rawUrl) ?: return null
+    val (cType, bytes) = fetched
+    if (cType.startsWith("image/")) {
+        val ext = when {
+            cType.contains("png") -> "png"
+            cType.contains("webp") -> "webp"
+            else -> "jpg"
+        }
+        val dest = File(dir, "ref_share_${System.currentTimeMillis()}.$ext")
+        dest.writeBytes(bytes)
+        val bmp = BitmapFactory.decodeFile(dest.absolutePath)
+        return if (bmp != null) Triple(dest, bmp.asImageBitmap(), rawUrl) else {
+            dest.delete()
+            null
+        }
+    }
+    val html = bytes.toString(Charsets.UTF_8)
+    val metaRegex = Regex(
+        """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
+        RegexOption.IGNORE_CASE,
+    )
+    val altMetaRegex = Regex(
+        """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
+        RegexOption.IGNORE_CASE,
+    )
+    val rawImgUrl = (metaRegex.find(html)?.groupValues?.getOrNull(1)
+        ?: altMetaRegex.find(html)?.groupValues?.getOrNull(1))
+        ?.replace("&amp;", "&")
+        ?.trim()
+        ?.takeIf { it.startsWith("http", ignoreCase = true) }
+        ?: return null
+    val imgBytes = fetchBytes(rawImgUrl)?.second ?: return null
+    val ext = if (rawImgUrl.contains(".png", true)) "png" else if (rawImgUrl.contains(".webp", true)) "webp" else "jpg"
+    val dest = File(dir, "ref_share_${System.currentTimeMillis()}.$ext")
+    dest.writeBytes(imgBytes)
+    val bmp = BitmapFactory.decodeFile(dest.absolutePath)
+    return if (bmp != null) Triple(dest, bmp.asImageBitmap(), rawUrl) else {
+        dest.delete()
+        null
+    }
+}
+
 /** Routes incoming Android shares (Pinterest / gallery) directly into the open Magic Image Editor instead of showing the global share chooser. */
 internal object ImageMagicShareBridge {
     @Volatile
@@ -290,9 +373,10 @@ internal fun objectSelectBox(
     val boxH = bottom - top + 1
     if (boxW < 4 || boxH < 4) return out
 
-    // 1) Collect representative background colors from a 2px perimeter ring of the box.
-    val stepX = max(1, boxW / 16)
-    val stepY = max(1, boxH / 16)
+    // 1) Collect background swatches from the 2px outer ring of the dragged box
+    //    AND foreground swatches from the center 32%x32% region of the box (GrabCut-inspired).
+    val stepX = max(1, boxW / 14)
+    val stepY = max(1, boxH / 14)
     val borderColors = ArrayList<Int>(96)
     for (ring in 0..1) {
         val t = (top + ring).coerceAtMost(bottom)
@@ -313,16 +397,35 @@ internal fun objectSelectBox(
         }
     }
 
-    // Quantize down to at most ~24 distinct background swatches for fast & clean scoring.
-    val bgSwatches = ArrayList<Int>(24)
-    for (c in borderColors) {
-        if (bgSwatches.size >= 24) break
-        if (bgSwatches.none { colorDistance(c, it) < 22f }) {
-            bgSwatches += c
+    fun quantize(colors: List<Int>, maxSwatches: Int, minDist: Float): ArrayList<Int> {
+        val swatches = ArrayList<Int>(maxSwatches)
+        for (c in colors) {
+            if (swatches.size >= maxSwatches) break
+            if (swatches.none { colorDistance(c, it) < minDist }) swatches += c
         }
+        return swatches
     }
 
-    // Estimate background variance so noisy tables don't spill speckles.
+    var bgSwatches = quantize(borderColors, 24, 20f)
+    val centerColors = ArrayList<Int>(96)
+    val cTop = top + (boxH * 0.34f).roundToInt()
+    val cBottom = top + (boxH * 0.66f).roundToInt()
+    val cLeft = left + (boxW * 0.34f).roundToInt()
+    val cRight = left + (boxW * 0.66f).roundToInt()
+    val cStepX = max(1, (cRight - cLeft) / 8)
+    val cStepY = max(1, (cBottom - cTop) / 8)
+    var cySample = cTop
+    while (cySample <= cBottom) {
+        var cxSample = cLeft
+        while (cxSample <= cRight) {
+            centerColors += grid.pixels[cySample * w + cxSample]
+            cxSample += cStepX
+        }
+        cySample += cStepY
+    }
+    var fgSwatches = quantize(centerColors, 24, 18f)
+
+    // Estimate background variance so uniform wood/table grain never leaks speckles.
     val spreads = FloatArray(bgSwatches.size)
     for (i in bgSwatches.indices) {
         var nearest = Float.MAX_VALUE
@@ -335,49 +438,65 @@ internal fun objectSelectBox(
     }
     spreads.sort()
     val medianSpread = if (spreads.isEmpty()) 0f else spreads[spreads.size / 2]
-    val threshold = (medianSpread * 1.35f + 26f).coerceIn(32f, 76f)
+    val bgOnlyThreshold = (medianSpread * 1.25f + 22f).coerceIn(28f, 68f)
 
-    // 2) Initial foreground mask inside local box coordinates [0..boxW-1, 0..boxH-1].
+    // 2) Two-pass GrabCut-style color scoring strictly following the object silhouette.
     val localSize = boxW * boxH
     var fg = BooleanArray(localSize)
-    var rawCount = 0
-    for (ly in 0 until boxH) {
-        val imgRow = (top + ly) * w + left
-        val lRow = ly * boxW
-        for (lx in 0 until boxW) {
-            val c = grid.pixels[imgRow + lx]
-            var minDist = Float.MAX_VALUE
-            for (i in bgSwatches.indices) {
-                val d = colorDistance(c, bgSwatches[i])
-                if (d < minDist) {
-                    minDist = d
-                    if (minDist < threshold) break
+    val edgeMarginX = max(1, (boxW * 0.03f).roundToInt())
+    val edgeMarginY = max(1, (boxH * 0.03f).roundToInt())
+
+    fun scorePass(fgWeight: Float, bias: Float): Int {
+        var count = 0
+        for (ly in 0 until boxH) {
+            val imgRow = (top + ly) * w + left
+            val lRow = ly * boxW
+            val nearBorder = ly < edgeMarginY || ly >= boxH - edgeMarginY
+            for (lx in 0 until boxW) {
+                val c = grid.pixels[imgRow + lx]
+                var dBg = Float.MAX_VALUE
+                for (i in bgSwatches.indices) {
+                    val d = colorDistance(c, bgSwatches[i])
+                    if (d < dBg) dBg = d
                 }
-            }
-            if (minDist >= threshold) {
-                fg[lRow + lx] = true
-                rawCount++
-            }
-        }
-    }
-
-    if (rawCount < localSize * 0.05f) {
-        // Fallback: neat tight ellipse inside the user-drawn box.
-        val cx = (left + right) / 2f
-        val cy = (top + bottom) / 2f
-        val rx = max(1f, boxW * 0.44f)
-        val ry = max(1f, boxH * 0.44f)
-        for (y in top..bottom) {
-            val dy = (y - cy) / ry
-            for (x in left..right) {
-                val dx = (x - cx) / rx
-                if (dx * dx + dy * dy <= 1f) out[y * w + x] = true
+                var dFg = Float.MAX_VALUE
+                for (i in fgSwatches.indices) {
+                    val d = colorDistance(c, fgSwatches[i])
+                    if (d < dFg) dFg = d
+                }
+                val edgePenalty = if (nearBorder || lx < edgeMarginX || lx >= boxW - edgeMarginX) 10f else 0f
+                val isForeground = (dBg - dFg * fgWeight - edgePenalty) > bias || dBg > bgOnlyThreshold * 1.45f
+                fg[lRow + lx] = isForeground
+                if (isForeground) count++
             }
         }
-        return out
+        return count
     }
 
-    // 3) Morphological closing (dilate 2px, erode 2px) to bridge edge gaps cleanly.
+    scorePass(fgWeight = 0.85f, bias = 6f)
+
+    // Refine foreground/background swatches once from the initial contour for tight shape lock.
+    val refinedFg = ArrayList<Int>(160)
+    val refinedBg = ArrayList<Int>(160)
+    val rStepY = max(1, boxH / 16)
+    val rStepX = max(1, boxW / 16)
+    var ry = 0
+    while (ry < boxH) {
+        var rx = 0
+        while (rx < boxW) {
+            val px = grid.pixels[(top + ry) * w + (left + rx)]
+            if (fg[ry * boxW + rx]) refinedFg += px else refinedBg += px
+            rx += rStepX
+        }
+        ry += rStepY
+    }
+    if (refinedFg.size >= 8 && refinedBg.size >= 8) {
+        fgSwatches = quantize(refinedFg, 28, 16f)
+        bgSwatches = quantize(refinedBg, 28, 18f)
+        scorePass(fgWeight = 0.92f, bias = 4f)
+    }
+
+    // 3) Tight 1px morphological closing (preserves crisp exact curves of buns, lettuce, bowls, wedges).
     fun dilate(src: BooleanArray): BooleanArray {
         val dst = BooleanArray(localSize)
         for (ly in 0 until boxH) {
@@ -426,7 +545,7 @@ internal fun objectSelectBox(
         return dst
     }
 
-    fg = erode(erode(dilate(dilate(fg))))
+    fg = erode(dilate(fg))
 
     // 4) Connected-component cleanup: keep largest object + major connected parts only (zero stray dots).
     val labels = IntArray(localSize)
@@ -546,16 +665,12 @@ internal fun objectSelectBox(
             }
         }
     }
-    if (finalCount < localSize * 0.05f) {
-        val cx = (left + right) / 2f
-        val cy = (top + bottom) / 2f
-        val rx = max(1f, boxW * 0.44f)
-        val ry = max(1f, boxH * 0.44f)
-        for (y in top..bottom) {
-            val dy = (y - cy) / ry
-            for (x in left..right) {
-                val dx = (x - cx) / rx
-                if (dx * dx + dy * dy <= 1f) out[y * w + x] = true
+    if (finalCount < localSize * 0.02f) {
+        // No big fake oval fallback: fall back to the sharpest contrasting pixels inside the box.
+        for (ly in 0 until boxH) {
+            val lRow = ly * boxW
+            for (lx in 0 until boxW) {
+                if (fg[lRow + lx]) out[(top + ly) * w + (left + lx)] = true
             }
         }
     }
@@ -764,90 +879,6 @@ internal fun MagicFullscreenImageViewer(
         }.getOrNull()
     }
 
-    fun downloadImageUrlToRef(rawUrl: String): Triple<File, ImageBitmap, String>? {
-        val dir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
-        fun fetchBytes(urlStr: String, maxBytes: Long = 15L * 1024L * 1024L): Pair<String, ByteArray>? {
-            var current = urlStr
-            repeat(5) {
-                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 15_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
-                }
-                try {
-                    val code = conn.responseCode
-                    if (code in 300..399) {
-                        val loc = conn.getHeaderField("Location") ?: return null
-                        current = if (loc.startsWith("http", true)) loc else URL(URL(current), loc).toString()
-                        return@repeat
-                    }
-                    if (code !in 200..299) return null
-                    val cType = conn.contentType.orEmpty().lowercase()
-                    val out = java.io.ByteArrayOutputStream()
-                    var total = 0L
-                    conn.inputStream.buffered().use { input ->
-                        val buf = ByteArray(8192)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            total += n
-                            if (total > maxBytes) return null
-                            out.write(buf, 0, n)
-                        }
-                    }
-                    return cType to out.toByteArray()
-                } finally {
-                    conn.disconnect()
-                }
-            }
-            return null
-        }
-
-        val fetched = fetchBytes(rawUrl) ?: return null
-        val (cType, bytes) = fetched
-        // Direct image URL
-        if (cType.startsWith("image/")) {
-            val ext = when {
-                cType.contains("png") -> "png"
-                cType.contains("webp") -> "webp"
-                else -> "jpg"
-            }
-            val dest = File(dir, "ref_share_${System.currentTimeMillis()}.$ext")
-            dest.writeBytes(bytes)
-            val bmp = BitmapFactory.decodeFile(dest.absolutePath)
-            return if (bmp != null) Triple(dest, bmp.asImageBitmap(), rawUrl) else {
-                dest.delete()
-                null
-            }
-        }
-        // HTML page (e.g. Pinterest pin.it / Behance link) -> extract og:image or twitter:image
-        val html = bytes.toString(Charsets.UTF_8)
-        val metaRegex = Regex(
-            """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE,
-        )
-        val altMetaRegex = Regex(
-            """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
-            RegexOption.IGNORE_CASE,
-        )
-        val rawImgUrl = (metaRegex.find(html)?.groupValues?.getOrNull(1)
-            ?: altMetaRegex.find(html)?.groupValues?.getOrNull(1))
-            ?.replace("&amp;", "&")
-            ?.trim()
-            ?.takeIf { it.startsWith("http", ignoreCase = true) }
-            ?: return null
-        val imgBytes = fetchBytes(rawImgUrl)?.second ?: return null
-        val ext = if (rawImgUrl.contains(".png", true)) "png" else if (rawImgUrl.contains(".webp", true)) "webp" else "jpg"
-        val dest = File(dir, "ref_share_${System.currentTimeMillis()}.$ext")
-        dest.writeBytes(imgBytes)
-        val bmp = BitmapFactory.decodeFile(dest.absolutePath)
-        return if (bmp != null) Triple(dest, bmp.asImageBitmap(), rawUrl) else {
-            dest.delete()
-            null
-        }
-    }
-
     val receiveContentListener = remember(context) {
         ReceiveContentListener { transferableContent ->
             val hasMedia = transferableContent.hasMediaType(MediaType.Image) ||
@@ -880,13 +911,14 @@ internal fun MagicFullscreenImageViewer(
     DisposableEffect(context) {
         val handler: (List<Uri>, String?) -> Unit = { uris, sharedText ->
             scope.launch {
+                Toast.makeText(context, "Loading shared image…", Toast.LENGTH_SHORT).show()
                 val loaded = withContext(Dispatchers.IO) {
                     val fromUri = uris.firstNotNullOfOrNull { copyUriToRefSync(it, prefix = "ref_share_") }
                     if (fromUri != null) return@withContext fromUri
                     val urlMatch = sharedText?.let {
                         Regex("""https?://\S+""").find(it)?.value?.trimEnd('.', ',', ')', ']')
                     } ?: return@withContext null
-                    runCatching { downloadImageUrlToRef(urlMatch) }.getOrNull()
+                    runCatching { downloadSharedImageUrl(context, urlMatch) }.getOrNull()
                 }
                 if (loaded != null) {
                     refImageFile = loaded.first

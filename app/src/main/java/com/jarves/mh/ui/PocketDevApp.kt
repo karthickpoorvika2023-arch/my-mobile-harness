@@ -367,7 +367,24 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
     }
     BackupRestartEffect()
     state.pendingShareChoice?.let { choice ->
+        val shareCtx = LocalContext.current
         var chosenAgent by remember(choice) { mutableStateOf(state.agentKind) }
+        var showChatPicker by remember(choice) { mutableStateOf(false) }
+        val standaloneChatsForShare = remember(choice, showChatPicker) {
+            if (!showChatPicker) emptyList()
+            else runCatching {
+                val raw = shareCtx.getSharedPreferences("standalone_chatgpt_chats", Context.MODE_PRIVATE)
+                    .getString("saved_chats_json", null) ?: return@runCatching emptyList()
+                val arr = org.json.JSONArray(raw)
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val id = o.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    val title = o.optString("title").ifBlank { "Chat" }
+                    val updatedAt = o.optLong("updatedAt", 0L)
+                    Triple(id, title, updatedAt)
+                }.sortedByDescending { it.third }
+            }.getOrDefault(emptyList())
+        }
         AlertDialog(
             onDismissRequest = viewModel::dismissPendingShare,
             title = { Text("Where should this go?") },
@@ -418,10 +435,47 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                         }
                     }
                     Button(
-                        onClick = { viewModel.routePendingShareToChatGpt(chosenAgent) },
+                        onClick = {
+                            if (showChatPicker) {
+                                viewModel.routePendingShareToChatGpt(chosenAgent, null)
+                            } else {
+                                showChatPicker = true
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Open in ChatGPT tab (Normal chat)")
+                        Text(if (showChatPicker) "Open in current / latest chat" else "Open in ChatGPT tab (Normal chat)")
+                    }
+                    if (showChatPicker && standaloneChatsForShare.isNotEmpty()) {
+                        Text("Pick a saved chat:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(standaloneChatsForShare, key = { it.first }) { (chatId, chatTitle, _) ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        viewModel.routePendingShareToChatGpt(chosenAgent, chatId)
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Default.Chat, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            chatTitle,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (state.projects.isNotEmpty()) {
                         Text("Or choose a project:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

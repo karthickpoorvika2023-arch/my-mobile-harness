@@ -6263,13 +6263,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         openProject(project)
     }
 
-    fun routePendingShareToChatGpt(chosenAgent: AgentKind?) {
+    fun routePendingShareToChatGpt(chosenAgent: AgentKind?, targetChatId: String? = null) {
         val choice = _state.value.pendingShareChoice ?: return
         val app = getApplication<Application>()
-        if (chosenAgent != null) {
-            app.getSharedPreferences("standalone_chatgpt_chats", android.content.Context.MODE_PRIVATE)
-                .edit().putString("selected_agent", chosenAgent.name).apply()
-        }
+        val cgptPrefs = app.getSharedPreferences("standalone_chatgpt_chats", android.content.Context.MODE_PRIVATE)
+        cgptPrefs.edit().apply {
+            if (chosenAgent != null) putString("selected_agent", chosenAgent.name)
+            if (!targetChatId.isNullOrBlank()) putString("active_chat_id", targetChatId)
+        }.apply()
         val attachDir = File(app.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
         val copiedFiles = stagedSharedFiles.mapNotNull { staged ->
             runCatching {

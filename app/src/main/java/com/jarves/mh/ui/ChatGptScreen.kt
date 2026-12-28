@@ -614,6 +614,18 @@ internal fun ChatGptScreen(
         val incomingFile = pendingIncomingFilePath?.let { File(it) }?.takeIf { it.isFile }
         if (!incoming.isNullOrBlank() || incomingFile != null) {
             standaloneAgent = store.loadAgent(activeAgent)
+            val savedTargetId = store.loadActiveChatId()
+            if (savedTargetId != null && savedTargetId != activeChatId) {
+                val refreshedChats = store.loadChats()
+                savedChats = refreshedChats
+                val targetChat = refreshedChats.firstOrNull { it.id == savedTargetId }
+                if (targetChat != null) {
+                    messages.clear()
+                    messages.addAll(targetChat.messages)
+                    activeChatId = targetChat.id
+                    activeChatFolder = cleanFolderDisplayName(targetChat.folder)
+                }
+            }
             if (!incoming.isNullOrBlank()) {
                 promptDraft = if (promptDraft.isBlank()) incoming else "$promptDraft\n$incoming"
             }
@@ -621,6 +633,23 @@ internal fun ChatGptScreen(
                 pendingAudioFile = incomingFile
                 pendingAttachmentLabel = incomingFile.name
                 pendingAttachmentMime = pendingIncomingFileMime ?: "image/jpeg"
+            } else if (!incoming.isNullOrBlank()) {
+                val urlMatch = Regex("""https?://\S+""").find(incoming)?.value?.trimEnd('.', ',', ')', ']')
+                if (urlMatch != null) {
+                    val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { downloadSharedImageUrl(context, urlMatch) }.getOrNull()
+                    }
+                    if (fetched != null) {
+                        pendingAudioFile = fetched.first
+                        pendingAttachmentLabel = fetched.first.name
+                        pendingAttachmentMime = when (fetched.first.extension.lowercase()) {
+                            "png" -> "image/png"
+                            "webp" -> "image/webp"
+                            else -> "image/jpeg"
+                        }
+                        Toast.makeText(context, "Image preview loaded from link", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             onConsumeIncomingPrompt()
         }
