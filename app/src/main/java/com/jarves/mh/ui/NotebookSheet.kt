@@ -160,6 +160,107 @@ internal class NotebookStore(context: Context) {
         }
         prefs.edit().putString("entries", arr.toString()).apply()
     }
+
+    /** Records entries that were copied to chat composer via Go so Send can auto-remove them later. */
+    fun markPendingSend(entries: List<NotebookEntry>) {
+        if (entries.isEmpty()) return
+        val existing = loadPendingSendLinks().toMutableList()
+        entries.forEach { e ->
+            if (existing.none { it.optString("entryId") == e.id }) {
+                val f = e.filePath.takeIf { it.isNotBlank() }?.let { File(it) }
+                existing.add(
+                    JSONObject()
+                        .put("entryId", e.id)
+                        .put("type", e.type)
+                        .put("fileName", f?.name ?: e.displayName)
+                        .put("sizeBytes", f?.takeIf { it.isFile }?.length() ?: -1L)
+                        .put("text", e.text.trim()),
+                )
+            }
+        }
+        val arr = JSONArray()
+        existing.forEach { arr.put(it) }
+        prefs.edit().putString("pending_send_links", arr.toString()).apply()
+    }
+
+    fun loadPendingSendLinks(): List<JSONObject> {
+        val raw = prefs.getString("pending_send_links", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePendingSendLinks(links: List<JSONObject>) {
+        val arr = JSONArray()
+        links.forEach { arr.put(it) }
+        prefs.edit().putString("pending_send_links", arr.toString()).apply()
+    }
+}
+
+/**
+ * Automatically removes Notebook items that were copied to chat via Go once the user
+ * actually taps Send. Unsent items stay safely in Notebook across minimize/lock/restart.
+ */
+internal fun clearSentNotebookEntries(
+    context: Context,
+    sentPrompt: String,
+    sentAttachments: List<com.jarves.mh.model.ChatAttachment>,
+) {
+    val store = NotebookStore(context)
+    val links = store.loadPendingSendLinks()
+    if (links.isEmpty()) return
+
+    val entries = store.loadEntries().toMutableList()
+    val trimmedPrompt = sentPrompt.trim()
+    val remainingLinks = mutableListOf<JSONObject>()
+    val removedIds = mutableSetOf<String>()
+
+    links.forEach { link ->
+        val entryId = link.optString("entryId")
+        val type = link.optString("type")
+        val matched = if (type == "text") {
+            val text = link.optString("text").trim()
+            text.isNotEmpty() && trimmedPrompt.contains(text)
+        } else {
+            val fileName = link.optString("fileName")
+            val sizeBytes = link.optLong("sizeBytes", -1L)
+            val fileStem = fileName.substringBeforeLast('.')
+            sentAttachments.any { att ->
+                att.displayName.equals(fileName, ignoreCase = true) ||
+                    (sizeBytes > 0L && att.sizeBytes == sizeBytes &&
+                        fileStem.isNotBlank() && att.displayName.substringBeforeLast('.').startsWith(fileStem, ignoreCase = true))
+            }
+        }
+        if (matched && entryId.isNotBlank()) {
+            removedIds.add(entryId)
+        } else {
+            remainingLinks.add(link)
+        }
+    }
+
+    if (removedIds.isEmpty()) return
+
+    val affectedFolders = entries.filter { it.id in removedIds }.map { it.folder }.toSet()
+    entries.filter { it.id in removedIds }.forEach { e ->
+        if (e.filePath.isNotBlank()) runCatching { File(e.filePath).delete() }
+    }
+    entries.removeAll { it.id in removedIds }
+    store.saveEntries(entries)
+    store.savePendingSendLinks(remainingLinks)
+
+    // Clean up auto-created Queue folders once they become completely empty
+    val folders = store.loadFolders().toMutableList()
+    val updatedFolders = folders.filter { folder ->
+        if (folder in affectedFolders && folder.startsWith("Queue · ") && entries.none { it.folder == folder }) {
+            false
+        } else {
+            true
+        }
+    }
+    if (updatedFolders.isNotEmpty() && updatedFolders.size != folders.size) {
+        store.saveFolders(updatedFolders)
+    }
 }
 
 /**
@@ -600,15 +701,16 @@ internal fun NotebookOverlayDialog(
                                             Text("${entry.type.uppercase()} · ${kb} KB$tapHint", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
-                                    // Individual Go button — copies to chat WITHOUT deleting from Notebook!
+                                    // Individual Go button — copies to chat safely, auto-clears from Notebook once actually Sent!
                                     TextButton(
                                         onClick = {
+                                            store.markPendingSend(listOf(entry))
                                             if (entry.type == "text") {
                                                 onSendToChat(entry.text, emptyList())
                                             } else {
                                                 onSendToChat("", listOfNotNull(entryFile))
                                             }
-                                            Toast.makeText(context, "Sent to chat (kept safe in Note)", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Copied to chat — removes from Note after Send", Toast.LENGTH_SHORT).show()
                                             onDismiss()
                                         },
                                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -753,6 +855,7 @@ internal fun NotebookOverlayDialog(
                                         persist()
                                     }
                                     val currentFolderEntries = allEntries.filter { it.folder == activeFolder }
+                                    store.markPendingSend(currentFolderEntries)
                                     val combinedText = currentFolderEntries
                                         .filter { it.type == "text" && it.text.isNotBlank() }
                                         .joinToString("\n") { it.text }
@@ -760,8 +863,8 @@ internal fun NotebookOverlayDialog(
                                         e.filePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
                                     }
                                     onSendToChat(combinedText, files)
-                                    // Keep ALL items safely inside this Notebook folder until the user explicitly deletes them!
-                                    Toast.makeText(context, "Sent to chat (kept safe in $activeFolder)", Toast.LENGTH_SHORT).show()
+                                    // Keep safe until the user actually taps Send (then auto-clears from Notebook!)
+                                    Toast.makeText(context, "Copied to chat — removes from Note after Send", Toast.LENGTH_SHORT).show()
                                     onDismiss()
                                 },
                             ) {

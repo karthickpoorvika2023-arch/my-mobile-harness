@@ -6754,12 +6754,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     chatId = activeChatId,
                 )
             }
+            clearSentNotebookEntries(getApplication(), prompt, attachments)
             return
         }
         if (state.value.projectTerminalRunning) {
             _state.update { it.copy(toastMessage = str(R.string.an_wait_terminal_then_send)) }
             return
         }
+        clearSentNotebookEntries(getApplication(), prompt, attachments)
         startPrompt(project, prompt, attachments, selectedSkill)
     }
 
