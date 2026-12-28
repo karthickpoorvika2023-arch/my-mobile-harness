@@ -646,6 +646,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        val restoredFollowUps = preferences.loadQueuedFollowUps()
+        if (restoredFollowUps.isNotEmpty()) {
+            pendingFollowUps.clear()
+            restoredFollowUps.forEach { pendingFollowUps.addLast(it) }
+            _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
+        }
         viewModelScope.launch {
             AndroidAppInstaller.events.collect { event ->
                 if (event.operationId != pendingAndroidInstallId) return@collect
@@ -6668,6 +6674,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startPrompt(project, prompt, attachments, selectedSkill)
     }
 
+    private fun persistQueuedFollowUps() {
+        preferences.saveQueuedFollowUps(pendingFollowUps.toList())
+    }
+
     private fun queueFollowUp(
         project: Project,
         prompt: String,
@@ -6688,6 +6698,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 alreadyAddedToTranscript = alreadyAddedToTranscript,
             ),
         )
+        persistQueuedFollowUps()
         _state.update {
             it.copy(
                 pendingAttachments = emptyList(),
@@ -6703,6 +6714,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val selected = pendingFollowUps.firstOrNull { it.id == id } ?: return
         pendingFollowUps.remove(selected)
         pendingFollowUps.addFirst(selected)
+        persistQueuedFollowUps()
         _state.update {
             it.copy(
                 queuedFollowUps = pendingFollowUps.toList(),
@@ -6727,6 +6739,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeQueuedFollowUp(id: String) {
         val selected = pendingFollowUps.firstOrNull { it.id == id } ?: return
         pendingFollowUps.remove(selected)
+        persistQueuedFollowUps()
         _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
     }
 
@@ -7002,6 +7015,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sessionId = keyToSession[activeKey] ?: _state.value.activeSessionId ?: return
         steeringToFollowUp = false
         pendingFollowUps.removeAll { it.chatId != null && chatKey(it.projectId, it.chatId) == activeKey }
+        persistQueuedFollowUps()
         _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
         viewModelScope.launch { activeRuntime().stopSession(sessionId) }
     }
@@ -7020,6 +7034,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             else -> pendingFollowUps.removeFirst()
         }
+        persistQueuedFollowUps()
         if (next == null) {
             _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
             return

@@ -817,6 +817,71 @@ class AppPreferences(private val context: Context) {
             .apply()
     }
 
+    /** Persists queued/staged follow-up prompts across app minimize, restart, and APK updates. */
+    fun saveQueuedFollowUps(items: List<com.jarves.mh.ui.QueuedFollowUp>) {
+        if (items.isEmpty()) {
+            preferences.edit().remove("queued_follow_ups_v1").commit()
+            return
+        }
+        val array = JSONArray()
+        items.forEach { item ->
+            val attArray = JSONArray()
+            item.attachments.forEach { att ->
+                attArray.put(
+                    JSONObject()
+                        .put("id", att.id)
+                        .put("displayName", att.displayName)
+                        .put("relativePath", att.relativePath)
+                        .put("mimeType", att.mimeType)
+                        .put("sizeBytes", att.sizeBytes),
+                )
+            }
+            array.put(
+                JSONObject()
+                    .put("id", item.id)
+                    .put("projectId", item.projectId)
+                    .put("prompt", item.prompt)
+                    .put("attachments", attArray)
+                    .put("selectedSkill", item.selectedSkill ?: "")
+                    .put("chatId", item.chatId ?: "")
+                    .put("alreadyAddedToTranscript", item.alreadyAddedToTranscript),
+            )
+        }
+        preferences.edit().putString("queued_follow_ups_v1", array.toString()).commit()
+    }
+
+    fun loadQueuedFollowUps(): List<com.jarves.mh.ui.QueuedFollowUp> {
+        val raw = preferences.getString("queued_follow_ups_v1", null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                val projectId = obj.optString("projectId").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val attArray = obj.optJSONArray("attachments") ?: JSONArray()
+                val attachments = (0 until attArray.length()).mapNotNull { j ->
+                    val attObj = attArray.optJSONObject(j) ?: return@mapNotNull null
+                    val rel = attObj.optString("relativePath").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    ChatAttachment(
+                        id = attObj.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                        displayName = attObj.optString("displayName").ifBlank { File(rel).name },
+                        relativePath = rel,
+                        mimeType = attObj.optString("mimeType").ifBlank { "application/octet-stream" },
+                        sizeBytes = attObj.optLong("sizeBytes", 0L),
+                    )
+                }
+                com.jarves.mh.ui.QueuedFollowUp(
+                    id = obj.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                    projectId = projectId,
+                    prompt = obj.optString("prompt"),
+                    attachments = attachments,
+                    selectedSkill = obj.optString("selectedSkill").takeIf(String::isNotBlank),
+                    chatId = obj.optString("chatId").takeIf(String::isNotBlank),
+                    alreadyAddedToTranscript = obj.optBoolean("alreadyAddedToTranscript", false),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private fun String.toChatTitle(): String {
         val clean = replace(Regex("\\s+"), " ").trim()
         return if (clean.length <= 42) clean else clean.take(39).trimEnd() + "…"
