@@ -145,7 +145,7 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.outlined.PhotoCamera as OutlinedPhotoCamera
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.material.icons.filled.Notifications
@@ -8492,7 +8492,7 @@ private fun ChatTab(
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("Camera", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = { Icon(OutlinedPhotoCamera, null, modifier = Modifier.size(20.dp)) },
+                                    leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null, modifier = Modifier.size(20.dp)) },
                                     onClick = { attachMenuOpen = false; onTakePhoto() },
                                 )
                                 DropdownMenuItem(
