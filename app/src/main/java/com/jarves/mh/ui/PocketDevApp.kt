@@ -602,6 +602,8 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onOpenBackgroundChat = viewModel::openBackgroundChat,
                 onSelectAgent = viewModel::selectAgent,
                 onSelectPermissionMode = viewModel::selectPermissionMode,
+                onSelectAntigravityModel = viewModel::setAntigravityModel,
+                onRefreshAntigravityModels = { viewModel.refreshAntigravityModels(quiet = false) },
                 onTerminalRun = viewModel::requestProjectTerminalCommand,
                 onTerminalInput = viewModel::sendProjectTerminalInput,
                 onTerminalInterrupt = viewModel::interruptProjectTerminalCommand,
@@ -4718,6 +4720,8 @@ private fun WorkspaceScreen(
     onOpenBackgroundChat: () -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit = {},
     onSelectPermissionMode: (AgentPermissionMode) -> Unit = {},
+    onSelectAntigravityModel: (String) -> Unit = {},
+    onRefreshAntigravityModels: () -> Unit = {},
     onTerminalRun: (String) -> Unit,
     onTerminalInput: (String) -> Unit,
     onTerminalInterrupt: () -> Unit,
@@ -5259,6 +5263,11 @@ private fun WorkspaceScreen(
                         } else {
                             state.provider.model.ifBlank { state.agentKind.localizedTitle() }
                         },
+                        antigravityModels = state.antigravityModels,
+                        antigravityModelsLoading = state.antigravityModelsLoading,
+                        antigravitySignedIn = state.antigravityAuth.status == AntigravityAuthStatus.SIGNED_IN,
+                        onSelectAntigravityModel = onSelectAntigravityModel,
+                        onRefreshAntigravityModels = onRefreshAntigravityModels,
                         permissionMode = state.permissionMode,
                         onSelectPermissionMode = onSelectPermissionMode,
                         pendingAttachments = state.pendingAttachments,
@@ -6935,6 +6944,215 @@ private fun createCameraPhotoUri(context: Context): Uri {
     return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 }
 
+/**
+ * Matches `/model`, `/models`, or `/model <filter>` (case-insensitive) in the chat composer.
+ * Returns the filter string (empty if none), or null if the draft is not a `/model` command.
+ */
+private fun slashAntigravityModelQuery(draft: String): String? {
+    val trimmed = draft.trimStart()
+    if (!trimmed.startsWith('/')) return null
+    val match = Regex("^/(models?)(?:\\s+(.*))?$", RegexOption.IGNORE_CASE).matchEntire(trimmed.trimEnd())
+        ?: return null
+    return match.groupValues.getOrNull(2).orEmpty().trim()
+}
+
+@Composable
+private fun AntigravitySlashModelPicker(
+    models: List<String>,
+    selectedModel: String,
+    query: String,
+    loading: Boolean,
+    signedIn: Boolean,
+    onRefresh: () -> Unit,
+    onChoose: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    LaunchedEffect(signedIn) {
+        if (signedIn && !loading) onRefresh()
+    }
+    val filtered = remember(models, query) {
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) models
+        else models.filter { id ->
+            id.lowercase(Locale.ROOT).contains(q) ||
+                formatAntigravityModelName(id).lowercase(Locale.ROOT).contains(q)
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        tonalElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Default.Memory,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Antigravity Models (${models.size})",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        when {
+                            !signedIn -> "Sign in to Antigravity in Settings to load account models"
+                            loading -> "Refreshing models from your account…"
+                            query.isNotBlank() -> "Filtered by \"$query\""
+                            else -> "Tap a model to switch instantly"
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = signedIn && !loading,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh models", modifier = Modifier.size(18.dp))
+                    }
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Spacer(Modifier.height(6.dp))
+            when {
+                !signedIn && models.isEmpty() -> {
+                    Text(
+                        "Not signed in. Open Settings → Coding agent to sign in with your account.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                    )
+                }
+                loading && models.isEmpty() -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Loading models from your account…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                filtered.isEmpty() -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            if (models.isEmpty()) "No models loaded yet." else "No models match \"$query\".",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (signedIn && !loading) {
+                            TextButton(onClick = onRefresh) { Text("Refresh") }
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(filtered, key = { it }) { modelId ->
+                            val isSelected = modelId == selectedModel
+                            val tier = formatAntigravityModelTier(modelId)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                },
+                                border = if (isSelected) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onChoose(modelId) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                formatAntigravityModelName(modelId),
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (tier.isNotBlank()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                                ) {
+                                                    Text(
+                                                        tier,
+                                                        fontSize = 9.sp,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            modelId,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatTab(
@@ -7001,6 +7219,11 @@ private fun ChatTab(
     onOpenBackgroundChat: () -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit = {},
     modelLabel: String = "",
+    antigravityModels: List<String> = emptyList(),
+    antigravityModelsLoading: Boolean = false,
+    antigravitySignedIn: Boolean = false,
+    onSelectAntigravityModel: (String) -> Unit = {},
+    onRefreshAntigravityModels: () -> Unit = {},
     permissionMode: AgentPermissionMode = AgentPermissionMode.AUTO,
     onSelectPermissionMode: (AgentPermissionMode) -> Unit = {},
     readOnly: Boolean = false,
@@ -8027,13 +8250,83 @@ private fun ChatTab(
                         },
                     )
                 }
-                val skillQuery = skillProjectId?.let { slashSkillQuery(prompt) }
-                if (skillQuery != null) {
-                    ChatSkillPicker(skillProjectId, skillQuery, onChoose = { skill ->
-                        onSelectSkill(skill)
-                        promptState.clearText()
-                    })
+                var showModelPickerFromFooter by remember { mutableStateOf(false) }
+                val modelSlashQuery = if (agentKind == AgentKind.ANTIGRAVITY && !readOnly) {
+                    slashAntigravityModelQuery(prompt)
+                } else {
+                    null
+                }
+                val showModelShortcut = agentKind == AgentKind.ANTIGRAVITY &&
+                    !readOnly &&
+                    modelSlashQuery == null &&
+                    !showModelPickerFromFooter &&
+                    prompt.startsWith('/') &&
+                    prompt.length <= 6 &&
+                    "/model".startsWith(prompt.lowercase(java.util.Locale.ROOT))
+
+                if (modelSlashQuery != null || showModelPickerFromFooter) {
+                    AntigravitySlashModelPicker(
+                        models = antigravityModels,
+                        selectedModel = modelLabel,
+                        query = modelSlashQuery.orEmpty(),
+                        loading = antigravityModelsLoading,
+                        signedIn = antigravitySignedIn,
+                        onRefresh = onRefreshAntigravityModels,
+                        onChoose = { chosen ->
+                            onSelectAntigravityModel(chosen)
+                            if (modelSlashQuery != null) promptState.clearText()
+                            showModelPickerFromFooter = false
+                            Toast.makeText(
+                                view.context,
+                                "Switched to ${formatAntigravityModelName(chosen)}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        onClose = {
+                            if (modelSlashQuery != null) promptState.clearText()
+                            showModelPickerFromFooter = false
+                        },
+                    )
                     Spacer(Modifier.height(8.dp))
+                } else {
+                    if (showModelShortcut) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    promptState.setTextAndPlaceCursorAtEnd("/model")
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Memory,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text("/model", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                                    Text("Switch Antigravity account model (${antigravityModels.size} cached)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    val skillQuery = skillProjectId?.let { slashSkillQuery(prompt) }
+                    if (skillQuery != null) {
+                        ChatSkillPicker(skillProjectId, skillQuery, onChoose = { skill ->
+                            onSelectSkill(skill)
+                            promptState.clearText()
+                        })
+                        Spacer(Modifier.height(8.dp))
+                    }
                 }
 
                 val canSend = (prompt.isNotBlank() && prompt != "/") || pendingAttachments.isNotEmpty()
@@ -8286,9 +8579,14 @@ private fun ChatTab(
                                         enabled = canSend,
                                         onClick = {
                                             if (canSend) {
-                                                onSend(prompt, selectedSkill)
-                                                promptState.clearText()
-                                                onClearSkill()
+                                                if (agentKind == AgentKind.ANTIGRAVITY && slashAntigravityModelQuery(prompt) != null) {
+                                                    showModelPickerFromFooter = true
+                                                    onRefreshAntigravityModels()
+                                                } else {
+                                                    onSend(prompt, selectedSkill)
+                                                    promptState.clearText()
+                                                    onClearSkill()
+                                                }
                                             }
                                         },
                                     ),
@@ -8341,7 +8639,17 @@ private fun ChatTab(
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 160.dp),
+                            modifier = Modifier
+                                .widthIn(max = 180.dp)
+                                .then(
+                                    if (agentKind == AgentKind.ANTIGRAVITY) {
+                                        Modifier.clickable {
+                                            showModelPickerFromFooter = !showModelPickerFromFooter
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         )
                         Text(
                             text = " · ",
