@@ -90,6 +90,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PushPin
@@ -477,6 +478,7 @@ internal fun ChatGptScreen(
     var drawerSearchQuery by remember { mutableStateOf("") }
     var drawerSection by remember { mutableStateOf("all") } // "all" | "images" | "library" | "projects"
     var showArchivedChats by remember { mutableStateOf(false) }
+    var isTemporaryChatMode by remember { mutableStateOf(false) }
     var thinkHarder by remember { mutableStateOf(false) }
     var attachMenuOpen by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -587,7 +589,12 @@ internal fun ChatGptScreen(
     val headerLabel = activeAgentLabel
 
     fun persistCurrentChat(targetFolder: String = activeChatFolder, showToast: Boolean = false, allowEmpty: Boolean = false) {
+        // Temporary chat mode never appears in history unless explicitly saved/pinned by the user.
+        if (isTemporaryChatMode && !allowEmpty && !showToast) return
         if (!allowEmpty && messages.isEmpty()) return
+        if (isTemporaryChatMode && (allowEmpty || showToast)) {
+            isTemporaryChatMode = false
+        }
         val cleanFolder = cleanFolderDisplayName(targetFolder)
         if (folders.none { it.equals(cleanFolder, ignoreCase = true) }) {
             folders = (folders + cleanFolder).distinctBy { it.lowercase() }
@@ -632,7 +639,7 @@ internal fun ChatGptScreen(
         Toast.makeText(context, "Saved to $cleanFolder", Toast.LENGTH_SHORT).show()
     }
 
-    fun startNewChat() {
+    fun startNewChat(temporary: Boolean = false) {
         if (isSending) onStopAgent()
         isSending = false
         liveStatus = null
@@ -642,10 +649,13 @@ internal fun ChatGptScreen(
         pendingAttachmentMime = null
         pendingAudioFile = null
         promptDraft = ""
+        isTemporaryChatMode = temporary
         val nextId = UUID.randomUUID().toString()
         activeChatId = nextId
         activeChatFolder = TEMPORARY_FOLDER
-        store.saveActiveChatId(nextId)
+        if (!temporary) {
+            store.saveActiveChatId(nextId)
+        }
     }
 
     fun sendMessage(
@@ -1422,13 +1432,16 @@ internal fun ChatGptScreen(
                 }
                 Surface(
                     shape = CircleShape,
-                    color = surfaceColor,
-                    modifier = Modifier.size(40.dp).clickable { startNewChat() },
+                    color = if (isTemporaryChatMode) chatGptBlue.copy(alpha = 0.16f) else surfaceColor,
+                    modifier = Modifier.size(40.dp).clickable {
+                        startNewChat(temporary = !isTemporaryChatMode)
+                    },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            Icons.Outlined.ChatBubbleOutline,
-                            contentDescription = "New chat",
+                            if (isTemporaryChatMode) Icons.Outlined.MarkChatRead else Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "Temporary chat",
+                            tint = if (isTemporaryChatMode) chatGptBlue else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -1682,8 +1695,8 @@ internal fun ChatGptScreen(
             }
         }
 
-        // Subtle folder pill indicating Temporary vs Saved folder
-        if (messages.isNotEmpty()) {
+        // Subtle folder pill indicating Temporary vs Saved folder (hidden in ephemeral Temporary chat mode)
+        if (messages.isNotEmpty() && !isTemporaryChatMode) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1710,52 +1723,75 @@ internal fun ChatGptScreen(
         // Message area / Empty state
         if (messages.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Text(
-                        text = "What's on your mind?",
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    val suggestions = listOf(
-                        "📄" to "Understand job offer details",
-                        "⌚" to "Analyze my workout",
-                        "🧮" to "Practice basic math",
-                        "💡" to "Explain something in Tamil",
-                    )
-                    suggestions.forEach { (emoji, suggestion) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { sendMessage(suggestion) }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(emoji, fontSize = 18.sp)
-                            Text(
-                                suggestion,
-                                fontSize = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                if (isTemporaryChatMode) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Temporary chat",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = "This chat won't appear in history.",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    if (standaloneAgent == AgentKind.CHATGPT && getOpenAiApiKey().isBlank()) {
-                        OutlinedButton(
-                            onClick = {
-                                apiKeyDraft = ""
-                                showKeyDialog = true
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text("Connect OpenAI API key to start")
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(
+                            text = "What's on your mind?",
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        val suggestions = listOf(
+                            "📄" to "Understand job offer details",
+                            "⌚" to "Analyze my workout",
+                            "🧮" to "Practice basic math",
+                            "💡" to "Explain something in Tamil",
+                        )
+                        suggestions.forEach { (emoji, suggestion) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { sendMessage(suggestion) }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(emoji, fontSize = 18.sp)
+                                Text(
+                                    suggestion,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (standaloneAgent == AgentKind.CHATGPT && getOpenAiApiKey().isBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    apiKeyDraft = ""
+                                    showKeyDialog = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("Connect OpenAI API key to start")
+                            }
                         }
                     }
                 }
@@ -2159,7 +2195,7 @@ internal fun ChatGptScreen(
                     ) {
                         if (promptDraft.isEmpty()) {
                             Text(
-                                "Ask $activeAgentLabel",
+                                if (isTemporaryChatMode) "Temporary chat" else "Ask $activeAgentLabel",
                                 fontSize = 15.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -2532,6 +2568,7 @@ internal fun ChatGptScreen(
                                             messages.addAll(saved.messages)
                                             activeChatId = saved.id
                                             activeChatFolder = cleanFolder
+                                            isTemporaryChatMode = false
                                             store.saveActiveChatId(saved.id)
                                             showMenuDialog = false
                                         },
