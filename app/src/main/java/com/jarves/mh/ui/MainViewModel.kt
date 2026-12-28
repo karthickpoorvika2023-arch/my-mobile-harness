@@ -5444,7 +5444,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val att = file.inputStream().buffered().use { input ->
                             saveAttachmentStream(project, chatId, file.name, mime, input, unlimitedSize = true)
                         }
-                        runCatching { file.delete() }
+                        // Keep the original Notebook file safe until the user explicitly deletes it.
                         att
                     }.getOrNull()
                 }
@@ -5453,7 +5453,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { state ->
                     state.copy(
                         pendingAttachments = state.pendingAttachments + added,
-                        toastMessage = "Moved ${added.size} item(s) from Notebook to chat",
+                        toastMessage = "Added ${added.size} item(s) to chat (kept safe in Notebook)",
                     )
                 }
                 persistPendingAttachments()

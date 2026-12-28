@@ -3,6 +3,8 @@ package com.jarves.mh.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -10,6 +12,7 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -63,11 +67,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +85,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -242,6 +253,8 @@ internal fun NotebookOverlayDialog(
     var folderDraft by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<String?>(null) }
     var renameDraft by remember { mutableStateOf("") }
+    var previewImageEntry by remember { mutableStateOf<NotebookEntry?>(null) }
+    var previewVideoEntry by remember { mutableStateOf<NotebookEntry?>(null) }
 
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingFile by remember { mutableStateOf<File?>(null) }
@@ -370,7 +383,7 @@ internal fun NotebookOverlayDialog(
                     }
                     Column(Modifier.weight(1f)) {
                         Text("Temporary Notebook", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text("Stage voice, images & videos, then send to chat", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Tap Go to copy to chat — Notes stay safe until deleted", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { folderDraft = ""; showNewFolderDialog = true }) {
                         Icon(Icons.Default.CreateNewFolder, contentDescription = "New folder", tint = orange)
@@ -454,101 +467,211 @@ internal fun NotebookOverlayDialog(
                         }
                     }
                     itemsIndexed(folderEntries, key = { _, e -> e.id }) { idx, entry ->
+                        val entryFile = remember(entry.filePath) {
+                            entry.filePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = when (entry.type) {
-                                        "audio" -> Icons.Default.Mic
-                                        "image" -> Icons.Default.Image
-                                        "video" -> Icons.Default.Videocam
-                                        "file" -> Icons.Default.AttachFile
-                                        else -> Icons.Default.Edit
-                                    },
-                                    contentDescription = null,
-                                    tint = orange,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (entry.type == "text") entry.text else entry.displayName.ifBlank { entry.type },
-                                        fontSize = 13.sp,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (entry.type != "text" && entry.filePath.isNotBlank()) {
-                                        val kb = (File(entry.filePath).length() / 1024L).coerceAtLeast(1L)
-                                        Text("${entry.type.uppercase()} · ${kb} KB", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    when (entry.type) {
+                                        "image" -> {
+                                            val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = entry.filePath) {
+                                                value = if (entryFile == null) null else withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                                        BitmapFactory.decodeFile(entryFile.absolutePath, bounds)
+                                                        var sample = 1
+                                                        while (bounds.outWidth / sample > 280 || bounds.outHeight / sample > 280) {
+                                                            sample *= 2
+                                                        }
+                                                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                                                        BitmapFactory.decodeFile(entryFile.absolutePath, opts)?.asImageBitmap()
+                                                    }.getOrNull()
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(56.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color.Black.copy(alpha = 0.25f))
+                                                    .clickable(enabled = entryFile != null) { previewImageEntry = entry },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (thumb != null) {
+                                                    Image(
+                                                        bitmap = thumb!!,
+                                                        contentDescription = entry.displayName,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentScale = ContentScale.Crop,
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Default.Image, null, tint = orange, modifier = Modifier.size(22.dp))
+                                                }
+                                            }
+                                        }
+                                        "video" -> {
+                                            val vThumb by produceState<ImageBitmap?>(initialValue = null, key1 = entry.filePath) {
+                                                value = if (entryFile == null) null else withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        val retriever = MediaMetadataRetriever()
+                                                        try {
+                                                            retriever.setDataSource(entryFile.absolutePath)
+                                                            (retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                                                ?: retriever.frameAtTime)?.asImageBitmap()
+                                                        } finally {
+                                                            retriever.release()
+                                                        }
+                                                    }.getOrNull()
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(56.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color.Black.copy(alpha = 0.45f))
+                                                    .clickable(enabled = entryFile != null) { previewVideoEntry = entry },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (vThumb != null) {
+                                                    Image(
+                                                        bitmap = vThumb!!,
+                                                        contentDescription = entry.displayName,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentScale = ContentScale.Crop,
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Default.Videocam, null, tint = orange, modifier = Modifier.size(22.dp))
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.65f)),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            Icon(
+                                                imageVector = when (entry.type) {
+                                                    "audio" -> Icons.Default.Mic
+                                                    "file" -> Icons.Default.AttachFile
+                                                    else -> Icons.Default.Edit
+                                                },
+                                                contentDescription = null,
+                                                tint = orange,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        Modifier
+                                            .weight(1f)
+                                            .then(
+                                                when (entry.type) {
+                                                    "image" -> Modifier.clickable(enabled = entryFile != null) { previewImageEntry = entry }
+                                                    "video" -> Modifier.clickable(enabled = entryFile != null) { previewVideoEntry = entry }
+                                                    else -> Modifier
+                                                },
+                                            ),
+                                    ) {
+                                        Text(
+                                            text = if (entry.type == "text") entry.text else entry.displayName.ifBlank { entry.type },
+                                            fontSize = 13.sp,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (entry.type != "text" && entry.filePath.isNotBlank()) {
+                                            val kb = (File(entry.filePath).length() / 1024L).coerceAtLeast(1L)
+                                            val tapHint = if (entry.type == "image" || entry.type == "video") " · Tap to preview" else ""
+                                            Text("${entry.type.uppercase()} · ${kb} KB$tapHint", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    // Individual Go button — copies to chat WITHOUT deleting from Notebook!
+                                    TextButton(
+                                        onClick = {
+                                            if (entry.type == "text") {
+                                                onSendToChat(entry.text, emptyList())
+                                            } else {
+                                                onSendToChat("", listOfNotNull(entryFile))
+                                            }
+                                            Toast.makeText(context, "Sent to chat (kept safe in Note)", Toast.LENGTH_SHORT).show()
+                                            onDismiss()
+                                        },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Go", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = orange)
+                                    }
+                                    // Reorder up/down within folder
+                                    Column {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowUp,
+                                            contentDescription = "Move up",
+                                            modifier = Modifier.size(18.dp).clickable(enabled = idx > 0) {
+                                                val globalA = allEntries.indexOfFirst { it.id == entry.id }
+                                                val prevId = folderEntries[idx - 1].id
+                                                val globalB = allEntries.indexOfFirst { it.id == prevId }
+                                                if (globalA >= 0 && globalB >= 0) {
+                                                    val tmp = allEntries[globalA]
+                                                    allEntries[globalA] = allEntries[globalB]
+                                                    allEntries[globalB] = tmp
+                                                    persist()
+                                                }
+                                            },
+                                            tint = if (idx > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                        )
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "Move down",
+                                            modifier = Modifier.size(18.dp).clickable(enabled = idx < folderEntries.lastIndex) {
+                                                val globalA = allEntries.indexOfFirst { it.id == entry.id }
+                                                val nextId = folderEntries[idx + 1].id
+                                                val globalB = allEntries.indexOfFirst { it.id == nextId }
+                                                if (globalA >= 0 && globalB >= 0) {
+                                                    val tmp = allEntries[globalA]
+                                                    allEntries[globalA] = allEntries[globalB]
+                                                    allEntries[globalB] = tmp
+                                                    persist()
+                                                }
+                                            },
+                                            tint = if (idx < folderEntries.lastIndex) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                        )
+                                    }
+                                    IconButton(
+                                        modifier = Modifier.size(28.dp),
+                                        onClick = {
+                                            if (entry.filePath.isNotBlank()) runCatching { File(entry.filePath).delete() }
+                                            allEntries.removeAll { it.id == entry.id }
+                                            persist()
+                                        },
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                                     }
                                 }
-                                // Individual Go button to move just this item straight back to chat
-                                TextButton(
-                                    onClick = {
-                                        if (entry.type == "text") {
-                                            onSendToChat(entry.text, emptyList())
-                                        } else {
-                                            val file = entry.filePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
-                                            onSendToChat("", listOfNotNull(file))
-                                        }
-                                        allEntries.removeAll { it.id == entry.id }
-                                        persist()
-                                        onDismiss()
-                                    },
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text("Go", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = orange)
-                                }
-                                // Reorder up/down within folder
-                                Column {
-                                    Icon(
-                                        Icons.Default.KeyboardArrowUp,
-                                        contentDescription = "Move up",
-                                        modifier = Modifier.size(18.dp).clickable(enabled = idx > 0) {
-                                            val globalA = allEntries.indexOfFirst { it.id == entry.id }
-                                            val prevId = folderEntries[idx - 1].id
-                                            val globalB = allEntries.indexOfFirst { it.id == prevId }
-                                            if (globalA >= 0 && globalB >= 0) {
-                                                val tmp = allEntries[globalA]
-                                                allEntries[globalA] = allEntries[globalB]
-                                                allEntries[globalB] = tmp
-                                                persist()
-                                            }
-                                        },
-                                        tint = if (idx > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                // Inline playable voiceover player directly inside Notebook!
+                                if (entry.type == "audio" && entryFile != null) {
+                                    val kb = (entryFile.length() / 1024L).coerceAtLeast(1L)
+                                    InlineAudioPlayer(
+                                        playbackKey = "notebook:${entry.id}:${entryFile.absolutePath}",
+                                        audioFile = entryFile,
+                                        displayName = entry.displayName.ifBlank { entryFile.name },
+                                        sizeLabel = "$kb KB",
+                                        compact = false,
+                                        onRemove = null,
                                     )
-                                    Icon(
-                                        Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "Move down",
-                                        modifier = Modifier.size(18.dp).clickable(enabled = idx < folderEntries.lastIndex) {
-                                            val globalA = allEntries.indexOfFirst { it.id == entry.id }
-                                            val nextId = folderEntries[idx + 1].id
-                                            val globalB = allEntries.indexOfFirst { it.id == nextId }
-                                            if (globalA >= 0 && globalB >= 0) {
-                                                val tmp = allEntries[globalA]
-                                                allEntries[globalA] = allEntries[globalB]
-                                                allEntries[globalB] = tmp
-                                                persist()
-                                            }
-                                        },
-                                        tint = if (idx < folderEntries.lastIndex) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                    )
-                                }
-                                IconButton(
-                                    modifier = Modifier.size(28.dp),
-                                    onClick = {
-                                        if (entry.filePath.isNotBlank()) runCatching { File(entry.filePath).delete() }
-                                        allEntries.removeAll { it.id == entry.id }
-                                        persist()
-                                    },
-                                ) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -623,18 +746,22 @@ internal fun NotebookOverlayDialog(
                                 colors = ButtonDefaults.buttonColors(containerColor = orange, contentColor = Color.White),
                                 onClick = {
                                     if (isRecording) stopRecording(save = true)
-                                    val combinedText = buildList {
-                                        folderEntries.filter { it.type == "text" && it.text.isNotBlank() }.forEach { add(it.text) }
-                                        if (textDraft.isNotBlank()) add(textDraft.trim())
-                                    }.joinToString("\n")
-                                    val files = folderEntries.mapNotNull { e ->
+                                    val draft = textDraft.trim()
+                                    if (draft.isNotEmpty()) {
+                                        allEntries += NotebookEntry(folder = activeFolder, type = "text", text = draft)
+                                        textDraft = ""
+                                        persist()
+                                    }
+                                    val currentFolderEntries = allEntries.filter { it.folder == activeFolder }
+                                    val combinedText = currentFolderEntries
+                                        .filter { it.type == "text" && it.text.isNotBlank() }
+                                        .joinToString("\n") { it.text }
+                                    val files = currentFolderEntries.mapNotNull { e ->
                                         e.filePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
                                     }
                                     onSendToChat(combinedText, files)
-                                    // Clear temporary items from this folder once moved to chat
-                                    allEntries.removeAll { it.folder == activeFolder }
-                                    textDraft = ""
-                                    persist()
+                                    // Keep ALL items safely inside this Notebook folder until the user explicitly deletes them!
+                                    Toast.makeText(context, "Sent to chat (kept safe in $activeFolder)", Toast.LENGTH_SHORT).show()
                                     onDismiss()
                                 },
                             ) {
@@ -647,6 +774,70 @@ internal fun NotebookOverlayDialog(
                 }
             }
         }
+    }
+
+    // Fullscreen image preview dialog for Notebook screenshots/images
+    previewImageEntry?.let { entry ->
+        val imgFile = remember(entry.filePath) { File(entry.filePath) }
+        val fullBmp by produceState<ImageBitmap?>(initialValue = null, key1 = entry.filePath) {
+            value = if (!imgFile.isFile) null else withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeFile(imgFile.absolutePath)?.asImageBitmap() }.getOrNull()
+            }
+        }
+        Dialog(
+            onDismissRequest = { previewImageEntry = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.96f))
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            entry.displayName.ifBlank { "Image" },
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { previewImageEntry = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        if (fullBmp != null) {
+                            Image(
+                                bitmap = fullBmp!!,
+                                contentDescription = entry.displayName,
+                                modifier = Modifier.fillMaxSize().padding(8.dp),
+                                contentScale = ContentScale.Fit,
+                            )
+                        } else {
+                            Text("Unable to load image preview", color = Color.White.copy(alpha = 0.75f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fullscreen video preview dialog for Notebook videos
+    previewVideoEntry?.let { entry ->
+        val vidFile = remember(entry.filePath) { File(entry.filePath).takeIf { it.isFile } }
+        AttachmentVideoPreviewDialog(
+            displayName = entry.displayName.ifBlank { "Video" },
+            videoFile = vidFile,
+            onDismiss = { previewVideoEntry = null },
+        )
     }
 
     if (showNewFolderDialog) {
