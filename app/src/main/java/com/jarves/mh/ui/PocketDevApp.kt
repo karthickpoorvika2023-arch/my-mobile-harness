@@ -8418,6 +8418,7 @@ private fun ChatTab(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QueuedFollowUpCard(
     followUp: QueuedFollowUp,
