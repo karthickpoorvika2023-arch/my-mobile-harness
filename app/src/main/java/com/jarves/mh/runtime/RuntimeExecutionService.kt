@@ -1,5 +1,6 @@
 package com.jarves.mh.runtime
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -115,8 +116,12 @@ class RuntimeExecutionService : Service() {
 
     private fun finishTask(title: String, detail: String, failed: Boolean) {
         taskRunning = false
+        // Wake the screen BEFORE releasing the partial wake lock so the CPU stays awake
+        // long enough to turn the display on when the phone is locked.
+        wakeScreenForCompletion()
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        val manager = getSystemService(NotificationManager::class.java)
         val soundUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
         val notification = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
@@ -125,13 +130,34 @@ class RuntimeExecutionService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
             .setContentIntent(openAppIntent())
             .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
             .setSound(soundUri)
             .setVibrate(RESULT_VIBRATION_PATTERN)
+            .setLights(RESULT_LIGHT_COLOR, 300, 300)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(if (failed) NotificationCompat.CATEGORY_ERROR else NotificationCompat.CATEGORY_STATUS)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .build()
-        getSystemService(NotificationManager::class.java).notify(RESULT_NOTIFICATION_ID, notification)
+        // Cancel any previous result card first so OEM skins always re-trigger wake/heads-up.
+        runCatching { manager.cancel(RESULT_NOTIFICATION_ID) }
+        manager.notify(RESULT_NOTIFICATION_ID, notification)
         stopSelf()
+    }
+
+    private fun wakeScreenForCompletion() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            if (!pm.isInteractive) {
+                @Suppress("DEPRECATION")
+                val screenLock = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "com.jarves.mh:task-complete-wake",
+                )
+                screenLock.acquire(SCREEN_WAKE_MS)
+            }
+        }
     }
 
     private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
@@ -197,14 +223,18 @@ class RuntimeExecutionService : Service() {
         const val EXTRA_CAN_STOP = "can_stop"
 
         private const val RUNNING_CHANNEL_ID = "runtime"
-        private const val RESULT_CHANNEL_ID = "task-results-chime"
+        private const val LEGACY_RESULT_CHANNEL_ID = "task-results-chime"
+        private const val RESULT_CHANNEL_ID = "task-results-wake-v2"
         private const val RUNNING_NOTIFICATION_ID = 41
         private const val RESULT_NOTIFICATION_ID = 42
         private const val MAX_WAKE_LOCK_MS = 90 * 60 * 1_000L
-        private val RESULT_VIBRATION_PATTERN = longArrayOf(0L, 120L, 60L, 120L)
+        private const val SCREEN_WAKE_MS = 5_000L
+        private const val RESULT_LIGHT_COLOR = 0xFFFF9800.toInt()
+        private val RESULT_VIBRATION_PATTERN = longArrayOf(0L, 180L, 80L, 180L)
 
         fun ensureNotificationChannels(context: android.content.Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
+            runCatching { manager.deleteNotificationChannel(LEGACY_RESULT_CHANNEL_ID) }
             manager.createNotificationChannel(
                 NotificationChannel(
                     RUNNING_CHANNEL_ID,
@@ -229,6 +259,10 @@ class RuntimeExecutionService : Service() {
                     setSound(soundUri, audioAttrs)
                     enableVibration(true)
                     vibrationPattern = RESULT_VIBRATION_PATTERN
+                    enableLights(true)
+                    lightColor = RESULT_LIGHT_COLOR
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setShowBadge(true)
                 },
             )
         }
