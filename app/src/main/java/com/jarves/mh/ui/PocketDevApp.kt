@@ -7011,11 +7011,13 @@ private fun ChatTab(
     val chatPrefs = remember(chatAgeContext) { com.jarves.mh.data.AppPreferences(chatAgeContext) }
     var chatAgePalette by remember {
         val (t, y, o) = chatPrefs.loadChatAgeColors()
+        val bg = chatPrefs.loadChatBackgroundColor()
         mutableStateOf(
             ChatAgePalette(
                 today = Color(t.toInt()),
                 yesterday = Color(y.toInt()),
                 older = Color(o.toInt()),
+                background = bg?.let { Color(it.toInt()) },
             ),
         )
     }
@@ -7682,7 +7684,11 @@ private fun ChatTab(
                 onDismiss = { showCalendarPicker = false },
             )
         }
-        Box(Modifier.weight(1f)) {
+        Box(
+            Modifier
+                .weight(1f)
+                .then(chatAgePalette.background?.let { Modifier.background(it) } ?: Modifier),
+        ) {
             CompositionLocalProvider(LocalChatAgePalette provides chatAgePalette) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -7794,6 +7800,9 @@ private fun ChatTab(
                             updated.today.toArgb().toLong() and 0xFFFFFFFFL,
                             updated.yesterday.toArgb().toLong() and 0xFFFFFFFFL,
                             updated.older.toArgb().toLong() and 0xFFFFFFFFL,
+                        )
+                        chatPrefs.saveChatBackgroundColor(
+                            updated.background?.let { it.toArgb().toLong() and 0xFFFFFFFFL },
                         )
                     },
                     modifier = Modifier
@@ -9150,8 +9159,11 @@ private fun MessageActionRow(
     onShare: () -> Unit = {},
     onDelete: () -> Unit,
 ) {
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-    val disabledTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
+    val customBg = LocalChatAgePalette.current.background
+    val muted = customBg?.let { autoContrastSecondaryTextColor(it) }
+        ?: MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    val disabledTint = customBg?.let { autoContrastSecondaryTextColor(it).copy(alpha = 0.35f) }
+        ?: MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
     val savedTint = MaterialTheme.colorScheme.primary
     var justCopied by remember(message.id) { mutableStateOf(false) }
     LaunchedEffect(justCopied) {

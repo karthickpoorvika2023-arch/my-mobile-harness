@@ -80,6 +80,7 @@ internal data class ChatAgePalette(
     val today: Color = Color(0xFF4CAF50),
     val yesterday: Color = Color(0xFFFFCA28),
     val older: Color = Color(0xFFF06292),
+    val background: Color? = null,
 ) {
     fun colorFor(tier: ChatAgeTier): Color = when (tier) {
         ChatAgeTier.TODAY -> today
@@ -850,28 +851,38 @@ internal fun ChatAgeColorJumpButton(
     }
 }
 
+private enum class ColorTarget { TODAY, YESTERDAY, OLDER, BACKGROUND }
+
 @Composable
 internal fun ChatAgeColorPickerDialog(
     initial: ChatAgePalette,
     onSave: (ChatAgePalette) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var activeTier by remember { mutableStateOf(ChatAgeTier.TODAY) }
+    val defaultBg = MaterialTheme.colorScheme.background
+    var activeTarget by remember { mutableStateOf(ColorTarget.TODAY) }
     var todayColor by remember { mutableStateOf(initial.today) }
     var yesterdayColor by remember { mutableStateOf(initial.yesterday) }
     var olderColor by remember { mutableStateOf(initial.older) }
+    var backgroundColor by remember { mutableStateOf(initial.background ?: defaultBg) }
+    var bgCustomized by remember { mutableStateOf(initial.background != null) }
 
-    fun colorFor(tier: ChatAgeTier): Color = when (tier) {
-        ChatAgeTier.TODAY -> todayColor
-        ChatAgeTier.YESTERDAY -> yesterdayColor
-        ChatAgeTier.OLDER -> olderColor
+    fun colorFor(target: ColorTarget): Color = when (target) {
+        ColorTarget.TODAY -> todayColor
+        ColorTarget.YESTERDAY -> yesterdayColor
+        ColorTarget.OLDER -> olderColor
+        ColorTarget.BACKGROUND -> backgroundColor
     }
 
-    fun setColor(tier: ChatAgeTier, value: Color) {
-        when (tier) {
-            ChatAgeTier.TODAY -> todayColor = value
-            ChatAgeTier.YESTERDAY -> yesterdayColor = value
-            ChatAgeTier.OLDER -> olderColor = value
+    fun setColor(target: ColorTarget, value: Color) {
+        when (target) {
+            ColorTarget.TODAY -> todayColor = value
+            ColorTarget.YESTERDAY -> yesterdayColor = value
+            ColorTarget.OLDER -> olderColor = value
+            ColorTarget.BACKGROUND -> {
+                backgroundColor = value
+                bgCustomized = true
+            }
         }
     }
 
@@ -887,9 +898,9 @@ internal fun ChatAgeColorPickerDialog(
         brightness = hsv[2]
     }
 
-    // Sync HSV sliders whenever user switches between Today / Yesterday / Older tabs
-    androidx.compose.runtime.LaunchedEffect(activeTier) {
-        loadHsvFrom(colorFor(activeTier))
+    // Sync HSV sliders whenever user switches between Today / Yesterday / Old Chat / Background tabs
+    androidx.compose.runtime.LaunchedEffect(activeTarget) {
+        loadHsvFrom(colorFor(activeTarget))
     }
 
     fun updateFromHsv(h: Float, s: Float, v: Float) {
@@ -897,10 +908,10 @@ internal fun ChatAgeColorPickerDialog(
         saturation = s.coerceIn(0f, 1f)
         brightness = v.coerceIn(0f, 1f)
         val argb = android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, brightness))
-        setColor(activeTier, Color(argb))
+        setColor(activeTarget, Color(argb))
     }
 
-    val currentColor = colorFor(activeTier)
+    val currentColor = colorFor(activeTarget)
     val hexText = remember(currentColor) { String.format("#%06X", 0xFFFFFF and currentColor.toArgb()) }
 
     AlertDialog(
@@ -913,45 +924,54 @@ internal fun ChatAgeColorPickerDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // 3 Tier tabs (Today / Yesterday / Older)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val tabs = listOf(
-                        ChatAgeTier.TODAY to "Today",
-                        ChatAgeTier.YESTERDAY to "Yesterday",
-                        ChatAgeTier.OLDER to "Old Chat",
-                    )
-                    tabs.forEach { (tier, label) ->
-                        val selected = activeTier == tier
-                        val dot = colorFor(tier)
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) dot.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
-                            border = androidx.compose.foundation.BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) dot else Color.White.copy(alpha = 0.14f),
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { activeTier = tier },
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 2x2 tabs: Today / Yesterday / Old Chat / Background
+                val tabRows = listOf(
+                    listOf(ColorTarget.TODAY to "Today", ColorTarget.YESTERDAY to "Yesterday"),
+                    listOf(ColorTarget.OLDER to "Old Chat", ColorTarget.BACKGROUND to "Background"),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tabRows.forEach { rowTabs ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Box(Modifier.size(10.dp).clip(CircleShape).background(dot))
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    label,
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                )
+                            rowTabs.forEach { (target, label) ->
+                                val selected = activeTarget == target
+                                val dot = colorFor(target)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) dot.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) dot.copy(alpha = 0.95f) else Color.White.copy(alpha = 0.14f),
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { activeTarget = target },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(dot)
+                                                .border(0.8.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            label,
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -969,7 +989,7 @@ internal fun ChatAgeColorPickerDialog(
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
                         .onSizeChanged { boxSize = it }
-                        .pointerInput(activeTier, hue) {
+                        .pointerInput(activeTarget, hue) {
                             detectTapGestures { offset ->
                                 if (boxSize.width > 0 && boxSize.height > 0) {
                                     val s = (offset.x / boxSize.width.toFloat()).coerceIn(0f, 1f)
@@ -978,7 +998,7 @@ internal fun ChatAgeColorPickerDialog(
                                 }
                             }
                         }
-                        .pointerInput(activeTier, hue) {
+                        .pointerInput(activeTarget, hue) {
                             detectDragGestures { change, _ ->
                                 change.consume()
                                 if (boxSize.width > 0 && boxSize.height > 0) {
@@ -1032,7 +1052,7 @@ internal fun ChatAgeColorPickerDialog(
                         .clip(RoundedCornerShape(999.dp))
                         .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
                         .onSizeChanged { hueSize = it }
-                        .pointerInput(activeTier, saturation, brightness) {
+                        .pointerInput(activeTarget, saturation, brightness) {
                             detectTapGestures { offset ->
                                 if (hueSize.width > 0) {
                                     val h = (offset.x / hueSize.width.toFloat()).coerceIn(0f, 1f) * 360f
@@ -1040,7 +1060,7 @@ internal fun ChatAgeColorPickerDialog(
                                 }
                             }
                         }
-                        .pointerInput(activeTier, saturation, brightness) {
+                        .pointerInput(activeTarget, saturation, brightness) {
                             detectDragGestures { change, _ ->
                                 change.consume()
                                 if (hueSize.width > 0) {
@@ -1091,7 +1111,7 @@ internal fun ChatAgeColorPickerDialog(
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                     ) {
                         Text(
-                            "Preview",
+                            if (activeTarget == ColorTarget.BACKGROUND) "Background" else "Preview",
                             color = previewTextColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1109,7 +1129,9 @@ internal fun ChatAgeColorPickerDialog(
                         todayColor = defaults.today
                         yesterdayColor = defaults.yesterday
                         olderColor = defaults.older
-                        loadHsvFrom(colorFor(activeTier))
+                        backgroundColor = defaultBg
+                        bgCustomized = false
+                        loadHsvFrom(colorFor(activeTarget))
                     },
                 ) {
                     Text("Reset", color = Color(0xFFFFB74D))
@@ -1121,7 +1143,16 @@ internal fun ChatAgeColorPickerDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(ChatAgePalette(today = todayColor, yesterday = yesterdayColor, older = olderColor)) },
+                onClick = {
+                    onSave(
+                        ChatAgePalette(
+                            today = todayColor,
+                            yesterday = yesterdayColor,
+                            older = olderColor,
+                            background = if (bgCustomized) backgroundColor else null,
+                        ),
+                    )
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9800), contentColor = Color(0xFF1F1105)),
                 shape = RoundedCornerShape(10.dp),
             ) {

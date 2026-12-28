@@ -817,6 +817,15 @@ class AppPreferences(private val context: Context) {
             .apply()
     }
 
+    fun loadChatBackgroundColor(): Long? =
+        if (preferences.contains("chat_age_bg_color")) preferences.getLong("chat_age_bg_color", 0L) else null
+
+    fun saveChatBackgroundColor(argb: Long?) {
+        val editor = preferences.edit()
+        if (argb == null) editor.remove("chat_age_bg_color") else editor.putLong("chat_age_bg_color", argb)
+        editor.apply()
+    }
+
     /** Persists queued/staged follow-up prompts across app minimize, restart, and APK updates. */
     fun saveQueuedFollowUps(items: List<com.jarves.mh.ui.QueuedFollowUp>) {
         if (items.isEmpty()) {
