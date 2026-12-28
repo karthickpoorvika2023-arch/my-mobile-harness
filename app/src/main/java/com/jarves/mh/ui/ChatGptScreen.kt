@@ -280,15 +280,44 @@ private class StandaloneChatStore(context: Context) {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    private fun hashPasswordFingerprint(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("mh_cgpt_lock_fp_v1:$raw".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     fun setLockPassword(chatId: String, password: String) {
-        prefs.edit().putString("chat_lock_pw_hash_$chatId", hashChatPassword(chatId, password)).apply()
+        prefs.edit()
+            .putString("chat_lock_pw_hash_$chatId", hashChatPassword(chatId, password))
+            .putString("chat_lock_pw_fp_$chatId", hashPasswordFingerprint(password))
+            .apply()
     }
 
     fun removeLockPassword(chatId: String) {
         prefs.edit()
             .remove("chat_lock_pw_hash_$chatId")
+            .remove("chat_lock_pw_fp_$chatId")
             .remove("chat_lock_recovery_phone_$chatId")
             .apply()
+    }
+
+    fun isPasswordUsedByOtherChat(
+        excludeChatId: String?,
+        password: String,
+        lockedChatIds: List<String>,
+    ): Boolean {
+        if (password.isEmpty()) return false
+        val candidateFp = hashPasswordFingerprint(password)
+        return lockedChatIds.any { otherId ->
+            if (otherId == excludeChatId) return@any false
+            val storedFp = prefs.getString("chat_lock_pw_fp_$otherId", null)?.takeIf { it.isNotBlank() }
+            if (storedFp != null) {
+                storedFp == candidateFp
+            } else {
+                // Backward compatibility for chats locked before fingerprint uniqueness tracking
+                verifyLockPassword(otherId, password)
+            }
+        }
     }
 
     fun verifyLockPassword(chatId: String, password: String): Boolean {
@@ -1500,6 +1529,10 @@ internal fun ChatGptScreen(
         val targetTitle = savedChats.firstOrNull { it.id == targetId }?.title?.takeIf(String::isNotBlank) ?: "this chat"
         val checks = evaluateLockPassword(lockNewPasswordDraft)
         val mismatch = lockConfirmPasswordDraft.isNotEmpty() && lockNewPasswordDraft != lockConfirmPasswordDraft
+        val lockedChatIds = savedChats.filter { it.isLocked }.map { it.id }
+        val isDuplicatePw = remember(lockNewPasswordDraft, lockedChatIds, targetId) {
+            checks.isValid && store.isPasswordUsedByOtherChat(targetId, lockNewPasswordDraft, lockedChatIds)
+        }
         AlertDialog(
             onDismissRequest = {
                 showSetLockPasswordDialog = false
@@ -1521,7 +1554,15 @@ internal fun ChatGptScreen(
                         value = lockNewPasswordDraft,
                         onValueChange = { lockNewPasswordDraft = it },
                         label = "Password",
+                        isError = isDuplicatePw,
                     )
+                    if (isDuplicatePw) {
+                        Text(
+                            "This password is already used on another chat. Please create a new password.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     PasswordOutlinedField(
                         value = lockConfirmPasswordDraft,
                         onValueChange = { lockConfirmPasswordDraft = it },
@@ -1535,9 +1576,13 @@ internal fun ChatGptScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = checks.isValid && lockNewPasswordDraft == lockConfirmPasswordDraft,
+                    enabled = checks.isValid && !isDuplicatePw && lockNewPasswordDraft == lockConfirmPasswordDraft,
                     onClick = {
                         if (targetId != null) {
+                            if (store.isPasswordUsedByOtherChat(targetId, lockNewPasswordDraft, lockedChatIds)) {
+                                Toast.makeText(context, "This password is already used on another chat", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
                             store.setLockPassword(targetId, lockNewPasswordDraft)
                             savedChats = savedChats.map {
                                 if (it.id == targetId) it.copy(isLocked = true) else it
@@ -1668,6 +1713,10 @@ internal fun ChatGptScreen(
         val targetTitle = savedChats.firstOrNull { it.id == targetId }?.title?.takeIf(String::isNotBlank) ?: "this chat"
         val checks = evaluateLockPassword(changeNewLockPwDraft)
         val mismatch = changeConfirmLockPwDraft.isNotEmpty() && changeNewLockPwDraft != changeConfirmLockPwDraft
+        val lockedChatIds = savedChats.filter { it.isLocked }.map { it.id }
+        val isDuplicatePw = remember(changeNewLockPwDraft, lockedChatIds, targetId) {
+            checks.isValid && store.isPasswordUsedByOtherChat(targetId, changeNewLockPwDraft, lockedChatIds)
+        }
         AlertDialog(
             onDismissRequest = { showChangeLockPasswordDialog = false },
             title = { Text("Change lock password") },
@@ -1691,7 +1740,15 @@ internal fun ChatGptScreen(
                         value = changeNewLockPwDraft,
                         onValueChange = { changeNewLockPwDraft = it },
                         label = "New password",
+                        isError = isDuplicatePw,
                     )
+                    if (isDuplicatePw) {
+                        Text(
+                            "This password is already used on another chat. Please create a new password.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     PasswordOutlinedField(
                         value = changeConfirmLockPwDraft,
                         onValueChange = { changeConfirmLockPwDraft = it },
@@ -1714,10 +1771,14 @@ internal fun ChatGptScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = oldLockPwDraft.isNotEmpty() && checks.isValid && changeNewLockPwDraft == changeConfirmLockPwDraft,
+                    enabled = oldLockPwDraft.isNotEmpty() && checks.isValid && !isDuplicatePw && changeNewLockPwDraft == changeConfirmLockPwDraft,
                     onClick = {
                         if (!store.verifyLockPassword(targetId, oldLockPwDraft)) {
                             changePwError = "Current password is incorrect"
+                            return@Button
+                        }
+                        if (store.isPasswordUsedByOtherChat(targetId, changeNewLockPwDraft, lockedChatIds)) {
+                            changePwError = "This password is already used on another chat. Please create a new password."
                             return@Button
                         }
                         store.setLockPassword(targetId, changeNewLockPwDraft)
@@ -1738,6 +1799,10 @@ internal fun ChatGptScreen(
         val targetTitle = savedChats.firstOrNull { it.id == targetId }?.title?.takeIf(String::isNotBlank) ?: "this chat"
         val newChecks = evaluateLockPassword(resetNewPwDraft)
         val newMismatch = resetConfirmPwDraft.isNotEmpty() && resetNewPwDraft != resetConfirmPwDraft
+        val lockedChatIds = savedChats.filter { it.isLocked }.map { it.id }
+        val isDuplicatePw = remember(resetNewPwDraft, lockedChatIds, targetId) {
+            newChecks.isValid && store.isPasswordUsedByOtherChat(targetId, resetNewPwDraft, lockedChatIds)
+        }
         AlertDialog(
             onDismissRequest = {
                 showResetLockPasswordDialog = false
@@ -1761,7 +1826,15 @@ internal fun ChatGptScreen(
                         value = resetNewPwDraft,
                         onValueChange = { resetNewPwDraft = it },
                         label = "New password",
+                        isError = isDuplicatePw,
                     )
+                    if (isDuplicatePw) {
+                        Text(
+                            "This password is already used on another chat. Please create a new password.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     PasswordOutlinedField(
                         value = resetConfirmPwDraft,
                         onValueChange = { resetConfirmPwDraft = it },
@@ -1775,9 +1848,13 @@ internal fun ChatGptScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = targetId != null && newChecks.isValid && resetNewPwDraft == resetConfirmPwDraft,
+                    enabled = targetId != null && newChecks.isValid && !isDuplicatePw && resetNewPwDraft == resetConfirmPwDraft,
                     onClick = {
                         if (targetId != null) {
+                            if (store.isPasswordUsedByOtherChat(targetId, resetNewPwDraft, lockedChatIds)) {
+                                Toast.makeText(context, "This password is already used on another chat", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
                             store.setLockPassword(targetId, resetNewPwDraft)
                             Toast.makeText(context, "Password reset for \"$targetTitle\"", Toast.LENGTH_SHORT).show()
                         }
