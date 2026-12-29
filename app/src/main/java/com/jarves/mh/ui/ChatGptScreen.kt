@@ -229,12 +229,26 @@ private val STANDALONE_AGENT_OPTIONS = listOf(
     AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
 )
 
+private data class StandaloneAttachmentRef(
+    val label: String,
+    val path: String,
+    val mime: String = "application/octet-stream",
+)
+
+private data class StandaloneAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val file: File,
+    val label: String,
+    val mime: String,
+)
+
 private data class StandaloneMessage(
     val id: String = UUID.randomUUID().toString(),
     val fromUser: Boolean,
     val text: String,
     val attachmentLabel: String? = null,
     val audioPath: String? = null,
+    val attachments: List<StandaloneAttachmentRef> = emptyList(),
     val timestampMillis: Long = System.currentTimeMillis(),
     val durationMillis: Long? = null,
     val isPinned: Boolean = false,
@@ -245,6 +259,13 @@ private data class StandaloneMessage(
     val hiddenPromptTa: String? = null,
     val reaction: String? = null, // "like" | "dislike" | null
 )
+
+private fun StandaloneMessage.resolvedAttachments(): List<StandaloneAttachmentRef> {
+    if (attachments.isNotEmpty()) return attachments
+    val p = audioPath?.takeIf(String::isNotBlank) ?: return emptyList()
+    val lbl = attachmentLabel?.takeIf(String::isNotBlank) ?: File(p).name
+    return listOf(StandaloneAttachmentRef(label = lbl, path = p))
+}
 
 private data class SavedStandaloneChat(
     val id: String,
@@ -394,12 +415,28 @@ private class StandaloneChatStore(context: Context) {
                 val msgArr = obj.optJSONArray("messages") ?: JSONArray()
                 val msgs = (0 until msgArr.length()).mapNotNull { j ->
                     val m = msgArr.optJSONObject(j) ?: return@mapNotNull null
+                    val attArr = m.optJSONArray("attachments")
+                    val parsedAtts = if (attArr != null) {
+                        (0 until attArr.length()).mapNotNull { k ->
+                            val ao = attArr.optJSONObject(k) ?: return@mapNotNull null
+                            val path = ao.optString("path").trim()
+                            if (path.isEmpty()) return@mapNotNull null
+                            StandaloneAttachmentRef(
+                                label = ao.optString("label").ifBlank { File(path).name },
+                                path = path,
+                                mime = ao.optString("mime").ifBlank { "application/octet-stream" },
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
                     StandaloneMessage(
                         id = m.optString("id").ifBlank { UUID.randomUUID().toString() },
                         fromUser = m.optBoolean("fromUser"),
                         text = m.optString("text"),
                         attachmentLabel = m.optString("attachmentLabel").takeIf(String::isNotBlank),
                         audioPath = m.optString("audioPath").takeIf(String::isNotBlank),
+                        attachments = parsedAtts,
                         timestampMillis = m.optLong("timestampMillis", System.currentTimeMillis()),
                         durationMillis = m.optLong("durationMillis", -1L).takeIf { it >= 0L },
                         isPinned = m.optBoolean("isPinned", false),
@@ -431,6 +468,15 @@ private class StandaloneChatStore(context: Context) {
         chats.forEach { chat ->
             val msgArr = JSONArray()
             chat.messages.forEach { m ->
+                val attArr = JSONArray()
+                m.attachments.forEach { ref ->
+                    attArr.put(
+                        JSONObject()
+                            .put("label", ref.label)
+                            .put("path", ref.path)
+                            .put("mime", ref.mime),
+                    )
+                }
                 msgArr.put(
                     JSONObject()
                         .put("id", m.id)
@@ -438,6 +484,7 @@ private class StandaloneChatStore(context: Context) {
                         .put("text", m.text)
                         .put("attachmentLabel", m.attachmentLabel.orEmpty())
                         .put("audioPath", m.audioPath.orEmpty())
+                        .put("attachments", attArr)
                         .put("timestampMillis", m.timestampMillis)
                         .put("durationMillis", m.durationMillis ?: -1L)
                         .put("isPinned", m.isPinned)
@@ -897,9 +944,30 @@ internal fun ChatGptScreen(
         }
     }
     var promptDraft by remember { mutableStateOf("") }
-    var pendingAttachmentLabel by remember { mutableStateOf<String?>(null) }
-    var pendingAttachmentMime by remember { mutableStateOf<String?>(null) }
-    var pendingAudioFile by remember { mutableStateOf<File?>(null) }
+    val pendingAttachments = remember { mutableStateListOf<StandaloneAttachment>() }
+    val addPendingAttachment: (File, String, String) -> Unit = { file, label, mime ->
+        if (file.isFile && pendingAttachments.none { it.file.absolutePath == file.absolutePath }) {
+            pendingAttachments.add(
+                StandaloneAttachment(
+                    file = file,
+                    label = label.ifBlank { file.name },
+                    mime = mime.ifBlank { "application/octet-stream" },
+                ),
+            )
+        }
+    }
+    val removePendingAttachment: (StandaloneAttachment) -> Unit = { att ->
+        if (InlineAudioPlaybackManager.activeKey == "cgpt_pending:${att.id}") {
+            InlineAudioPlaybackManager.release()
+        }
+        pendingAttachments.removeAll { it.id == att.id }
+    }
+    val clearPendingAttachments: () -> Unit = {
+        if (InlineAudioPlaybackManager.activeKey?.startsWith("cgpt_pending:") == true) {
+            InlineAudioPlaybackManager.release()
+        }
+        pendingAttachments.clear()
+    }
     LaunchedEffect(pendingIncomingPrompt, pendingIncomingFilePath) {
         val incoming = pendingIncomingPrompt?.trim()
         val incomingFile = pendingIncomingFilePath?.let { File(it) }?.takeIf { it.isFile }
@@ -921,9 +989,11 @@ internal fun ChatGptScreen(
                 promptDraft = if (promptDraft.isBlank()) incoming else "$promptDraft\n$incoming"
             }
             if (incomingFile != null) {
-                pendingAudioFile = incomingFile
-                pendingAttachmentLabel = incomingFile.name
-                pendingAttachmentMime = pendingIncomingFileMime ?: "image/jpeg"
+                addPendingAttachment(
+                    incomingFile,
+                    incomingFile.name,
+                    pendingIncomingFileMime ?: "image/jpeg",
+                )
             } else if (!incoming.isNullOrBlank()) {
                 val urlMatch = Regex("""https?://\S+""").find(incoming)?.value?.trimEnd('.', ',', ')', ']')
                 if (urlMatch != null) {
@@ -931,13 +1001,12 @@ internal fun ChatGptScreen(
                         runCatching { downloadSharedImageUrl(context, urlMatch) }.getOrNull()
                     }
                     if (fetched != null) {
-                        pendingAudioFile = fetched.first
-                        pendingAttachmentLabel = fetched.first.name
-                        pendingAttachmentMime = when (fetched.first.extension.lowercase()) {
+                        val fetchedMime = when (fetched.first.extension.lowercase()) {
                             "png" -> "image/png"
                             "webp" -> "image/webp"
                             else -> "image/jpeg"
                         }
+                        addPendingAttachment(fetched.first, fetched.first.name, fetchedMime)
                         Toast.makeText(context, "Image preview loaded from link", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -977,9 +1046,8 @@ internal fun ChatGptScreen(
                 val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
                 val permanent = File(attachDir, "voice_${System.currentTimeMillis()}.m4a")
                 runCatching { recorded.copyTo(permanent, overwrite = true); recorded.delete() }
-                pendingAudioFile = if (permanent.isFile) permanent else recorded
-                pendingAttachmentLabel = permanent.name
-                pendingAttachmentMime = "audio/mp4"
+                val finalAudio = if (permanent.isFile) permanent else recorded
+                addPendingAttachment(finalAudio, finalAudio.name, "audio/mp4")
                 Toast.makeText(context, context.getString(R.string.voice_attached), Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, context.getString(R.string.voice_too_short), Toast.LENGTH_SHORT).show()
@@ -1175,7 +1243,16 @@ internal fun ChatGptScreen(
             else -> "file_${System.currentTimeMillis()}.$ext"
         }
         val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
-        val dest = File(attachDir, safeName)
+        var dest = File(attachDir, safeName)
+        if (dest.exists() && dest.length() > 0L) {
+            val baseName = safeName.substringBeforeLast('.')
+            val suffix = safeName.substringAfterLast('.', ext)
+            var idx = 1
+            while (dest.exists() && dest.length() > 0L) {
+                dest = File(attachDir, "${baseName}_${System.currentTimeMillis()}_$idx.$suffix")
+                idx++
+            }
+        }
         val copied = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 dest.outputStream().use { output -> input.copyTo(output) }
@@ -1183,25 +1260,22 @@ internal fun ChatGptScreen(
             dest.isFile && dest.length() > 0L
         }.getOrDefault(false)
         if (copied) {
-            InlineAudioPlaybackManager.release()
-            pendingAudioFile = dest
-            pendingAttachmentLabel = dest.name
-            pendingAttachmentMime = mime
+            addPendingAttachment(dest, dest.name, mime)
         } else {
             Toast.makeText(context, "Could not attach file", Toast.LENGTH_SHORT).show()
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) attachPickedUri(uri)
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
+        uris.forEach { uri -> attachPickedUri(uri) }
     }
 
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) attachPickedUri(uri)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        uris.forEach { uri -> attachPickedUri(uri) }
     }
 
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        if (uri != null) attachPickedUri(uri, forceImage = false)
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris: List<Uri> ->
+        uris.forEach { uri -> attachPickedUri(uri, forceImage = false) }
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
@@ -1300,9 +1374,7 @@ internal fun ChatGptScreen(
         }
         StandaloneChatBgRunner.clearError(activeChatId)
         messages.clear()
-        pendingAttachmentLabel = null
-        pendingAttachmentMime = null
-        pendingAudioFile = null
+        clearPendingAttachments()
         promptDraft = ""
         isTemporaryChatMode = temporary
         val nextId = UUID.randomUUID().toString()
@@ -1322,9 +1394,7 @@ internal fun ChatGptScreen(
         unlockedChatIds.clear()
         StandaloneChatBgRunner.clearError(activeChatId)
         messages.clear()
-        pendingAttachmentLabel = null
-        pendingAttachmentMime = null
-        pendingAudioFile = null
+        clearPendingAttachments()
         promptDraft = ""
         isTemporaryChatMode = false
         val nextId = UUID.randomUUID().toString()
@@ -1383,9 +1453,7 @@ internal fun ChatGptScreen(
         activeChatId = branchId
         activeChatFolder = branchFolder
         isTemporaryChatMode = false
-        pendingAttachmentLabel = null
-        pendingAttachmentMime = null
-        pendingAudioFile = null
+        clearPendingAttachments()
         promptDraft = ""
         messages.clear()
         messages.addAll(branchedMsgs)
@@ -1403,10 +1471,19 @@ internal fun ChatGptScreen(
     ) {
         val text = (overrideText ?: promptDraft).trim()
         val bubbleText = displayUserText?.trim()?.takeIf(String::isNotBlank) ?: text
-        val attFile = overrideAttachmentFile ?: pendingAudioFile
-        val attLabel = attFile?.name ?: pendingAttachmentLabel
-        val attMime = overrideAttachmentMime ?: pendingAttachmentMime ?: if (attLabel?.endsWith(".m4a", true) == true) "audio/mp4" else "application/octet-stream"
-        if (text.isBlank() && attFile == null && attLabel == null) return
+        val effectivePending: List<StandaloneAttachment> = if (overrideAttachmentFile != null) {
+            listOf(
+                StandaloneAttachment(
+                    file = overrideAttachmentFile,
+                    label = overrideAttachmentFile.name,
+                    mime = overrideAttachmentMime
+                        ?: if (overrideAttachmentFile.name.endsWith(".m4a", true)) "audio/mp4" else "application/octet-stream",
+                ),
+            )
+        } else {
+            pendingAttachments.toList()
+        }
+        if (text.isBlank() && effectivePending.isEmpty()) return
         if (standaloneAgent == AgentKind.CHATGPT && getOpenAiApiKey().trim().isBlank()) {
             apiKeyDraft = ""
             showKeyDialog = true
@@ -1414,38 +1491,42 @@ internal fun ChatGptScreen(
         }
         StandaloneChatBgRunner.clearError(activeChatId)
 
-        // Ensure attached file lives inside mounted /workspace/standalone-chat/attachments/
-        val guestAttachFile = attFile?.takeIf { it.isFile }?.let { src ->
-            val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
-            if (src.parentFile?.canonicalPath == attachDir.canonicalPath) {
+        // Ensure all attached files live inside mounted /workspace/standalone-chat/attachments/
+        val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+        val guestAttachRefs = effectivePending.mapNotNull { att ->
+            val src = att.file.takeIf { it.isFile } ?: return@mapNotNull null
+            val guestFile = if (src.parentFile?.canonicalPath == attachDir.canonicalPath) {
                 src
             } else {
                 val dest = File(attachDir, src.name)
                 runCatching { src.copyTo(dest, overwrite = true) }
                 if (dest.isFile) dest else src
             }
+            StandaloneAttachmentRef(
+                label = att.label.ifBlank { guestFile.name },
+                path = guestFile.absolutePath,
+                mime = att.mime.ifBlank { "application/octet-stream" },
+            )
         }
+        val firstRef = guestAttachRefs.firstOrNull()
 
         if (appendUserBubble) {
-            val attachedPath = guestAttachFile?.absolutePath
             messages.add(
                 StandaloneMessage(
                     fromUser = true,
                     text = bubbleText,
-                    attachmentLabel = attLabel,
-                    audioPath = attachedPath,
+                    attachmentLabel = firstRef?.label,
+                    audioPath = firstRef?.path,
+                    attachments = guestAttachRefs,
                     timestampMillis = System.currentTimeMillis(),
                     hiddenPrompt = hiddenPromptText?.takeIf(String::isNotBlank),
                     hiddenPromptTa = hiddenPromptTaText?.takeIf(String::isNotBlank),
                 ),
             )
             promptDraft = ""
-            if (InlineAudioPlaybackManager.activeKey?.startsWith("cgpt_pending:") == true) {
-                InlineAudioPlaybackManager.release()
+            if (overrideAttachmentFile == null) {
+                clearPendingAttachments()
             }
-            pendingAttachmentLabel = null
-            pendingAttachmentMime = null
-            pendingAudioFile = null
             persistCurrentChat()
         }
 
@@ -1454,15 +1535,24 @@ internal fun ChatGptScreen(
         } else {
             text
         }
-        val baseRuntimePrompt = if (guestAttachFile == null) {
+        val baseRuntimePrompt = if (guestAttachRefs.isEmpty()) {
             effectiveText
         } else {
-            val requestText = effectiveText.ifBlank { "Please listen to or inspect the attached file and respond directly to the user's request." }
+            val requestText = effectiveText.ifBlank {
+                if (guestAttachRefs.size == 1) {
+                    "Please listen to or inspect the attached file and respond directly to the user's request."
+                } else {
+                    "Please listen to or inspect all attached files and respond directly to the user's request."
+                }
+            }
             buildString {
                 appendLine(requestText)
                 appendLine()
                 appendLine("<attached_files>")
-                appendLine("- ${guestAttachFile.name}: /workspace/standalone-chat/attachments/${guestAttachFile.name} ($attMime)")
+                guestAttachRefs.forEach { ref ->
+                    val name = File(ref.path).name
+                    appendLine("- $name: /workspace/standalone-chat/attachments/$name (${ref.mime})")
+                }
                 appendLine("These files were explicitly attached by the user. Inspect them and respond directly to the user's voice message or request.")
                 appendLine("</attached_files>")
             }
@@ -1480,8 +1570,11 @@ internal fun ChatGptScreen(
         val targetTemporaryNow = isTemporaryChatMode
         val historyForAgent = messages.map { ChatMessage(fromUser = it.fromUser, text = it.hiddenPrompt ?: it.text) }
 
-        val hasImageAttach = guestAttachFile != null &&
-            guestAttachFile.extension.lowercase(Locale.US) in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+        val hasImageAttach = guestAttachRefs.any { ref ->
+            val ext = File(ref.path).extension.lowercase(Locale.US)
+            ref.mime.startsWith("image/", ignoreCase = true) ||
+                ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+        }
         val likelyImageGen = !hiddenPromptText.isNullOrBlank() ||
             isImageGenerationPrompt(baseRuntimePrompt, hasImageAttach)
 
@@ -2077,9 +2170,7 @@ internal fun ChatGptScreen(
                         overrideAttachmentMime = mime,
                     )
                 } else if (imageFile != null) {
-                    pendingAudioFile = imageFile
-                    pendingAttachmentLabel = imageFile.name
-                    pendingAttachmentMime = mime
+                    addPendingAttachment(imageFile, imageFile.name, mime)
                 }
             },
         )
@@ -2091,9 +2182,7 @@ internal fun ChatGptScreen(
             onDismiss = { showLibraryHub = false },
             onAddFileToChat = { file, mime ->
                 showLibraryHub = false
-                pendingAudioFile = file
-                pendingAttachmentLabel = file.name
-                pendingAttachmentMime = mime
+                addPendingAttachment(file, file.name, mime)
                 Toast.makeText(context, "Added to chat", Toast.LENGTH_SHORT).show()
             },
         )
@@ -3435,75 +3524,87 @@ internal fun ChatGptScreen(
                                 modifier = Modifier.widthIn(max = 300.dp),
                             ) {
                                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    val attachedFile = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
-                                    val attLabel = msg.attachmentLabel ?: attachedFile?.name.orEmpty()
-                                    val mediaKind = if (attachedFile != null) {
-                                        detectChatAttachmentKind(attachedFile, attLabel, null)
-                                    } else {
-                                        "file"
-                                    }
-                                    if (attachedFile != null && mediaKind == "audio") {
-                                        val audioKey = "cgpt:${msg.id}"
-                                        InlineAudioPlayer(
-                                            playbackKey = audioKey,
-                                            audioFile = attachedFile,
-                                            displayName = attLabel,
-                                            sizeLabel = formatAttachmentSizeLabel(attachedFile),
-                                            onOpen = { previewChatAudioFile = Triple(audioKey, attLabel, attachedFile) },
-                                        )
-                                        if (msg.text.isNotBlank()) Spacer(Modifier.height(6.dp))
-                                    } else if (attachedFile != null && mediaKind == "image") {
-                                        var thumbBmp by remember(attachedFile.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
-                                        LaunchedEffect(attachedFile.absolutePath) {
-                                            thumbBmp = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                                    BitmapFactory.decodeFile(attachedFile.absolutePath, bounds)
-                                                    var sample = 1
-                                                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-                                                    while (maxDim / sample > 720) sample *= 2
-                                                    BitmapFactory.decodeFile(
-                                                        attachedFile.absolutePath,
-                                                        BitmapFactory.Options().apply { inSampleSize = sample },
-                                                    )?.asImageBitmap()
-                                                }.getOrNull()
+                                    val resolvedAtts = msg.resolvedAttachments()
+                                    if (resolvedAtts.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            resolvedAtts.forEachIndexed { attIdx, ref ->
+                                                val attachedFile = ref.path.takeIf(String::isNotBlank)?.let { File(it) }?.takeIf { it.isFile }
+                                                val attLabel = ref.label.ifBlank { attachedFile?.name.orEmpty() }
+                                                val mediaKind = if (attachedFile != null) {
+                                                    detectChatAttachmentKind(attachedFile, attLabel, ref.mime)
+                                                } else {
+                                                    "file"
+                                                }
+                                                when {
+                                                    attachedFile != null && mediaKind == "audio" -> {
+                                                        val audioKey = "cgpt:${msg.id}:$attIdx"
+                                                        InlineAudioPlayer(
+                                                            playbackKey = audioKey,
+                                                            audioFile = attachedFile,
+                                                            displayName = attLabel,
+                                                            sizeLabel = formatAttachmentSizeLabel(attachedFile),
+                                                            onOpen = { previewChatAudioFile = Triple(audioKey, attLabel, attachedFile) },
+                                                        )
+                                                    }
+                                                    attachedFile != null && mediaKind == "image" -> {
+                                                        var thumbBmp by remember(attachedFile.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
+                                                        LaunchedEffect(attachedFile.absolutePath) {
+                                                            thumbBmp = withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                                                    BitmapFactory.decodeFile(attachedFile.absolutePath, bounds)
+                                                                    var sample = 1
+                                                                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                                                                    while (maxDim / sample > 720) sample *= 2
+                                                                    BitmapFactory.decodeFile(
+                                                                        attachedFile.absolutePath,
+                                                                        BitmapFactory.Options().apply { inSampleSize = sample },
+                                                                    )?.asImageBitmap()
+                                                                }.getOrNull()
+                                                            }
+                                                        }
+                                                        val bmp = thumbBmp
+                                                        if (bmp != null) {
+                                                            Image(
+                                                                bitmap = bmp,
+                                                                contentDescription = msg.text.ifBlank { "Attached image" },
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .heightIn(min = 120.dp, max = 230.dp)
+                                                                    .clip(RoundedCornerShape(12.dp))
+                                                                    .clickable { previewChatImageFile = attachedFile },
+                                                            )
+                                                        } else {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(140.dp)
+                                                                    .clip(RoundedCornerShape(12.dp))
+                                                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                                            }
+                                                        }
+                                                    }
+                                                    attachedFile != null && mediaKind == "video" -> {
+                                                        ChatVideoThumbnailCard(
+                                                            videoFile = attachedFile,
+                                                            displayName = attLabel,
+                                                            sizeLabel = formatAttachmentSizeLabel(attachedFile),
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(172.dp),
+                                                            onClick = { previewChatVideoFile = attLabel to attachedFile },
+                                                        )
+                                                    }
+                                                    attLabel.isNotBlank() -> {
+                                                        Text("📎 $attLabel", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                                    }
+                                                }
                                             }
                                         }
-                                        val bmp = thumbBmp
-                                        if (bmp != null) {
-                                            Image(
-                                                bitmap = bmp,
-                                                contentDescription = msg.text.ifBlank { "Attached image" },
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 120.dp, max = 230.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .clickable { previewChatImageFile = attachedFile },
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(140.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                            }
-                                        }
-                                        if (msg.text.isNotBlank()) Spacer(Modifier.height(8.dp))
-                                    } else if (attachedFile != null && mediaKind == "video") {
-                                        ChatVideoThumbnailCard(
-                                            videoFile = attachedFile,
-                                            displayName = attLabel,
-                                            sizeLabel = formatAttachmentSizeLabel(attachedFile),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(172.dp),
-                                            onClick = { previewChatVideoFile = attLabel to attachedFile },
-                                        )
                                         if (msg.text.isNotBlank()) Spacer(Modifier.height(8.dp))
                                     } else {
                                         msg.attachmentLabel?.let { lbl ->
@@ -3684,13 +3785,12 @@ internal fun ChatGptScreen(
                                             runCatching { genFile.copyTo(dest, overwrite = true) }
                                             if (dest.isFile) dest else genFile
                                         }
-                                        pendingAudioFile = copyDest
-                                        pendingAttachmentLabel = copyDest.name
-                                        pendingAttachmentMime = when (copyDest.extension.lowercase(Locale.US)) {
+                                        val copyMime = when (copyDest.extension.lowercase(Locale.US)) {
                                             "jpg", "jpeg" -> "image/jpeg"
                                             "webp" -> "image/webp"
                                             else -> "image/png"
                                         }
+                                        addPendingAttachment(copyDest, copyDest.name, copyMime)
                                         Toast.makeText(context, "Image attached — speak or type changes", Toast.LENGTH_SHORT).show()
                                     },
                                     onRegenerate = { reloadMessage(msg) },
@@ -3952,33 +4052,61 @@ internal fun ChatGptScreen(
             }
         }
 
-        pendingAttachmentLabel?.let { label ->
-            val currentFile = pendingAudioFile?.takeIf { it.isFile }
-            val pendingKind = detectChatAttachmentKind(currentFile, label, pendingAttachmentMime)
-            val clearPendingAttachment: () -> Unit = {
-                if (pendingKind == "audio") {
-                    InlineAudioPlaybackManager.release()
-                }
-                pendingAttachmentLabel = null
-                pendingAttachmentMime = null
-                pendingAudioFile = null
-            }
-            Box(
+        if (pendingAttachments.isNotEmpty()) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                PendingAttachmentPreviewCard(
-                    kind = pendingKind,
-                    file = currentFile,
-                    label = label,
-                    surfaceColor = surfaceColor,
-                    accentColor = chatGptBlue,
-                    onPreviewImage = { f -> previewChatImageFile = f },
-                    onPreviewVideo = { f -> previewChatVideoFile = label to f },
-                    onPreviewAudio = { key, f -> previewChatAudioFile = Triple(key, label, f) },
-                    onRemove = clearPendingAttachment,
-                )
+                if (pendingAttachments.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${pendingAttachments.size} attached",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Clear all",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { clearPendingAttachments() }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    pendingAttachments.forEach { att ->
+                        val pendingKind = detectChatAttachmentKind(att.file.takeIf { it.isFile }, att.label, att.mime)
+                        val playKey = "cgpt_pending:${att.id}"
+                        PendingAttachmentPreviewCard(
+                            kind = pendingKind,
+                            file = att.file.takeIf { it.isFile },
+                            label = att.label,
+                            audioPlaybackKey = playKey,
+                            surfaceColor = surfaceColor,
+                            accentColor = chatGptBlue,
+                            onPreviewImage = { f -> previewChatImageFile = f },
+                            onPreviewVideo = { f -> previewChatVideoFile = att.label to f },
+                            onPreviewAudio = { key, f -> previewChatAudioFile = Triple(key, att.label, f) },
+                            onRemove = { removePendingAttachment(att) },
+                        )
+                    }
+                }
             }
         }
 
@@ -4094,6 +4222,26 @@ internal fun ChatGptScreen(
                             )
                         }
                     }
+                    // Quick 1-tap Photos/Video multi-picker beside + (matching Projects chat composer)
+                    IconButton(
+                        onClick = {
+                            runCatching {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                )
+                            }.onFailure {
+                                imagePicker.launch("image/*")
+                            }
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = "Add photos or videos",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                     Box(
                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 8.dp),
                         contentAlignment = Alignment.CenterStart,
@@ -4174,7 +4322,7 @@ internal fun ChatGptScreen(
                     }
                 }
             }
-            val canSend = promptDraft.isNotBlank() || pendingAttachmentLabel != null
+            val canSend = promptDraft.isNotBlank() || pendingAttachments.isNotEmpty()
             Surface(
                 shape = CircleShape,
                 color = chatGptBlue,
@@ -4953,6 +5101,7 @@ private fun PendingAttachmentPreviewCard(
     kind: String,
     file: File?,
     label: String,
+    audioPlaybackKey: String,
     surfaceColor: Color,
     accentColor: Color,
     onPreviewImage: (File) -> Unit,
@@ -4965,13 +5114,12 @@ private fun PendingAttachmentPreviewCard(
 
     when {
         kind == "audio" && file != null -> {
-            val playKey = "cgpt_pending:${file.absolutePath}"
             InlineAudioPlayer(
-                playbackKey = playKey,
+                playbackKey = audioPlaybackKey,
                 audioFile = file,
                 displayName = label,
                 sizeLabel = sizeLabel,
-                onOpen = { onPreviewAudio(playKey, file) },
+                onOpen = { onPreviewAudio(audioPlaybackKey, file) },
                 onRemove = onRemove,
             )
         }
