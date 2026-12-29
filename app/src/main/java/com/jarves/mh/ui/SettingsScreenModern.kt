@@ -147,6 +147,7 @@ fun SettingsScreen(
     initialDebugUpdateManifestUrl: String = "",
     onSetDebugUpdateManifestUrl: (String) -> Unit = {},
     onClearDebugUpdateManifestUrl: () -> Unit = {},
+    onCheckForAppUpdate: () -> Unit = {},
     onRefreshDiagnostics: () -> Unit = {},
     onStopInactiveProcesses: () -> Unit = {},
     onClearRuntimeCache: () -> Unit = {},
@@ -580,7 +581,10 @@ fun SettingsScreen(
             item {
                 Surface(
                     color = Color.Transparent,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onCheckForAppUpdate() }
+                        .padding(vertical = 8.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Settings, null, Modifier.size(20.dp), tint = PocketOrange)
@@ -589,7 +593,10 @@ fun SettingsScreen(
                             Text("Mobile Harness", fontWeight = FontWeight.SemiBold)
                             Text(stringResource(R.string.settings_app_desc), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                            Text("Tap to check update", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                        }
                     }
                 }
                 Row(

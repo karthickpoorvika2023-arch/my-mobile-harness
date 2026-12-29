@@ -47,7 +47,7 @@ class AppUpdater(
             connection.setRequestProperty("Accept", "application/vnd.github+json, application/json")
             connection.setRequestProperty("User-Agent", "MH-Custom-Updater/${BuildConfig.VERSION_NAME}")
             val code = connection.responseCode
-            if (code !in 200..299) return null
+            check(code in 200..299) { "Update check failed (HTTP $code)" }
             val body = connection.inputStream.bufferedReader().use { it.readText() }
             val root = JSONObject(body)
             if (root.has("tag_name") && root.has("assets")) {

@@ -2514,20 +2514,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             autoPingApi()
             checkForAppUpdate()
+            startAppUpdatePolling()
         } else {
             showStartupError(result.exceptionOrNull() ?: IllegalStateException(str(R.string.vm_initialization_failed)))
         }
     }
 
     private var autoInstallOnUpdateReady = false
+    private var appUpdatePollJob: Job? = null
     @Volatile private var isPreDownloadingUpdate = false
+
+    private fun startAppUpdatePolling() {
+        if (appUpdatePollJob?.isActive == true) return
+        appUpdatePollJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(150_000L) // Check every 2.5 min while app is open (well under GitHub 60/hr limit)
+                checkForAppUpdate(force = false)
+            }
+        }
+    }
 
     fun checkForAppUpdate(force: Boolean = false) {
         if (!force && System.currentTimeMillis() - preferences.lastAppUpdateCheckMillis < 2L * 60L * 1000L) return
-        if (isPreDownloadingUpdate) return
+        if (isPreDownloadingUpdate) {
+            if (force) {
+                _state.update { it.copy(toastMessage = "Update is already downloading in background…") }
+            }
+            return
+        }
+        if (force && !autoInstallOnUpdateReady) {
+            _state.update { it.copy(toastMessage = "Checking for updates…") }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val updater = appUpdater()
-            val update = runCatching { updater.check() }.getOrNull()
+            val checkResult = runCatching { updater.check() }
+            if (checkResult.isFailure) {
+                if (force) {
+                    _state.update { it.copy(toastMessage = "Update check failed — please retry") }
+                }
+                return@launch
+            }
+            val update = checkResult.getOrNull()
             preferences.lastAppUpdateCheckMillis = System.currentTimeMillis()
             if (update != null) {
                 // Pre-download, verify SHA-256, unzip, and verify signing cert SILENTLY in background
@@ -2544,20 +2571,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _state.update {
                             it.copy(appUpdate = update, appUpdateStatus = AppUpdateStatus.AVAILABLE, appUpdateError = null)
                         }
-                        AppUpdateNotifier.showUpdateAvailable(getApplication(), update)
+                        AppUpdateNotifier.showUpdateAvailable(getApplication(), update, force = force)
                         return@launch
                     }
                 }
                 _state.update {
                     it.copy(appUpdate = update, appUpdateStatus = AppUpdateStatus.AVAILABLE, appUpdateError = null)
                 }
-                AppUpdateNotifier.showUpdateAvailable(getApplication(), update)
+                AppUpdateNotifier.showUpdateAvailable(getApplication(), update, force = force)
                 if (autoInstallOnUpdateReady) {
                     autoInstallOnUpdateReady = false
                     installAppUpdate()
                 }
             } else {
                 autoInstallOnUpdateReady = false
+                if (force) {
+                    _state.update {
+                        it.copy(toastMessage = "Up to date (v${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE})")
+                    }
+                }
             }
         }
     }
