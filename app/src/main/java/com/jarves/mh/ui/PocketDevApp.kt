@@ -9010,13 +9010,14 @@ private fun ChatTab(
                     }
                     var agentMenuExpanded by remember { mutableStateOf(false) }
                     val activeAgentLabel = agentOptions.firstOrNull { it.first == agentKind }?.second ?: "Agent"
+                    val fallbackAgentColor = MaterialTheme.colorScheme.primary
                     val agentDotColor: (AgentKind) -> Color = { kind ->
                         when (kind) {
                             AgentKind.ANTIGRAVITY -> Color(0xFF4285F4)
                             AgentKind.CHATGPT -> Color(0xFF10B981)
                             AgentKind.CLAUDE_CODE -> PocketOrange
                             AgentKind.DEEPSEEK_HARNESS -> Color(0xFF6366F1)
-                            else -> MaterialTheme.colorScheme.primary
+                            else -> fallbackAgentColor
                         }
                     }
                     val activeAgentDot = agentDotColor(agentKind)

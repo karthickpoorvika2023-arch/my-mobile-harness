@@ -292,6 +292,7 @@ internal fun ChatFloatingJumpControls(
     extraContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    var expanded by remember { mutableStateOf(false) }
     val panelBg = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
     val panelBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
     val handleFill = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.44f)
