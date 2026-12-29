@@ -74,6 +74,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -1270,6 +1271,42 @@ internal fun ChatGptScreen(
         if (!temporary) {
             store.saveActiveChatId(nextId)
         }
+    }
+
+    // Returns to the "What's on your mind?" home screen while preserving the current chat
+    // (and letting any running background image/chat generation finish safely).
+    fun goHomeToEmptyChat() {
+        if (messages.isNotEmpty() && !isTemporaryChatMode) {
+            persistCurrentChat()
+        }
+        unlockedChatIds.clear()
+        StandaloneChatBgRunner.clearError(activeChatId)
+        messages.clear()
+        pendingAttachmentLabel = null
+        pendingAttachmentMime = null
+        pendingAudioFile = null
+        promptDraft = ""
+        isTemporaryChatMode = false
+        val nextId = UUID.randomUUID().toString()
+        activeChatId = nextId
+        activeChatFolder = TEMPORARY_FOLDER
+        store.saveActiveChatId(nextId)
+    }
+
+    BackHandler(
+        enabled = messages.isNotEmpty() &&
+            !showMenuDialog &&
+            !showImagesHub &&
+            !showLibraryHub &&
+            !showCustomizeHub &&
+            !showRemoteHub &&
+            !showScheduledHub &&
+            !showPluginsHub &&
+            !showEmbeddedBrowser &&
+            previewChatImageFile == null &&
+            promptEditTarget == null,
+    ) {
+        goHomeToEmptyChat()
     }
 
     fun branchInNewChat(upToMsgId: String) {
@@ -2706,13 +2743,40 @@ internal fun ChatGptScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Surface(
-                shape = CircleShape,
-                color = surfaceColor,
-                modifier = Modifier.size(40.dp).clickable { showMenuDialog = true },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Menu, contentDescription = "Chats & folders", modifier = Modifier.size(20.dp))
+                if (messages.isNotEmpty()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = surfaceColor,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable { goHomeToEmptyChat() },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to home",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = surfaceColor,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable { showMenuDialog = true },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Menu, contentDescription = "Chats & folders", modifier = Modifier.size(20.dp))
+                    }
                 }
             }
 
