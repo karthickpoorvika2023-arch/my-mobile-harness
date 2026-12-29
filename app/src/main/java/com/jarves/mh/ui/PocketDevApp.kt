@@ -7537,6 +7537,7 @@ private fun ChatTab(
                         }
                     }
                 } else null,
+                onReorderAttachment = if (!readOnly) onMoveAttachment else null,
             )
         } else {
             pendingPagerIndex = null

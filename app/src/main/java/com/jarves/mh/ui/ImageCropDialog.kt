@@ -8,9 +8,13 @@ import android.widget.VideoView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,9 +58,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,11 +78,14 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -86,9 +96,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.jarves.mh.R
 import com.jarves.mh.model.ChatAttachment
@@ -752,6 +764,7 @@ internal fun PendingAttachmentsPagerDialog(
     onOpenExternal: ((ChatAttachment) -> Unit)?,
     onSaveCopy: ((ChatAttachment) -> Unit)?,
     onApplyCrop: ((ChatAttachment, NormalizedCropRect, () -> Unit) -> Unit)?,
+    onReorderAttachment: ((attachmentId: String, delta: Int) -> Unit)? = null,
 ) {
     if (attachments.isEmpty()) {
         onDismiss()
@@ -759,6 +772,8 @@ internal fun PendingAttachmentsPagerDialog(
     }
     val safeInitial = initialIndex.coerceIn(0, attachments.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { attachments.size })
+    val pagerScope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     val currentIdx = pagerState.currentPage.coerceIn(0, attachments.lastIndex)
     val currentAttachment = attachments[currentIdx]
     val currentIsImage = isImage(currentAttachment)
@@ -886,11 +901,10 @@ internal fun PendingAttachmentsPagerDialog(
                                         onCropRectChange = { cropRect = it },
                                         modifier = Modifier.fillMaxSize(),
                                     )
-                                    else -> Image(
+                                    else -> ZoomableImageBox(
                                         bitmap = bmp,
                                         contentDescription = att.displayName,
                                         modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Fit,
                                     )
                                 }
                             }
@@ -1077,20 +1091,153 @@ internal fun PendingAttachmentsPagerDialog(
                     }
                 }
 
-                // Bottom dots for swipe cue
+                // Interactive thumbnail strip with smooth long-press drag-and-drop reorder
                 if (attachments.size > 1 && !isCropping) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
+                    val density = LocalDensity.current
+                    val itemWidthPx = with(density) { 54.dp.toPx() }
+                    val itemSpacingPx = with(density) { 8.dp.toPx() }
+                    val stepPx = itemWidthPx + itemSpacingPx
+                    var draggedId by remember { mutableStateOf<String?>(null) }
+                    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+                    val latestAttachments by rememberUpdatedState(attachments)
+                    val stripScroll = rememberScrollState()
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        repeat(attachments.size) { dotIdx ->
-                            Box(
-                                modifier = Modifier
-                                    .size(if (dotIdx == currentIdx) 8.dp else 6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (dotIdx == currentIdx) Color(0xFFFF9800) else Color.White.copy(alpha = 0.35f)),
+                        if (onReorderAttachment != null) {
+                            Text(
+                                text = if (draggedId != null) "Release to place" else "Long-press & drag to reorder",
+                                color = if (draggedId != null) Color(0xFFFFB74D) else Color.White.copy(alpha = 0.52f),
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(bottom = 5.dp),
                             )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(stripScroll, enabled = draggedId == null)
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            attachments.forEachIndexed { thumbIdx, att ->
+                                val isCurrent = thumbIdx == currentIdx
+                                val isDragging = att.id == draggedId
+                                val thumbBmp = if (isImage(att)) loadImageBitmap(att) else null
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .zIndex(if (isDragging) 10f else 0f)
+                                        .graphicsLayer {
+                                            if (isDragging) {
+                                                translationX = dragOffsetX
+                                                scaleX = 1.14f
+                                                scaleY = 1.14f
+                                                shadowElevation = 14f
+                                            }
+                                        }
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF26262C))
+                                        .border(
+                                            width = if (isDragging || isCurrent) 2.dp else 1.dp,
+                                            color = when {
+                                                isDragging -> Color(0xFFFF9800)
+                                                isCurrent -> Color(0xFFFFB74D)
+                                                else -> Color.White.copy(alpha = 0.22f)
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable(enabled = draggedId == null) {
+                                            pagerScope.launch { pagerState.animateScrollToPage(thumbIdx) }
+                                        }
+                                        .pointerInput(att.id, onReorderAttachment, attachments.size) {
+                                            if (onReorderAttachment == null) return@pointerInput
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    draggedId = att.id
+                                                    dragOffsetX = 0f
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onDragEnd = {
+                                                    draggedId = null
+                                                    dragOffsetX = 0f
+                                                },
+                                                onDragCancel = {
+                                                    draggedId = null
+                                                    dragOffsetX = 0f
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetX += dragAmount.x
+                                                    val curList = latestAttachments
+                                                    val curPos = curList.indexOfFirst { it.id == att.id }
+                                                    if (curPos >= 0) {
+                                                        when {
+                                                            dragOffsetX > stepPx * 0.55f && curPos < curList.lastIndex -> {
+                                                                onReorderAttachment(att.id, +1)
+                                                                dragOffsetX -= stepPx
+                                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                pagerScope.launch { pagerState.scrollToPage(curPos + 1) }
+                                                            }
+                                                            dragOffsetX < -stepPx * 0.55f && curPos > 0 -> {
+                                                                onReorderAttachment(att.id, -1)
+                                                                dragOffsetX += stepPx
+                                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                pagerScope.launch { pagerState.scrollToPage(curPos - 1) }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        thumbBmp != null -> Image(
+                                            bitmap = thumbBmp,
+                                            contentDescription = att.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        isVideo(att) -> Icon(
+                                            Icons.Default.Videocam,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                        isAudio(att) -> Icon(
+                                            Icons.Default.AudioFile,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFFB74D),
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                        else -> Text(
+                                            "${thumbIdx + 1}",
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    // Position badge (#1, #2, #3...)
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(3.dp)
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isCurrent || isDragging) Color(0xFFFF9800) else Color.Black.copy(alpha = 0.7f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "${thumbIdx + 1}",
+                                            color = if (isCurrent || isDragging) Color(0xFF1F1105) else Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
