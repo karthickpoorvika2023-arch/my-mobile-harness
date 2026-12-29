@@ -333,6 +333,8 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.automirrored.outlined.Toc
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.PushPin
@@ -5393,35 +5395,77 @@ private fun WorkspaceScreen(
             )
         },
         bottomBar = {
-            if (!keyboardVisible) NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                WorkspaceTab.entries.filter { it != WorkspaceTab.CHANGES }.forEach { tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = {
-                            if (tab == WorkspaceTab.NOTES) {
-                                showNotebook = true
-                            } else {
-                                selectedTab = tab
-                                if (tab == WorkspaceTab.FILES) onRefreshFiles()
-                                if (tab == WorkspaceTab.TERMINAL) onTerminalOpened()
-                            }
-                        },
-                        icon = { Icon(tab.icon, if (tab == WorkspaceTab.NOTES) "Notes" else stringResource(tab.labelRes)) },
-                        label = {
-                            Text(
-                                if (tab == WorkspaceTab.NOTES) "Notes" else stringResource(tab.labelRes),
-                                fontSize = 9.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
+            if (!keyboardVisible) {
+                var showChatBottomNav by remember(selectedTab) {
+                    mutableStateOf(selectedTab != WorkspaceTab.CHAT)
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // On Chat tab, tuck the bottom nav cleanly away behind a sleek tap/swipe-up edge handle!
+                    if (selectedTab == WorkspaceTab.CHAT) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (showChatBottomNav) 20.dp else 18.dp)
+                                .background(MaterialTheme.colorScheme.background)
+                                .pointerInput(showChatBottomNav) {
+                                    detectVerticalDragGestures { _, dragAmount ->
+                                        if (dragAmount < -6f) showChatBottomNav = true
+                                        else if (dragAmount > 6f) showChatBottomNav = false
+                                    }
+                                }
+                                .clickable { showChatBottomNav = !showChatBottomNav },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(44.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                            alpha = if (showChatBottomNav) 0.55f else 0.34f,
+                                        ),
+                                    ),
                             )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        ),
-                    )
+                        }
+                    }
+                    AnimatedVisibility(visible = selectedTab != WorkspaceTab.CHAT || showChatBottomNav) {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            WorkspaceTab.entries.filter { it != WorkspaceTab.CHANGES }.forEach { tab ->
+                                NavigationBarItem(
+                                    selected = selectedTab == tab,
+                                    onClick = {
+                                        if (tab == WorkspaceTab.NOTES) {
+                                            showNotebook = true
+                                        } else {
+                                            selectedTab = tab
+                                            if (tab == WorkspaceTab.CHAT) showChatBottomNav = false
+                                            if (tab == WorkspaceTab.FILES) onRefreshFiles()
+                                            if (tab == WorkspaceTab.TERMINAL) onTerminalOpened()
+                                        }
+                                    },
+                                    icon = { Icon(tab.icon, if (tab == WorkspaceTab.NOTES) "Notes" else stringResource(tab.labelRes)) },
+                                    label = {
+                                        Text(
+                                            if (tab == WorkspaceTab.NOTES) "Notes" else stringResource(tab.labelRes),
+                                            fontSize = 9.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -8013,85 +8057,164 @@ private fun ChatTab(
             tokenStats.percent >= 50 -> Color(0xFFF97316)
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
-        Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            tonalElevation = 1.dp,
-            border = BorderStroke(
-                width = 0.5.dp,
-                color = if (tokenStats.percent >= 85) barColor.copy(alpha = 0.6f)
-                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-            ),
-            shape = RoundedCornerShape(12.dp),
+        var showTokenBarExpanded by remember { mutableStateOf(false) }
+        var showQuickNavExpanded by remember { mutableStateOf(false) }
+        var showTopicsDialog by remember { mutableStateOf(false) }
+
+        // Compact minimal top handle row: green/orange/red token dot on left + Topics/Filters pill on right
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { showTokenUsageDialog = true },
+                .padding(horizontal = 12.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(0.6.dp, barColor.copy(alpha = 0.5f)),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                    .clip(CircleShape)
+                    .clickable { showTokenBarExpanded = !showTokenBarExpanded },
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(
-                            if (tokenStats.percent >= 100) Color(0xFFEF4444).copy(alpha = 0.35f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        ),
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    val visibleFraction = when {
-                        tokenStats.percent >= 100 -> 1f
-                        remainingFraction < 0.04f -> 0.04f
-                        else -> remainingFraction
-                    }
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(visibleFraction)
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .size(7.dp)
+                            .clip(CircleShape)
                             .background(barColor),
                     )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
                     Text(
-                        text = stringResource(
-                            R.string.chat_token_used_summary,
-                            formatTokenCount(tokenStats.totalTokens),
-                            formatTokenCount(tokenStats.compactAt),
-                            tokenStats.percent,
-                        ),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
+                        text = "${tokenStats.percent}%",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = labelColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (tokenStats.percent >= 100) {
-                            stringResource(R.string.chat_token_exhausted)
-                        } else {
-                            stringResource(
-                                R.string.chat_token_remaining_summary,
-                                formatTokenCount(remainingTokens),
-                                String.format(Locale.US, "%.2f", tokenStats.estimatedCostUsd),
-                            )
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = if (tokenStats.percent >= 50) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (tokenStats.percent >= 50) barColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
+                }
+            }
+            if (messages.size > 1) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (showQuickNavExpanded) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    },
+                    border = BorderStroke(
+                        0.6.dp,
+                        if (showQuickNavExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    ),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { showQuickNavExpanded = !showQuickNavExpanded },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.Toc,
+                            contentDescription = "Topics & Filters",
+                            tint = if (showQuickNavExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = if (showQuickNavExpanded) "Hide" else "Topics",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (showQuickNavExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        AnimatedVisibility(visible = showTokenBarExpanded) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                tonalElevation = 1.dp,
+                border = BorderStroke(
+                    width = 0.5.dp,
+                    color = if (tokenStats.percent >= 85) barColor.copy(alpha = 0.6f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { showTokenUsageDialog = true },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(
+                                if (tokenStats.percent >= 100) Color(0xFFEF4444).copy(alpha = 0.35f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            ),
+                    ) {
+                        val visibleFraction = when {
+                            tokenStats.percent >= 100 -> 1f
+                            remainingFraction < 0.04f -> 0.04f
+                            else -> remainingFraction
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(visibleFraction)
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(barColor),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.chat_token_used_summary,
+                                formatTokenCount(tokenStats.totalTokens),
+                                formatTokenCount(tokenStats.compactAt),
+                                tokenStats.percent,
+                            ),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = labelColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (tokenStats.percent >= 100) {
+                                stringResource(R.string.chat_token_exhausted)
+                            } else {
+                                stringResource(
+                                    R.string.chat_token_remaining_summary,
+                                    formatTokenCount(remainingTokens),
+                                    String.format(Locale.US, "%.2f", tokenStats.estimatedCostUsd),
+                                )
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = if (tokenStats.percent >= 50) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (tokenStats.percent >= 50) barColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -8100,7 +8223,6 @@ private fun ChatTab(
         var showCalendarPicker by remember { mutableStateOf(false) }
         var quickFilter by remember { mutableStateOf(ChatQuickFilter.ALL) }
         var compactMode by remember { mutableStateOf(false) }
-        var showTopicsDialog by remember { mutableStateOf(false) }
         var expandedTiers by remember { mutableStateOf(setOf(ChatAgeTier.TODAY)) }
         val availableDates = remember(messages) {
             messages.map { instantToLocalDate(it.createdAt) }.toSet()
@@ -8153,19 +8275,21 @@ private fun ChatTab(
             out
         }
         if (messages.size > 1) {
-            ChatQuickFilterBar(
-                activeFilter = quickFilter,
-                onSelectFilter = { f ->
-                    quickFilter = f
-                    if (f != ChatQuickFilter.ALL) {
-                        chatScope.launch { listState.animateScrollToItem(0) }
-                    }
-                },
-                compactMode = compactMode,
-                onToggleCompact = { compactMode = !compactMode },
-                onOpenTopics = { showTopicsDialog = true },
-                counts = quickFilterCounts,
-            )
+            AnimatedVisibility(visible = showQuickNavExpanded || quickFilter != ChatQuickFilter.ALL) {
+                ChatQuickFilterBar(
+                    activeFilter = quickFilter,
+                    onSelectFilter = { f ->
+                        quickFilter = f
+                        if (f != ChatQuickFilter.ALL) {
+                            chatScope.launch { listState.animateScrollToItem(0) }
+                        }
+                    },
+                    compactMode = compactMode,
+                    onToggleCompact = { compactMode = !compactMode },
+                    onOpenTopics = { showTopicsDialog = true },
+                    counts = quickFilterCounts,
+                )
+            }
         }
         val matchIndices = remember(filteredMessages, searchQuery) {
             val q = searchQuery.trim()
@@ -8439,33 +8563,6 @@ private fun ChatTab(
                     val o = filteredMessages.count { chatAgeTier(it.createdAt, today) == ChatAgeTier.OLDER }
                     Triple(t, y, o)
                 }
-                ChatAgeColorJumpButton(
-                    todayCount = tierCounts.first,
-                    yesterdayCount = tierCounts.second,
-                    olderCount = tierCounts.third,
-                    onJumpToTier = { targetTier ->
-                        expandedTiers = expandedTiers + targetTier
-                        val today = LocalDate.now()
-                        val targetMsg = filteredMessages.firstOrNull { chatAgeTier(it.createdAt, today) == targetTier }
-                        if (targetMsg != null) {
-                            jumpToMessageId(targetMsg.id)
-                        }
-                    },
-                    onPaletteChanged = { updated ->
-                        chatAgePalette = updated
-                        chatPrefs.saveChatAgeColors(
-                            updated.today.toArgb().toLong() and 0xFFFFFFFFL,
-                            updated.yesterday.toArgb().toLong() and 0xFFFFFFFFL,
-                            updated.older.toArgb().toLong() and 0xFFFFFFFFL,
-                        )
-                        chatPrefs.saveChatBackgroundColor(
-                            updated.background?.let { it.toArgb().toLong() and 0xFFFFFFFFL },
-                        )
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 12.dp, end = 6.dp),
-                )
                 ChatFloatingJumpControls(
                     onJumpTop = {
                         chatScope.launch { listState.animateScrollToItem(0) }
@@ -8493,9 +8590,36 @@ private fun ChatTab(
                             listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
                         }
                     },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 6.dp, bottom = 12.dp),
+                    onOpenTopics = { showTopicsDialog = true },
+                    compactMode = compactMode,
+                    onToggleCompact = { compactMode = !compactMode },
+                    extraContent = {
+                        ChatAgeColorJumpButton(
+                            todayCount = tierCounts.first,
+                            yesterdayCount = tierCounts.second,
+                            olderCount = tierCounts.third,
+                            onJumpToTier = { targetTier ->
+                                expandedTiers = expandedTiers + targetTier
+                                val today = LocalDate.now()
+                                val targetMsg = filteredMessages.firstOrNull { chatAgeTier(it.createdAt, today) == targetTier }
+                                if (targetMsg != null) {
+                                    jumpToMessageId(targetMsg.id)
+                                }
+                            },
+                            onPaletteChanged = { updated ->
+                                chatAgePalette = updated
+                                chatPrefs.saveChatAgeColors(
+                                    updated.today.toArgb().toLong() and 0xFFFFFFFFL,
+                                    updated.yesterday.toArgb().toLong() and 0xFFFFFFFFL,
+                                    updated.older.toArgb().toLong() and 0xFFFFFFFFL,
+                                )
+                                chatPrefs.saveChatBackgroundColor(
+                                    updated.background?.let { it.toArgb().toLong() and 0xFFFFFFFFL },
+                                )
+                            },
+                        )
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
             if (!readerAtBottom) {
@@ -8856,35 +8980,80 @@ private fun ChatTab(
                             AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
                         )
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    var showAgentPickerRow by remember { mutableStateOf(false) }
+                    val activeAgentLabel = agentOptions.firstOrNull { it.first == agentKind }?.second ?: "Agent"
+                    val activeAgentDot = when (agentKind) {
+                        AgentKind.ANTIGRAVITY -> Color(0xFF4285F4)
+                        AgentKind.CHATGPT -> Color(0xFF10B981)
+                        AgentKind.CLAUDE_CODE -> PocketOrange
+                        AgentKind.DEEPSEEK_HARNESS -> Color(0xFF6366F1)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        agentOptions.forEach { (kind, label) ->
-                            val selected = agentKind == kind
-                            val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
-                                modifier = Modifier.clickable(enabled = available && !selected) { onSwitchAgent(kind) },
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
+                            border = BorderStroke(0.6.dp, activeAgentDot.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showAgentPickerRow = !showAgentPickerRow },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = when {
-                                        selected -> MaterialTheme.colorScheme.primary
-                                        available -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                    },
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(activeAgentDot),
                                 )
+                                Text(
+                                    text = "Agents · $activeAgentLabel",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        AnimatedVisibility(visible = showAgentPickerRow) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                agentOptions.forEach { (kind, label) ->
+                                    val selected = agentKind == kind
+                                    val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
+                                        modifier = Modifier.clickable(enabled = available && !selected) {
+                                            onSwitchAgent(kind)
+                                            showAgentPickerRow = false
+                                        },
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = when {
+                                                selected -> MaterialTheme.colorScheme.primary
+                                                available -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                            },
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

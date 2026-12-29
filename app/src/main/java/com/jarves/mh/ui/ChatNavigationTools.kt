@@ -1,9 +1,18 @@
 package com.jarves.mh.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -277,30 +286,149 @@ internal fun ChatFloatingJumpControls(
     onJumpPrevTurn: () -> Unit,
     onJumpNextTurn: () -> Unit,
     onJumpBottom: () -> Unit,
+    onOpenTopics: (() -> Unit)? = null,
+    compactMode: Boolean = false,
+    onToggleCompact: (() -> Unit)? = null,
+    extraContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-        shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)),
+    val isDark = isSystemInDarkTheme()
+    var expanded by remember { mutableStateOf(false) }
+    val panelBg = if (isDark) Color(0xFF1F2229).copy(alpha = 0.94f) else Color(0xFFFAFAFC).copy(alpha = 0.96f)
+    val panelBorder = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val handleColor = if (isDark) Color.White.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.24f)
+
+    Box(
         modifier = modifier,
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        Column(
-            modifier = Modifier.padding(vertical = 2.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // Subtle right-edge Smart Sidebar handle pill (swipe left or tap to open smoothly!)
+        AnimatedVisibility(
+            visible = !expanded,
+            enter = fadeIn() + slideInHorizontally { it / 2 },
+            exit = fadeOut() + slideOutHorizontally { it / 2 },
         ) {
-            IconButton(onClick = onJumpTop, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.VerticalAlignTop, "Top", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurface)
+            Box(
+                modifier = Modifier
+                    .width(24.dp)
+                    .height(82.dp)
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures { _, dragAmount ->
+                            if (dragAmount < -6f) expanded = true
+                        }
+                    }
+                    .clickable { expanded = true },
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 3.dp)
+                        .width(5.dp)
+                        .height(54.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(handleColor),
+                )
             }
-            IconButton(onClick = onJumpPrevTurn, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.KeyboardArrowUp, "Previous message", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
-            }
-            IconButton(onClick = onJumpNextTurn, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.KeyboardArrowDown, "Next message", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
-            }
-            IconButton(onClick = onJumpBottom, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.VerticalAlignBottom, "Bottom", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurface)
+        }
+
+        // Smooth frosted vertical Smart Sidebar card matching screenshot 1000130486.jpg
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + slideInHorizontally { it },
+            exit = fadeOut() + slideOutHorizontally { it },
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = panelBg,
+                shadowElevation = 8.dp,
+                border = BorderStroke(0.8.dp, panelBorder),
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures { _, dragAmount ->
+                            if (dragAmount > 10f) expanded = false
+                        }
+                    },
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    extraContent?.let {
+                        it()
+                        HorizontalDivider(
+                            modifier = Modifier.width(28.dp).padding(vertical = 4.dp),
+                            color = panelBorder,
+                        )
+                    }
+                    IconButton(onClick = { onJumpTop() }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.VerticalAlignTop, "Top", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    IconButton(onClick = { onJumpPrevTurn() }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.KeyboardArrowUp, "Previous message", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    IconButton(onClick = { onJumpNextTurn() }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.KeyboardArrowDown, "Next message", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    IconButton(onClick = { onJumpBottom() }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.VerticalAlignBottom, "Bottom", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    if (onOpenTopics != null || onToggleCompact != null) {
+                        HorizontalDivider(
+                            modifier = Modifier.width(28.dp).padding(vertical = 4.dp),
+                            color = panelBorder,
+                        )
+                    }
+                    if (onOpenTopics != null) {
+                        IconButton(
+                            onClick = {
+                                expanded = false
+                                onOpenTopics()
+                            },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.Toc,
+                                contentDescription = "Topics",
+                                modifier = Modifier.size(19.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (onToggleCompact != null) {
+                        IconButton(
+                            onClick = { onToggleCompact() },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                if (compactMode) Icons.Outlined.UnfoldMore else Icons.Outlined.UnfoldLess,
+                                contentDescription = "Compact",
+                                modifier = Modifier.size(19.dp),
+                                tint = if (compactMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    // Circular close arrow matching screenshot 1000130486.jpg bottom button
+                    Surface(
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .clickable { expanded = false },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Collapse sidebar",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
