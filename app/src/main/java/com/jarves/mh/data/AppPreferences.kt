@@ -526,6 +526,7 @@ class AppPreferences(private val context: Context) {
                 put("createdAtMillis", chat.createdAtMillis)
                 put("updatedAtMillis", chat.updatedAtMillis)
                 put("isPinned", chat.isPinned)
+                put("isCustomTitle", chat.isCustomTitle)
                 if (!chat.pinFolder.isNullOrBlank()) put("pinFolder", chat.pinFolder)
             })
         }
@@ -548,6 +549,7 @@ class AppPreferences(private val context: Context) {
                             updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis()),
                             isPinned = obj.optBoolean("isPinned", false),
                             pinFolder = obj.optString("pinFolder").takeIf(String::isNotBlank),
+                            isCustomTitle = obj.optBoolean("isCustomTitle", false),
                         )
                     }.getOrNull()
                 }.sortedByDescending { it.updatedAtMillis }

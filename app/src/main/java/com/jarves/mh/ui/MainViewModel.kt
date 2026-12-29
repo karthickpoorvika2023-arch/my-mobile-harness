@@ -5880,6 +5880,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(projectChats = updatedChats) }
     }
 
+    fun renameProjectChat(chatId: String, newTitle: String) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        val clean = newTitle.replace(Regex("\\s+"), " ").trim().take(80)
+        if (clean.isEmpty()) return
+        val updatedChats = current.projectChats.map { chat ->
+            if (chat.id == chatId) chat.copy(title = clean, isCustomTitle = true) else chat
+        }
+        preferences.saveProjectChats(project.id, updatedChats)
+        _state.update { it.copy(projectChats = updatedChats, toastMessage = "Chat renamed") }
+    }
+
+    fun moveProjectChatToFolder(chatId: String, folderName: String?) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        val normalized = folderName?.let(::normalizeSavedFolderName)
+        val updatedFolders = if (normalized != null) {
+            mergeSavedFolders(current.pinnedChatFolders, normalized)
+        } else {
+            current.pinnedChatFolders
+        }
+        val canonicalFolder = normalized?.let { target ->
+            updatedFolders.firstOrNull { it.equals(target, ignoreCase = true) } ?: target
+        }
+        if (normalized != null) preferences.savePinnedChatFolders(updatedFolders, project.id)
+        val updatedChats = current.projectChats.map { chat ->
+            if (chat.id == chatId) chat.copy(pinFolder = canonicalFolder) else chat
+        }
+        preferences.saveProjectChats(project.id, updatedChats)
+        val toast = if (canonicalFolder != null) "Moved to $canonicalFolder" else "Removed from folder"
+        _state.update {
+            it.copy(
+                projectChats = updatedChats,
+                pinnedChatFolders = updatedFolders,
+                toastMessage = toast,
+            )
+        }
+    }
+
     fun pinMessageToFolder(messageId: String, folderName: String?) {
         val normalized = folderName?.let(::normalizeSavedFolderName)
         val current = _state.value
@@ -8325,7 +8364,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val chats = current.projectChats.map { chat ->
                     if (chat.id == chatId) {
                         chat.copy(
-                            title = newTitle,
+                            title = if (chat.isCustomTitle) chat.title else newTitle,
                             updatedAtMillis = if (touchTimestamp) now else chat.updatedAtMillis,
                         )
                     } else chat
@@ -8337,7 +8376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val chats = preferences.loadProjectChats(projectId).map { chat ->
                 if (chat.id == chatId) {
                     chat.copy(
-                        title = newTitle,
+                        title = if (chat.isCustomTitle) chat.title else newTitle,
                         updatedAtMillis = if (touchTimestamp) now else chat.updatedAtMillis,
                     )
                 } else chat
@@ -8363,6 +8402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             var changed = false
             val updated = chatsSnapshot.map { chat ->
+                if (chat.isCustomTitle) return@map chat
                 val msgs = when {
                     chat.id == activeChatId -> activeMessages
                     else -> runningSnapshots[chatKey(project.id, chat.id)]?.messages
@@ -8384,7 +8424,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val merged = current.projectChats.map { chat ->
                     val refreshed = byId[chat.id] ?: return@map chat
                     val orig = snapshotById[chat.id] ?: return@map chat
-                    if (refreshed.title != chat.title && chat.updatedAtMillis == orig.updatedAtMillis) {
+                    if (!chat.isCustomTitle && refreshed.title != chat.title && chat.updatedAtMillis == orig.updatedAtMillis) {
                         chat.copy(title = refreshed.title)
                     } else chat
                 }

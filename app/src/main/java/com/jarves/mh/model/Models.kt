@@ -448,6 +448,7 @@ data class ProjectChat(
     val updatedAtMillis: Long = System.currentTimeMillis(),
     val isPinned: Boolean = false,
     val pinFolder: String? = null,
+    val isCustomTitle: Boolean = false,
 )
 
 enum class DiffLineType { CONTEXT, ADDITION, DELETION, INFO }

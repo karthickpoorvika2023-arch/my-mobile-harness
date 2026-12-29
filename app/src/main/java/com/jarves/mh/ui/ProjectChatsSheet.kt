@@ -36,10 +36,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -122,6 +125,8 @@ internal fun ProjectChatsSheet(
     onCreatePinFolder: (String) -> Unit = {},
     onRenamePinFolder: (String, String) -> Unit = { _, _ -> },
     onDeletePinFolder: (String) -> Unit = {},
+    onRenameChat: (String, String) -> Unit = { _, _ -> },
+    onMoveChatToFolder: (String, String?) -> Unit = { _, _ -> },
     onDeleteChat: (String) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
@@ -140,6 +145,10 @@ internal fun ProjectChatsSheet(
     var deletingFolder by remember { mutableStateOf<String?>(null) }
     var revealedChatId by remember { mutableStateOf<String?>(null) }
     var deletingChat by remember { mutableStateOf<ProjectChat?>(null) }
+    var renamingChat by remember { mutableStateOf<ProjectChat?>(null) }
+    var renameChatDraft by remember { mutableStateOf("") }
+    var movingChat by remember { mutableStateOf<ProjectChat?>(null) }
+    var moveFolderDraft by remember { mutableStateOf("") }
 
     val allFolders = remember(pinnedFolders, chats) {
         val merged = mutableListOf<String>()
@@ -148,7 +157,7 @@ internal fun ProjectChatsSheet(
             if (merged.none { it.equals(clean, ignoreCase = true) }) merged += clean
         }
         pinnedFolders.forEach(::addUnique)
-        chats.forEach { chat -> if (chat.isPinned) chat.pinFolder?.let(::addUnique) }
+        chats.forEach { chat -> chat.pinFolder?.let(::addUnique) }
         merged
     }
 
@@ -157,12 +166,14 @@ internal fun ProjectChatsSheet(
     }
 
     val pinnedChats = remember(chats, activeChatId, selectedFilter) {
-        chats.filter { it.isPinned }.filter { chat ->
-            when (selectedFilter) {
-                PIN_FILTER_ALL, PIN_FILTER_PINNED -> true
-                else -> chat.pinFolder.equals(selectedFilter, ignoreCase = true)
-            }
-        }.sortedWith(compareByDescending<ProjectChat> { it.id == activeChatId }.thenByDescending { it.updatedAtMillis })
+        when (selectedFilter) {
+            PIN_FILTER_ALL, PIN_FILTER_PINNED -> chats.filter { it.isPinned }
+            else -> chats.filter { it.pinFolder.equals(selectedFilter, ignoreCase = true) }
+        }.sortedWith(
+            compareByDescending<ProjectChat> { it.id == activeChatId }
+                .thenByDescending { it.isPinned }
+                .thenByDescending { it.updatedAtMillis },
+        )
     }
 
     val regularChats = remember(chats, activeChatId, selectedFilter) {
@@ -229,7 +240,7 @@ internal fun ProjectChatsSheet(
                         label = { Text("${stringResource(R.string.chat_pinned_section)} ($totalPinned)") },
                     )
                     allFolders.forEach { folder ->
-                        val count = chats.count { it.isPinned && it.pinFolder.equals(folder, ignoreCase = true) }
+                        val count = chats.count { it.pinFolder.equals(folder, ignoreCase = true) }
                         FilterChip(
                             selected = selectedFilter.equals(folder, ignoreCase = true),
                             onClick = {
@@ -298,15 +309,21 @@ internal fun ProjectChatsSheet(
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
             ) {
                 if (pinnedChats.isNotEmpty()) {
+                    val activeFolderHeader = selectedFilter.takeIf { it != PIN_FILTER_ALL && it != PIN_FILTER_PINNED }
                     item(key = "header-pinned") {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(Icons.Default.PushPin, null, Modifier.size(13.dp), tint = colors.primary)
+                            Icon(
+                                if (activeFolderHeader != null) Icons.Default.Folder else Icons.Default.PushPin,
+                                null,
+                                Modifier.size(13.dp),
+                                tint = colors.primary,
+                            )
                             Text(
-                                text = stringResource(R.string.chat_pinned_section),
+                                text = activeFolderHeader ?: stringResource(R.string.chat_pinned_section),
                                 style = typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.primary,
@@ -341,6 +358,16 @@ internal fun ProjectChatsSheet(
                                 pinNewFolderDraft = chat.pinFolder.orEmpty()
                                 pinDialogChat = chat
                             },
+                            onEditClick = {
+                                revealedChatId = null
+                                renameChatDraft = chat.title
+                                renamingChat = chat
+                            },
+                            onMoveToFolderClick = {
+                                revealedChatId = null
+                                moveFolderDraft = ""
+                                movingChat = chat
+                            },
                         )
                     }
                     if (regularChats.isNotEmpty()) {
@@ -351,7 +378,11 @@ internal fun ProjectChatsSheet(
                 } else if (selectedFilter != PIN_FILTER_ALL) {
                     item(key = "empty-pinned") {
                         Text(
-                            text = stringResource(R.string.chat_pin_empty),
+                            text = if (selectedFilter == PIN_FILTER_PINNED) {
+                                stringResource(R.string.chat_pin_empty)
+                            } else {
+                                "No chats in \"$selectedFilter\" yet."
+                            },
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
                             style = typography.bodyMedium,
                             color = colors.onSurfaceVariant,
@@ -384,8 +415,18 @@ internal fun ProjectChatsSheet(
                         },
                         onPinClick = {
                             revealedChatId = null
-                            pinNewFolderDraft = ""
+                            pinNewFolderDraft = chat.pinFolder.orEmpty()
                             pinDialogChat = chat
+                        },
+                        onEditClick = {
+                            revealedChatId = null
+                            renameChatDraft = chat.title
+                            renamingChat = chat
+                        },
+                        onMoveToFolderClick = {
+                            revealedChatId = null
+                            moveFolderDraft = ""
+                            movingChat = chat
                         },
                     )
                 }
@@ -464,6 +505,114 @@ internal fun ProjectChatsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { pinDialogChat = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    renamingChat?.let { chat ->
+        AlertDialog(
+            onDismissRequest = { renamingChat = null },
+            icon = { Icon(Icons.Default.Edit, null, tint = colors.primary) },
+            title = { Text("Rename chat") },
+            text = {
+                OutlinedTextField(
+                    value = renameChatDraft,
+                    onValueChange = { renameChatDraft = it.take(80) },
+                    label = { Text("Chat name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameChatDraft.isNotBlank(),
+                    onClick = {
+                        onRenameChat(chat.id, renameChatDraft)
+                        renamingChat = null
+                    },
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingChat = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    movingChat?.let { chat ->
+        AlertDialog(
+            onDismissRequest = { movingChat = null },
+            icon = { Icon(Icons.Default.Folder, null, tint = colors.primary) },
+            title = { Text("Move to folder") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = moveFolderDraft,
+                        onValueChange = { moveFolderDraft = it.take(40) },
+                        label = { Text("New folder name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (allFolders.isNotEmpty()) {
+                        allFolders.forEach { folder ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onMoveChatToFolder(chat.id, folder)
+                                        movingChat = null
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Default.Folder, null, Modifier.size(18.dp), tint = colors.primary)
+                                Text(folder, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (chat.pinFolder.equals(folder, ignoreCase = true)) {
+                                    Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = colors.primary)
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "No folders yet — type a name above to create one.",
+                            style = typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    if (!chat.pinFolder.isNullOrBlank()) {
+                        HorizontalDivider()
+                        TextButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                onMoveChatToFolder(chat.id, null)
+                                movingChat = null
+                            },
+                        ) {
+                            Text("Remove from folder", color = colors.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = moveFolderDraft.isNotBlank(),
+                    onClick = {
+                        onMoveChatToFolder(chat.id, moveFolderDraft)
+                        movingChat = null
+                    },
+                ) {
+                    Text("Create & move")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { movingChat = null }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             },
@@ -582,6 +731,8 @@ private fun ProjectChatRow(
     onDeleteClick: () -> Unit,
     onSelect: () -> Unit,
     onPinClick: () -> Unit,
+    onEditClick: () -> Unit = {},
+    onMoveToFolderClick: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -732,7 +883,7 @@ private fun ProjectChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (chat.isPinned && !chat.pinFolder.isNullOrBlank()) {
+                    if (!chat.pinFolder.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = colors.primary.copy(alpha = 0.14f),
@@ -764,6 +915,7 @@ private fun ProjectChatRow(
                 Icon(Icons.Default.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
             }
             if (showPinButton) {
+                var menuOpen by remember(chat.id) { mutableStateOf(false) }
                 IconButton(
                     onClick = onPinClick,
                     modifier = Modifier.size(34.dp),
@@ -774,6 +926,51 @@ private fun ProjectChatRow(
                         tint = if (chat.isPinned) colors.primary else colors.onSurfaceVariant,
                         modifier = Modifier.size(17.dp),
                     )
+                }
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Chat options",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Edit, null, Modifier.size(17.dp)) },
+                            text = { Text("Edit name") },
+                            onClick = {
+                                menuOpen = false
+                                onEditClick()
+                            },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Folder, null, Modifier.size(17.dp)) },
+                            text = { Text("Move to folder") },
+                            onClick = {
+                                menuOpen = false
+                                onMoveToFolderClick()
+                            },
+                        )
+                        if (allowDelete) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.Delete, null, Modifier.size(17.dp), tint = colors.error) },
+                                text = { Text(stringResource(R.string.action_delete), color = colors.error) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDeleteClick()
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
