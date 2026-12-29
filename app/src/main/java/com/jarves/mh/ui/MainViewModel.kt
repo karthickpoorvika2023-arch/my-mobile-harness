@@ -2504,13 +2504,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var autoInstallOnUpdateReady = false
+    @Volatile private var isPreDownloadingUpdate = false
 
     fun checkForAppUpdate(force: Boolean = false) {
         if (!force && System.currentTimeMillis() - preferences.lastAppUpdateCheckMillis < 2L * 60L * 1000L) return
+        if (isPreDownloadingUpdate) return
         viewModelScope.launch(Dispatchers.IO) {
-            val update = runCatching { appUpdater().check() }.getOrNull()
+            val updater = appUpdater()
+            val update = runCatching { updater.check() }.getOrNull()
             preferences.lastAppUpdateCheckMillis = System.currentTimeMillis()
             if (update != null) {
+                // Pre-download, verify SHA-256, unzip, and verify signing cert SILENTLY in background
+                // BEFORE showing the "Update Ready" notification so tapping Update installs instantly!
+                val alreadyReady = updater.readyApkIfMatches(update)
+                if (alreadyReady == null) {
+                    isPreDownloadingUpdate = true
+                    val downloaded = runCatching {
+                        updater.download(update) { _, _ -> }
+                    }.getOrNull()
+                    isPreDownloadingUpdate = false
+                    if (downloaded == null) {
+                        // Fall back cleanly: surface update as available so user can retry manually if network dropped.
+                        _state.update {
+                            it.copy(appUpdate = update, appUpdateStatus = AppUpdateStatus.AVAILABLE, appUpdateError = null)
+                        }
+                        AppUpdateNotifier.showUpdateAvailable(getApplication(), update)
+                        return@launch
+                    }
+                }
                 _state.update {
                     it.copy(appUpdate = update, appUpdateStatus = AppUpdateStatus.AVAILABLE, appUpdateError = null)
                 }
@@ -2563,12 +2584,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (_state.value.appUpdateStatus == AppUpdateStatus.DOWNLOADING) return
-        _state.update {
-            it.copy(appUpdateStatus = AppUpdateStatus.DOWNLOADING, appUpdateDownloadedBytes = 0L, appUpdateTotalBytes = info.sizeBytes, appUpdateError = null)
-        }
         viewModelScope.launch(Dispatchers.IO) {
+            val updater = appUpdater()
+            val cachedReadyApk = updater.readyApkIfMatches(info)
+            if (cachedReadyApk != null) {
+                // Instant 0-wait install straight from silently pre-downloaded & verified APK!
+                _state.update { it.copy(appUpdateStatus = AppUpdateStatus.INSTALLING, appUpdateError = null) }
+                runCatching { AndroidAppInstaller.install(getApplication(), cachedReadyApk) }.onFailure { error ->
+                    _state.update { it.copy(appUpdateStatus = AppUpdateStatus.ERROR, appUpdateError = error.message ?: str(R.string.vm_installer_start_failed)) }
+                }
+                return@launch
+            }
+            _state.update {
+                it.copy(appUpdateStatus = AppUpdateStatus.DOWNLOADING, appUpdateDownloadedBytes = 0L, appUpdateTotalBytes = info.sizeBytes, appUpdateError = null)
+            }
             runCatching {
-                appUpdater().download(info) { downloaded, total ->
+                updater.download(info) { downloaded, total ->
                     _state.update { current -> current.copy(appUpdateDownloadedBytes = downloaded, appUpdateTotalBytes = total) }
                 }
             }.onSuccess { apk ->

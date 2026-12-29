@@ -118,7 +118,24 @@ class AppUpdater(
         )
     }
 
+    /**
+     * Returns the already-downloaded, verified APK file if it matches [info.versionCode]
+     * and the installed app's package name & signing certificate — enabling 0-second instant install!
+     */
+    fun readyApkIfMatches(info: AppUpdateInfo): File? {
+        val target = File(File(context.filesDir, "updates"), "mobile-harness-${BuildConfig.APP_VARIANT}.apk")
+        if (!target.isFile || target.length() <= 0L) return null
+        return runCatching {
+            verifyApk(target, info.versionCode)
+            target
+        }.getOrNull()
+    }
+
     fun download(info: AppUpdateInfo, progress: (Long, Long) -> Unit): File {
+        readyApkIfMatches(info)?.let { ready ->
+            progress(ready.length(), ready.length())
+            return ready
+        }
         val directory = File(context.filesDir, "updates").also { it.mkdirs() }
         val isZipAsset = info.apkUrl.substringBefore('?').substringBefore('#').endsWith(".zip", ignoreCase = true)
         val downloadFile = File(

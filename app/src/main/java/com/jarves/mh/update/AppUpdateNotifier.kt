@@ -56,17 +56,17 @@ object AppUpdateNotifier {
             .map { it.trim().removePrefix("-").removePrefix("*").trim() }
             .firstOrNull { it.isNotBlank() }
             ?.take(120)
-            ?: "புதிய பதிப்பு தயாராக உள்ளது — தட்டினால் உடனடியாக அப்டேட் ஆகும்."
+            ?: "உடனடியாக அப்டேட் செய்யத் தயாராக உள்ளது."
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("MH Custom Update (v${info.versionName})")
-            .setContentText(summary)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+            .setContentTitle("MH Custom Update Ready (v${info.versionName})")
+            .setContentText("தட்டினால் உடனடியாக அப்டேட் ஆகும் · $summary")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("தட்டினால் உடனடியாக அப்டேட் ஆகும் (download முடிந்தது!)\n$summary"))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .addAction(0, "Update Now", pendingIntent)
+            .addAction(0, "Update", pendingIntent)
             .build()
 
         runCatching {
