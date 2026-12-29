@@ -928,6 +928,7 @@ internal fun ChatGptScreen(
 
     var showMenuDialog by remember { mutableStateOf(false) }
     var showImagesHub by remember { mutableStateOf(false) }
+    var showLibraryHub by remember { mutableStateOf(false) }
     var previewChatImageFile by remember { mutableStateOf<File?>(null) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showModelPickerPopup by remember { mutableStateOf(false) }
@@ -1820,6 +1821,20 @@ internal fun ChatGptScreen(
                     pendingAttachmentLabel = imageFile.name
                     pendingAttachmentMime = mime
                 }
+            },
+        )
+    }
+
+    // Fullscreen ChatGPT-style Library Hub (Suggested / Favorites / All, Folders, Grid/List, Filters, Select, Trash)
+    if (showLibraryHub) {
+        ChatGptLibraryDialog(
+            onDismiss = { showLibraryHub = false },
+            onAddFileToChat = { file, mime ->
+                showLibraryHub = false
+                pendingAudioFile = file
+                pendingAttachmentLabel = file.name
+                pendingAttachmentMime = mime
+                Toast.makeText(context, "Added to chat", Toast.LENGTH_SHORT).show()
             },
         )
     }
@@ -3740,8 +3755,11 @@ internal fun ChatGptScreen(
                     DrawerNavItem(
                         icon = Icons.Outlined.CollectionsBookmark,
                         label = "Library",
-                        selected = drawerSection == "library",
-                        onClick = { drawerSection = if (drawerSection == "library") "all" else "library"; folderFilter = null },
+                        selected = showLibraryHub,
+                        onClick = {
+                            showMenuDialog = false
+                            showLibraryHub = true
+                        },
                     )
                     DrawerNavItem(
                         icon = Icons.Outlined.Folder,
