@@ -7985,6 +7985,10 @@ private fun ChatTab(
         var searchQuery by remember { mutableStateOf("") }
         var selectedFilterDate by remember { mutableStateOf<LocalDate?>(null) }
         var showCalendarPicker by remember { mutableStateOf(false) }
+        var quickFilter by remember { mutableStateOf(ChatQuickFilter.ALL) }
+        var compactMode by remember { mutableStateOf(false) }
+        var showTopicsDialog by remember { mutableStateOf(false) }
+        var expandedTiers by remember { mutableStateOf(setOf(ChatAgeTier.TODAY)) }
         val availableDates = remember(messages) {
             messages.map { instantToLocalDate(it.createdAt) }.toSet()
         }
@@ -7998,14 +8002,57 @@ private fun ChatTab(
                 }.distinct()
             }
         }
-        val filteredMessages = remember(messages, searchQuery, selectedFilterDate) {
+        val quickFilterCounts = remember(messages) {
+            ChatQuickFilter.entries.associateWith { f -> messages.count { matchesQuickFilter(it, f) } }
+        }
+        val filteredMessages = remember(messages, searchQuery, selectedFilterDate, quickFilter) {
             val q = searchQuery.trim()
             messages.filter { msg ->
                 val dateOk = selectedFilterDate == null || instantToLocalDate(msg.createdAt) == selectedFilterDate
                 val queryOk = q.isEmpty() || msg.text.contains(q, ignoreCase = true) ||
                     msg.attachments.any { it.displayName.contains(q, ignoreCase = true) }
-                dateOk && queryOk
+                val quickOk = matchesQuickFilter(msg, quickFilter)
+                dateOk && queryOk && quickOk
             }
+        }
+        val useTierFolders = quickFilter == ChatQuickFilter.ALL && searchQuery.isBlank() && selectedFilterDate == null
+        val displayRows = remember(filteredMessages, useTierFolders, expandedTiers) {
+            val today = LocalDate.now()
+            val out = mutableListOf<Any>() // ChatAgeTier to Int (folder header) OR Pair<Int, ChatMessage>
+            if (!useTierFolders) {
+                filteredMessages.forEachIndexed { idx, msg -> out.add(idx to msg) }
+            } else {
+                val grouped = linkedMapOf<ChatAgeTier, MutableList<Pair<Int, ChatMessage>>>()
+                filteredMessages.forEachIndexed { idx, msg ->
+                    val tier = chatAgeTier(msg.createdAt, today)
+                    grouped.getOrPut(tier) { mutableListOf() }.add(idx to msg)
+                }
+                listOf(ChatAgeTier.OLDER, ChatAgeTier.YESTERDAY, ChatAgeTier.TODAY).forEach { tier ->
+                    val bucket = grouped[tier].orEmpty()
+                    if (bucket.isNotEmpty()) {
+                        out.add(tier to bucket.size)
+                        if (tier in expandedTiers) {
+                            out.addAll(bucket)
+                        }
+                    }
+                }
+            }
+            out
+        }
+        if (messages.size > 1) {
+            ChatQuickFilterBar(
+                activeFilter = quickFilter,
+                onSelectFilter = { f ->
+                    quickFilter = f
+                    if (f != ChatQuickFilter.ALL) {
+                        chatScope.launch { listState.animateScrollToItem(0) }
+                    }
+                },
+                compactMode = compactMode,
+                onToggleCompact = { compactMode = !compactMode },
+                onOpenTopics = { showTopicsDialog = true },
+                counts = quickFilterCounts,
+            )
         }
         val matchIndices = remember(filteredMessages, searchQuery) {
             val q = searchQuery.trim()
@@ -8041,14 +8088,55 @@ private fun ChatTab(
             )
         }
         var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+        fun jumpToMessageId(targetId: String) {
+            val targetMsg = messages.firstOrNull { it.id == targetId } ?: return
+            val targetTier = chatAgeTier(targetMsg.createdAt)
+            selectedFilterDate = null
+            searchQuery = ""
+            quickFilter = ChatQuickFilter.ALL
+            expandedTiers = expandedTiers + targetTier
+            highlightedMessageId = targetId
+            chatScope.launch {
+                delay(40)
+                val today = LocalDate.now()
+                val grouped = linkedMapOf<ChatAgeTier, MutableList<ChatMessage>>()
+                messages.forEach { m ->
+                    grouped.getOrPut(chatAgeTier(m.createdAt, today)) { mutableListOf() }.add(m)
+                }
+                var rowIdx = 0
+                var foundIdx = -1
+                val activeTiers = expandedTiers + targetTier
+                for (tier in listOf(ChatAgeTier.OLDER, ChatAgeTier.YESTERDAY, ChatAgeTier.TODAY)) {
+                    val bucket = grouped[tier].orEmpty()
+                    if (bucket.isNotEmpty()) {
+                        rowIdx++ // folder header
+                        if (tier in activeTiers) {
+                            val local = bucket.indexOfFirst { it.id == targetId }
+                            if (local >= 0) {
+                                foundIdx = rowIdx + local
+                                break
+                            }
+                            rowIdx += bucket.size
+                        }
+                    }
+                }
+                if (foundIdx >= 0) {
+                    listState.animateScrollToItem(foundIdx)
+                }
+            }
+        }
+        if (showTopicsDialog) {
+            ChatTopicsIndexDialog(
+                messages = messages,
+                onSelectMessage = { msg -> jumpToMessageId(msg.id) },
+                onDismiss = { showTopicsDialog = false },
+            )
+        }
         LaunchedEffect(pendingJumpMessageId, messages) {
             val targetId = pendingJumpMessageId ?: return@LaunchedEffect
             val hitIdx = messages.indexOfFirst { it.id == targetId }
             if (hitIdx >= 0) {
-                selectedFilterDate = null
-                searchQuery = ""
-                highlightedMessageId = targetId
-                chatScope.launch { listState.animateScrollToItem(hitIdx) }
+                jumpToMessageId(targetId)
                 onClearPendingJumpMessage()
             }
         }
@@ -8075,8 +8163,7 @@ private fun ChatTab(
                             )
                     }
                     if (hitIdx >= 0) {
-                        highlightedMessageId = messages[hitIdx].id
-                        chatScope.launch { listState.animateScrollToItem(hitIdx) }
+                        jumpToMessageId(messages[hitIdx].id)
                     }
                 },
                 onDismiss = { showCalendarPicker = false },
@@ -8094,11 +8181,53 @@ private fun ChatTab(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                itemsIndexed(filteredMessages, key = { _, m -> m.id }) { idx, message ->
-                    val currentDate = instantToLocalDate(message.createdAt)
-                    val prevDate = if (idx > 0) instantToLocalDate(filteredMessages[idx - 1].createdAt) else null
-                    if (prevDate == null || prevDate != currentDate) {
-                        ChatDatePill(chatDateBucketLabel(currentDate))
+                itemsIndexed(
+                    displayRows,
+                    key = { _, entry ->
+                        when (entry) {
+                            is Pair<*, *> -> {
+                                val first = entry.first
+                                if (first is ChatAgeTier) "folder:${first.name}"
+                                else (entry.second as ChatMessage).id
+                            }
+                            else -> entry.hashCode().toString()
+                        }
+                    },
+                ) { _, entry ->
+                    if (entry is Pair<*, *> && entry.first is ChatAgeTier) {
+                        val tier = entry.first as ChatAgeTier
+                        val count = entry.second as Int
+                        val title = when (tier) {
+                            ChatAgeTier.TODAY -> "Today"
+                            ChatAgeTier.YESTERDAY -> "Yesterday Chats"
+                            ChatAgeTier.OLDER -> "Older Chats"
+                        }
+                        val dotColor = when (tier) {
+                            ChatAgeTier.TODAY -> chatAgePalette.today
+                            ChatAgeTier.YESTERDAY -> chatAgePalette.yesterday
+                            ChatAgeTier.OLDER -> chatAgePalette.older
+                        }
+                        ChatDateFolderCard(
+                            title = title,
+                            count = count,
+                            dotColor = dotColor,
+                            isExpanded = tier in expandedTiers,
+                            onToggle = {
+                                expandedTiers = if (tier in expandedTiers) expandedTiers - tier else expandedTiers + tier
+                            },
+                        )
+                        return@itemsIndexed
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    val pair = entry as Pair<Int, ChatMessage>
+                    val idx = pair.first
+                    val message = pair.second
+                    if (!useTierFolders) {
+                        val currentDate = instantToLocalDate(message.createdAt)
+                        val prevDate = if (idx > 0) instantToLocalDate(filteredMessages[idx - 1].createdAt) else null
+                        if (prevDate == null || prevDate != currentDate) {
+                            ChatDatePill(chatDateBucketLabel(currentDate))
+                        }
                     }
                     val isHighlighted = message.id == highlightedMessageId
                     Box(
@@ -8127,6 +8256,7 @@ private fun ChatTab(
                             message = message,
                             project = project,
                             readOnly = readOnly,
+                            compactMode = compactMode,
                             readAloudQueueAfter = remember(filteredMessages, idx) {
                                 filteredMessages
                                     .drop(idx + 1)
@@ -8201,11 +8331,11 @@ private fun ChatTab(
                     yesterdayCount = tierCounts.second,
                     olderCount = tierCounts.third,
                     onJumpToTier = { targetTier ->
+                        expandedTiers = expandedTiers + targetTier
                         val today = LocalDate.now()
-                        val hitIdx = filteredMessages.indexOfFirst { chatAgeTier(it.createdAt, today) == targetTier }
-                        if (hitIdx >= 0) {
-                            highlightedMessageId = filteredMessages[hitIdx].id
-                            chatScope.launch { listState.animateScrollToItem(hitIdx) }
+                        val targetMsg = filteredMessages.firstOrNull { chatAgeTier(it.createdAt, today) == targetTier }
+                        if (targetMsg != null) {
+                            jumpToMessageId(targetMsg.id)
                         }
                     },
                     onPaletteChanged = { updated ->
@@ -8220,8 +8350,39 @@ private fun ChatTab(
                         )
                     },
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 6.dp),
+                        .align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 6.dp),
+                )
+                ChatFloatingJumpControls(
+                    onJumpTop = {
+                        chatScope.launch { listState.animateScrollToItem(0) }
+                    },
+                    onJumpPrevTurn = {
+                        val currentPos = listState.firstVisibleItemIndex
+                        val userRowIndices = displayRows.indices.filter { r ->
+                            val e = displayRows[r]
+                            e is Pair<*, *> && e.second is ChatMessage && (e.second as ChatMessage).fromUser
+                        }
+                        val prev = userRowIndices.lastOrNull { it < currentPos } ?: userRowIndices.firstOrNull()
+                        if (prev != null) chatScope.launch { listState.animateScrollToItem(prev) }
+                    },
+                    onJumpNextTurn = {
+                        val currentPos = listState.firstVisibleItemIndex
+                        val userRowIndices = displayRows.indices.filter { r ->
+                            val e = displayRows[r]
+                            e is Pair<*, *> && e.second is ChatMessage && (e.second as ChatMessage).fromUser
+                        }
+                        val next = userRowIndices.firstOrNull { it > currentPos } ?: userRowIndices.lastOrNull()
+                        if (next != null) chatScope.launch { listState.animateScrollToItem(next) }
+                    },
+                    onJumpBottom = {
+                        chatScope.launch {
+                            listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 6.dp, bottom = 12.dp),
                 )
             }
             if (!readerAtBottom) {
@@ -9598,6 +9759,7 @@ private fun MessageBubble(
     message: ChatMessage,
     project: Project? = null,
     readOnly: Boolean = false,
+    compactMode: Boolean = false,
     readAloudQueueAfter: List<ReadAloudEntry> = emptyList(),
     onRunInTerminal: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
@@ -9653,16 +9815,36 @@ private fun MessageBubble(
                             )
                         }
                     } else {
-                        SelectionContainer(
+                        val isCollapsible = compactMode && displayedText.length > 260
+                        var expandedInCompact by remember(message.id, compactMode) { mutableStateOf(false) }
+                        val shownMarkdown = if (isCollapsible && !expandedInCompact) {
+                            displayedText.take(240).substringBeforeLast(' ').ifBlank { displayedText.take(240) } + "…"
+                        } else {
+                            displayedText
+                        }
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
                         ) {
-                            MarkdownText(
-                                markdown = displayedText,
-                                color = bubbleTextColor,
-                                onRunCode = onRunInTerminal,
-                            )
+                            SelectionContainer(Modifier.fillMaxWidth()) {
+                                MarkdownText(
+                                    markdown = shownMarkdown,
+                                    color = bubbleTextColor,
+                                    onRunCode = onRunInTerminal,
+                                )
+                            }
+                            if (isCollapsible) {
+                                Text(
+                                    text = if (expandedInCompact) "Show less ▴" else "Show more ▾",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = bubbleLinkColor,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .clickable { expandedInCompact = !expandedInCompact },
+                                )
+                            }
                         }
                     }
                 }
