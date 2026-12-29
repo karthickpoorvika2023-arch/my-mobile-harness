@@ -8254,7 +8254,21 @@ private fun ChatTab(
             out
         }
         if (messages.size > 1) {
-            AnimatedVisibility(visible = showQuickNavExpanded || quickFilter != ChatQuickFilter.ALL) {
+            AnimatedVisibility(
+                visible = showQuickNavExpanded || quickFilter != ChatQuickFilter.ALL,
+                enter = androidx.compose.animation.fadeIn(
+                    animationSpec = androidx.compose.animation.core.tween(220),
+                ) + androidx.compose.animation.slideInHorizontally(
+                    animationSpec = androidx.compose.animation.core.tween(280),
+                    initialOffsetX = { fullWidth -> fullWidth },
+                ),
+                exit = androidx.compose.animation.fadeOut(
+                    animationSpec = androidx.compose.animation.core.tween(180),
+                ) + androidx.compose.animation.slideOutHorizontally(
+                    animationSpec = androidx.compose.animation.core.tween(240),
+                    targetOffsetX = { fullWidth -> fullWidth },
+                ),
+            ) {
                 ChatQuickFilterBar(
                     activeFilter = quickFilter,
                     onSelectFilter = { f ->
