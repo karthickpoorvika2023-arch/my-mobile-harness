@@ -159,8 +159,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -654,6 +656,28 @@ private object StandaloneChatBgRunner {
         }
     }
 
+    fun updateHiddenPrompt(chatId: String, messageId: String, newEn: String, newTa: String) {
+        if (runningChatId == chatId) {
+            val idx = snapshotMessages.indexOfFirst { it.id == messageId }
+            if (idx >= 0) {
+                snapshotMessages[idx] = snapshotMessages[idx].copy(
+                    hiddenPrompt = newEn.takeIf(String::isNotBlank),
+                    hiddenPromptTa = newTa.takeIf(String::isNotBlank),
+                )
+            }
+        }
+        if (lastCompletedChatId == chatId) {
+            lastCompletedMessages = lastCompletedMessages.map {
+                if (it.id == messageId) {
+                    it.copy(
+                        hiddenPrompt = newEn.takeIf(String::isNotBlank),
+                        hiddenPromptTa = newTa.takeIf(String::isNotBlank),
+                    )
+                } else it
+            }
+        }
+    }
+
     fun begin(
         appContext: Context,
         chatId: String,
@@ -974,6 +998,8 @@ internal fun ChatGptScreen(
     var showImagesHub by remember { mutableStateOf(false) }
     var showLibraryHub by remember { mutableStateOf(false) }
     var previewChatImageFile by remember { mutableStateOf<File?>(null) }
+    var promptEditTarget by remember { mutableStateOf<Triple<StandaloneMessage, String, String>?>(null) }
+    val hapticFeedback = LocalHapticFeedback.current
     var pendingDeleteMessage by remember { mutableStateOf<StandaloneMessage?>(null) }
     var confirmDeleteActiveChat by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
@@ -1442,6 +1468,54 @@ internal fun ChatGptScreen(
     val bgColor = if (isDark) Color(0xFF0E0E10) else Color(0xFFFFFFFF)
     val surfaceColor = if (isDark) Color(0xFF1C1C1F) else Color(0xFFF3F4F6)
     val chatGptBlue = Color(0xFF2563EB)
+
+    // Editable prompt modal (long-press Tamil/English prompt card or tap Edit/திருத்து)
+    promptEditTarget?.let { (targetMsg, initEn, initTa) ->
+        val srcFile = targetMsg.audioPath?.let { File(it) }?.takeIf { it.isFile }
+        PromptEditRegenerateDialog(
+            title = targetMsg.text,
+            initialPromptEn = initEn,
+            initialPromptTa = initTa,
+            sourcePhotoFile = srcFile,
+            onDismiss = { promptEditTarget = null },
+            onSaveOnly = { newEn, newTa ->
+                val idx = messages.indexOfFirst { it.id == targetMsg.id }
+                if (idx >= 0) {
+                    messages[idx] = messages[idx].copy(
+                        hiddenPrompt = newEn.takeIf(String::isNotBlank),
+                        hiddenPromptTa = newTa.takeIf(String::isNotBlank),
+                    )
+                    StandaloneChatBgRunner.updateHiddenPrompt(activeChatId, targetMsg.id, newEn, newTa)
+                    val existed = savedChats.any { it.id == activeChatId }
+                    persistCurrentChat(activeChatFolder, allowEmpty = existed)
+                    Toast.makeText(context, "Prompt saved", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSendAndGenerate = { newEn, newTa ->
+                val idx = messages.indexOfFirst { it.id == targetMsg.id }
+                if (idx >= 0) {
+                    if (StandaloneChatBgRunner.runningChatId != null) {
+                        onStopAgent()
+                        StandaloneChatBgRunner.stopCurrent(appContext)
+                    }
+                    messages[idx] = messages[idx].copy(
+                        hiddenPrompt = newEn.takeIf(String::isNotBlank),
+                        hiddenPromptTa = newTa.takeIf(String::isNotBlank),
+                    )
+                    while (messages.size > idx + 1) messages.removeAt(messages.lastIndex)
+                    persistCurrentChat()
+                    sendMessage(
+                        overrideText = newEn,
+                        displayUserText = targetMsg.text,
+                        hiddenPromptText = newEn,
+                        hiddenPromptTaText = newTa.takeIf(String::isNotBlank),
+                        appendUserBubble = false,
+                        overrideAttachmentFile = srcFile,
+                    )
+                }
+            },
+        )
+    }
 
     // Message timing dialog
     timingTargetMsg?.let { target ->
@@ -3216,25 +3290,54 @@ internal fun ChatGptScreen(
                                         var showPromptDetail by remember(msg.id) { mutableStateOf(false) }
                                         Spacer(Modifier.height(6.dp))
                                         Row(
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable { showPromptDetail = !showPromptDetail }
-                                                .padding(vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            Text(
-                                                text = if (showPromptDetail) "Prompt மறை" else "Prompt பார் (தமிழ் / EN)",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                            Icon(
-                                                imageVector = if (showPromptDetail) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { showPromptDetail = !showPromptDetail }
+                                                    .padding(vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (showPromptDetail) "Prompt மறை" else "Prompt பார் (தமிழ் / EN)",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Icon(
+                                                    imageVector = if (showPromptDetail) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        promptEditTarget = Triple(msg, promptEn, promptTa.orEmpty())
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = "Edit prompt",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    text = "திருத்து",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
                                         }
                                         if (showPromptDetail) {
                                             Spacer(Modifier.height(4.dp))
@@ -3242,7 +3345,16 @@ internal fun ChatGptScreen(
                                                 shape = RoundedCornerShape(10.dp),
                                                 color = MaterialTheme.colorScheme.background.copy(alpha = 0.7f),
                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)),
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .combinedClickable(
+                                                        onClick = {},
+                                                        onLongClick = {
+                                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            promptEditTarget = Triple(msg, promptEn, promptTa.orEmpty())
+                                                        },
+                                                    ),
                                             ) {
                                                 Column(
                                                     modifier = Modifier.padding(10.dp),
@@ -3274,6 +3386,11 @@ internal fun ChatGptScreen(
                                                         fontSize = 12.sp,
                                                         lineHeight = 17.sp,
                                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                                    )
+                                                    Text(
+                                                        text = "Long-press or tap திருத்து to edit with voice / text",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                                     )
                                                 }
                                             }
