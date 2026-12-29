@@ -9082,7 +9082,31 @@ private fun ChatTab(
 
                 val canSend = (prompt.isNotBlank() && prompt != "/") || pendingAttachments.isNotEmpty()
 
-                if (onSwitchAgent != null && !readOnly) {
+                var permissionMenuOpen by remember { mutableStateOf(false) }
+                val liveSeconds: Long? = if (!readOnly) {
+                    when {
+                        isRunning && taskStartedAtMillis != null ->
+                            rememberLiveElapsedSeconds(taskStartedAtMillis).toLong()
+                        taskStartedAtMillis != null && taskFinishedAtMillis != null && taskFinishedAtMillis > taskStartedAtMillis ->
+                            ((taskFinishedAtMillis - taskStartedAtMillis) / 1000L).coerceAtLeast(1L)
+                        else -> null
+                    }
+                } else null
+                val modeLabelRes = when (permissionMode) {
+                    AgentPermissionMode.ASK_EACH_TIME -> R.string.perm_ask_each_time
+                    AgentPermissionMode.AUTO_ACCEPT_EDITS -> R.string.perm_auto_accept_edits
+                    AgentPermissionMode.PLAN_ONLY -> R.string.perm_plan_only
+                    AgentPermissionMode.AUTO -> R.string.perm_auto
+                    AgentPermissionMode.ALLOW_EVERYTHING -> R.string.perm_allow_everything
+                }
+                val modeTint = if (permissionMode == AgentPermissionMode.ALLOW_EVERYTHING) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val showTopAgentRow = onSwitchAgent != null && !readOnly
+
+                if (showTopAgentRow) {
                     val agentOptions = remember {
                         listOf(
                             AgentKind.ANTIGRAVITY to "Antigravity",
@@ -9109,7 +9133,7 @@ private fun ChatTab(
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box {
                             Surface(
@@ -9121,25 +9145,25 @@ private fun ChatTab(
                                     .clickable { agentMenuExpanded = true },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Menu,
                                         contentDescription = "Switch agent",
                                         tint = activeAgentDot,
-                                        modifier = Modifier.size(13.dp),
+                                        modifier = Modifier.size(12.dp),
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .size(7.dp)
+                                            .size(6.dp)
                                             .clip(CircleShape)
                                             .background(activeAgentDot),
                                     )
                                     Text(
                                         text = activeAgentLabel,
-                                        fontSize = 11.sp,
+                                        fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
@@ -9176,88 +9200,137 @@ private fun ChatTab(
                                         },
                                         onClick = {
                                             agentMenuExpanded = false
-                                            if (!selected) onSwitchAgent(kind)
+                                            if (!selected) onSwitchAgent?.invoke(kind)
                                         },
                                     )
                                 }
                             }
                         }
 
-                        // Centered matching Model Picker pill right between Antigravity and Menu!
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.Center,
+                        // Scrollable middle slot: Model Picker pill + Auto · elapsed seconds right beside it!
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
-                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        if (agentKind == AgentKind.ANTIGRAVITY) {
-                                            if (antigravityModels.isNotEmpty()) {
-                                                modelDropdownExpanded = true
-                                            } else {
-                                                showModelPickerFromFooter = !showModelPickerFromFooter
+                            Box {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            if (agentKind == AgentKind.ANTIGRAVITY) {
+                                                if (antigravityModels.isNotEmpty()) {
+                                                    modelDropdownExpanded = true
+                                                } else {
+                                                    showModelPickerFromFooter = !showModelPickerFromFooter
+                                                }
                                             }
-                                        }
-                                    },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        },
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Menu,
-                                        contentDescription = "Select model",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                    Text(
-                                        text = pillModelLabel,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Menu,
+                                            contentDescription = "Select model",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(11.dp),
+                                        )
+                                        Text(
+                                            text = pillModelLabel,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = modelDropdownExpanded,
+                                    onDismissRequest = { modelDropdownExpanded = false },
+                                ) {
+                                    antigravityModels.forEach { m ->
+                                        val isSelected = m == modelLabel
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = m,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                modelDropdownExpanded = false
+                                                onSelectAntigravityModel(m)
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)) },
+                                        text = { Text("Refresh models", fontSize = 12.sp) },
+                                        onClick = {
+                                            modelDropdownExpanded = false
+                                            onRefreshAntigravityModels()
+                                        },
                                     )
                                 }
                             }
-                            DropdownMenu(
-                                expanded = modelDropdownExpanded,
-                                onDismissRequest = { modelDropdownExpanded = false },
-                            ) {
-                                antigravityModels.forEach { m ->
-                                    val isSelected = m == modelLabel
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = m,
-                                                fontSize = 13.sp,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        },
-                                        trailingIcon = if (isSelected) {
-                                            { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                        } else null,
-                                        onClick = {
-                                            modelDropdownExpanded = false
-                                            onSelectAntigravityModel(m)
-                                        },
-                                    )
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)) },
-                                    text = { Text("Refresh models", fontSize = 12.sp) },
-                                    onClick = {
-                                        modelDropdownExpanded = false
-                                        onRefreshAntigravityModels()
+
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                                border = BorderStroke(
+                                    0.7.dp,
+                                    if (permissionMode == AgentPermissionMode.ALLOW_EVERYTHING) {
+                                        MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                                     },
-                                )
+                                ),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { permissionMenuOpen = true },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(modeLabelRes),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = modeTint,
+                                        maxLines = 1,
+                                    )
+                                    if (liveSeconds != null) {
+                                        Text(
+                                            text = "·",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                        )
+                                        Text(
+                                            text = formatDuration(liveSeconds),
+                                            fontSize = 10.sp,
+                                            fontWeight = if (isRunning) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -9279,19 +9352,19 @@ private fun ChatTab(
                                     .clickable { onToggleBottomMenu() },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     Icon(
                                         imageVector = if (bottomMenuOpen) Icons.Default.Close else Icons.Default.Menu,
                                         contentDescription = "Toggle bottom menu",
                                         tint = if (bottomMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(13.dp),
+                                        modifier = Modifier.size(12.dp),
                                     )
                                     Text(
                                         text = if (bottomMenuOpen) "Hide" else "Menu",
-                                        fontSize = 11.sp,
+                                        fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (bottomMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
@@ -9530,60 +9603,41 @@ private fun ChatTab(
                     }
                 }
 
-                // Footer status bar: model · approval mode · live elapsed timer
+                // Footer status bar: only shown when top pill row is unavailable; Dialog always lives here
                 if (!readOnly) {
-                    var permissionMenuOpen by remember { mutableStateOf(false) }
-                    val displayModel = modelLabel.ifBlank { stringResource(agentKind.titleRes()) }
-                    val liveSeconds: Long? = when {
-                        isRunning && taskStartedAtMillis != null ->
-                            rememberLiveElapsedSeconds(taskStartedAtMillis).toLong()
-                        taskStartedAtMillis != null && taskFinishedAtMillis != null && taskFinishedAtMillis > taskStartedAtMillis ->
-                            ((taskFinishedAtMillis - taskStartedAtMillis) / 1000L).coerceAtLeast(1L)
-                        else -> null
-                    }
-                    val modeLabelRes = when (permissionMode) {
-                        AgentPermissionMode.ASK_EACH_TIME -> R.string.perm_ask_each_time
-                        AgentPermissionMode.AUTO_ACCEPT_EDITS -> R.string.perm_auto_accept_edits
-                        AgentPermissionMode.PLAN_ONLY -> R.string.perm_plan_only
-                        AgentPermissionMode.AUTO -> R.string.perm_auto
-                        AgentPermissionMode.ALLOW_EVERYTHING -> R.string.perm_allow_everything
-                    }
-                    val modeTint = if (permissionMode == AgentPermissionMode.ALLOW_EVERYTHING) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp, start = 4.dp, end = 4.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(modeLabelRes),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = modeTint,
-                            maxLines = 1,
+                    if (!showTopAgentRow) {
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { permissionMenuOpen = true }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                        if (liveSeconds != null) {
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = " · ",
+                                text = stringResource(modeLabelRes),
                                 fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            )
-                            Text(
-                                text = formatDuration(liveSeconds),
-                                fontSize = 11.sp,
-                                fontWeight = if (isRunning) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                                color = modeTint,
                                 maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { permissionMenuOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
+                            if (liveSeconds != null) {
+                                Text(
+                                    text = " · ",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                )
+                                Text(
+                                    text = formatDuration(liveSeconds),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isRunning) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                     if (permissionMenuOpen) {
