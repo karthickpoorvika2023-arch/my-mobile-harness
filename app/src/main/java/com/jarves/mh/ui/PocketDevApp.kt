@@ -8759,16 +8759,14 @@ private fun ChatTab(
                         }
                     }
                 }
+                var showQueuedFollowUpsExpanded by remember { mutableStateOf(false) }
+                LaunchedEffect(queuedFollowUps.isEmpty()) {
+                    if (queuedFollowUps.isEmpty()) showQueuedFollowUpsExpanded = false
+                }
                 if (queuedFollowUps.isNotEmpty()) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 180.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(bottom = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        queuedFollowUps.forEach { followUp ->
+                    // Keep voice-note transcription running in background even while collapsed.
+                    queuedFollowUps.forEach { followUp ->
+                        androidx.compose.runtime.key(followUp.id) {
                             LaunchedEffect(followUp.id, followUp.voiceSummary) {
                                 if (VoiceNoteTranscriber.isPlaceholderPrompt(followUp.prompt) &&
                                     followUp.voiceSummary.isNullOrBlank() &&
@@ -8777,15 +8775,92 @@ private fun ChatTab(
                                     onEnsureFollowUpSummary(followUp.id)
                                 }
                             }
-                            QueuedFollowUpCard(
-                                followUp = followUp,
-                                project = project,
-                                isTranscribing = followUp.id in transcribingFollowUpIds,
-                                onPreview = { previewQueuedFollowUp = followUp },
-                                onSteer = { onSteerFollowUp(followUp.id) },
-                                onRemove = { onRemoveFollowUp(followUp.id) },
-                                onMoveToNote = { onMoveFollowUpToNote(followUp.id) },
-                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AnimatedVisibility(
+                            visible = showQueuedFollowUpsExpanded,
+                            modifier = Modifier.weight(1f, fill = false),
+                            enter = androidx.compose.animation.fadeIn(
+                                animationSpec = tween(180),
+                            ) + androidx.compose.animation.expandHorizontally(
+                                animationSpec = tween(240),
+                                expandFrom = Alignment.End,
+                            ) + androidx.compose.animation.slideInHorizontally(
+                                animationSpec = tween(260),
+                                initialOffsetX = { fullWidth -> fullWidth / 2 },
+                            ),
+                            exit = androidx.compose.animation.fadeOut(
+                                animationSpec = tween(150),
+                            ) + androidx.compose.animation.shrinkHorizontally(
+                                animationSpec = tween(220),
+                                shrinkTowards = Alignment.End,
+                            ) + androidx.compose.animation.slideOutHorizontally(
+                                animationSpec = tween(220),
+                                targetOffsetX = { fullWidth -> fullWidth / 2 },
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 6.dp)
+                                    .heightIn(max = 180.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                queuedFollowUps.forEach { followUp ->
+                                    QueuedFollowUpCard(
+                                        followUp = followUp,
+                                        project = project,
+                                        isTranscribing = followUp.id in transcribingFollowUpIds,
+                                        onPreview = { previewQueuedFollowUp = followUp },
+                                        onSteer = { onSteerFollowUp(followUp.id) },
+                                        onRemove = { onRemoveFollowUp(followUp.id) },
+                                        onMoveToNote = { onMoveFollowUpToNote(followUp.id) },
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (showQueuedFollowUpsExpanded) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                            },
+                            border = BorderStroke(
+                                width = 0.9.dp,
+                                color = if (showQueuedFollowUpsExpanded) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                },
+                            ),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier
+                                .width(28.dp)
+                                .height(34.dp)
+                                .clip(CircleShape)
+                                .clickable { showQueuedFollowUpsExpanded = !showQueuedFollowUpsExpanded },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = if (showQueuedFollowUpsExpanded) {
+                                        "Hide queued messages"
+                                    } else {
+                                        "Show queued messages"
+                                    },
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
