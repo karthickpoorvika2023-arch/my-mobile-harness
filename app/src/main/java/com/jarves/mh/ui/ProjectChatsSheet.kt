@@ -1,16 +1,23 @@
 package com.jarves.mh.ui
 
 import android.text.format.DateUtils
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,30 +53,40 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.jarves.mh.R
 import com.jarves.mh.model.ProjectChat
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private const val PIN_FILTER_ALL = "__all__"
 private const val PIN_FILTER_PINNED = "__pinned__"
@@ -96,6 +113,7 @@ internal fun ProjectChatsSheet(
     onCreate: () -> Unit,
     onSwitch: (String) -> Unit,
     allowCreate: Boolean = true,
+    allowDelete: Boolean = allowCreate,
     runningChatId: String? = null,
     runningChatIds: Set<String> = emptySet(),
     pinnedFolders: List<String> = emptyList(),
@@ -104,6 +122,7 @@ internal fun ProjectChatsSheet(
     onCreatePinFolder: (String) -> Unit = {},
     onRenamePinFolder: (String, String) -> Unit = { _, _ -> },
     onDeletePinFolder: (String) -> Unit = {},
+    onDeleteChat: (String) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -119,6 +138,8 @@ internal fun ProjectChatsSheet(
     var renamingFolder by remember { mutableStateOf<String?>(null) }
     var renameFolderDraft by remember { mutableStateOf("") }
     var deletingFolder by remember { mutableStateOf<String?>(null) }
+    var revealedChatId by remember { mutableStateOf<String?>(null) }
+    var deletingChat by remember { mutableStateOf<ProjectChat?>(null) }
 
     val allFolders = remember(pinnedFolders, chats) {
         val merged = mutableListOf<String>()
@@ -299,8 +320,24 @@ internal fun ProjectChatsSheet(
                             isRunningHere = chat.id in effectiveRunningIds,
                             switchingEnabled = switchingEnabled,
                             showPinButton = allowCreate,
-                            onSelect = { onSwitch(chat.id) },
+                            allowDelete = allowDelete,
+                            isRevealed = revealedChatId == chat.id,
+                            onRevealChange = { open ->
+                                revealedChatId = if (open) chat.id else if (revealedChatId == chat.id) null else revealedChatId
+                            },
+                            onDeleteClick = {
+                                revealedChatId = null
+                                deletingChat = chat
+                            },
+                            onSelect = {
+                                if (revealedChatId != null) {
+                                    revealedChatId = null
+                                } else {
+                                    onSwitch(chat.id)
+                                }
+                            },
                             onPinClick = {
+                                revealedChatId = null
                                 pinNewFolderDraft = chat.pinFolder.orEmpty()
                                 pinDialogChat = chat
                             },
@@ -329,8 +366,24 @@ internal fun ProjectChatsSheet(
                         isRunningHere = chat.id in effectiveRunningIds,
                         switchingEnabled = switchingEnabled,
                         showPinButton = allowCreate,
-                        onSelect = { onSwitch(chat.id) },
+                        allowDelete = allowDelete,
+                        isRevealed = revealedChatId == chat.id,
+                        onRevealChange = { open ->
+                            revealedChatId = if (open) chat.id else if (revealedChatId == chat.id) null else revealedChatId
+                        },
+                        onDeleteClick = {
+                            revealedChatId = null
+                            deletingChat = chat
+                        },
+                        onSelect = {
+                            if (revealedChatId != null) {
+                                revealedChatId = null
+                            } else {
+                                onSwitch(chat.id)
+                            }
+                        },
                         onPinClick = {
+                            revealedChatId = null
                             pinNewFolderDraft = ""
                             pinDialogChat = chat
                         },
@@ -494,6 +547,26 @@ internal fun ProjectChatsSheet(
             },
         )
     }
+
+    deletingChat?.let { chat ->
+        val chatLabel = chat.localizedTitle()
+        AlertDialog(
+            onDismissRequest = { deletingChat = null },
+            icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = colors.error) },
+            title = { Text(stringResource(R.string.chat_delete_confirm_title)) },
+            text = { Text(stringResource(R.string.chat_delete_confirm_body, chatLabel)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteChat(chat.id)
+                    revealedChatId = null
+                    deletingChat = null
+                }) { Text(stringResource(R.string.action_delete), color = colors.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingChat = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
 }
 
 @Composable
@@ -503,6 +576,10 @@ private fun ProjectChatRow(
     isRunningHere: Boolean,
     switchingEnabled: Boolean,
     showPinButton: Boolean,
+    allowDelete: Boolean,
+    isRevealed: Boolean,
+    onRevealChange: (Boolean) -> Unit,
+    onDeleteClick: () -> Unit,
     onSelect: () -> Unit,
     onPinClick: () -> Unit,
 ) {
@@ -510,6 +587,26 @@ private fun ProjectChatRow(
     val typography = MaterialTheme.typography
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val revealWidthDp = 96.dp
+    val revealWidthPx = remember(density) { with(density) { revealWidthDp.toPx() } }
+    val offsetX = remember(chat.id) { Animatable(0f) }
+    var isDragging by remember(chat.id) { mutableStateOf(false) }
+
+    LaunchedEffect(isRevealed, isDragging, revealWidthPx) {
+        if (!isDragging) {
+            val target = if (isRevealed && allowDelete) -revealWidthPx else 0f
+            if (offsetX.value != target) {
+                offsetX.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+                )
+            }
+        }
+    }
+
     val subtitle = when {
         isRunningHere && selected -> "${stringResource(R.string.ws_current_chat)} · ${stringResource(R.string.ws_chat_running_bg)}"
         isRunningHere -> stringResource(R.string.ws_chat_running_bg)
@@ -522,69 +619,162 @@ private fun ProjectChatRow(
             )
         }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) colors.primary.copy(alpha = 0.10f) else Color.Transparent)
-            .selectable(selected = selected, enabled = switchingEnabled, onClick = onSelect)
-            .heightIn(min = 56.dp)
-            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    chat.localizedTitle(),
-                    style = typography.bodyLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = colors.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (chat.isPinned && !chat.pinFolder.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = colors.primary.copy(alpha = 0.14f),
-                    ) {
-                        Text(
-                            text = chat.pinFolder,
-                            fontSize = 10.sp,
-                            color = colors.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+    val swipeModifier = if (allowDelete) {
+        Modifier.pointerInput(chat.id, revealWidthPx) {
+            detectDragGesturesAfterLongPress(
+                onDragStart = {
+                    isDragging = true
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    val next = (offsetX.value + dragAmount.x).coerceIn(-revealWidthPx * 1.15f, 0f)
+                    scope.launch { offsetX.snapTo(next) }
+                },
+                onDragEnd = {
+                    isDragging = false
+                    val shouldOpen = offsetX.value <= -revealWidthPx * 0.35f
+                    onRevealChange(shouldOpen)
+                    scope.launch {
+                        offsetX.animateTo(
+                            targetValue = if (shouldOpen) -revealWidthPx else 0f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
                         )
                     }
+                },
+                onDragCancel = {
+                    isDragging = false
+                    val shouldOpen = offsetX.value <= -revealWidthPx * 0.35f
+                    onRevealChange(shouldOpen)
+                    scope.launch {
+                        offsetX.animateTo(
+                            targetValue = if (shouldOpen) -revealWidthPx else 0f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+                        )
+                    }
+                },
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp)),
+    ) {
+        if (allowDelete && (offsetX.value < -1f || isRevealed)) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(colors.error)
+                    .clickable(onClick = onDeleteClick),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(revealWidthDp)
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = stringResource(R.string.chat_delete),
+                        tint = colors.onError,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.action_delete),
+                        color = colors.onError,
+                        style = typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
                 }
             }
-            Text(
-                subtitle,
-                style = typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
         }
-        if (isRunningHere) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = colors.primary,
-            )
-        } else if (selected) {
-            Icon(Icons.Default.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-        }
-        if (showPinButton) {
-            IconButton(
-                onClick = onPinClick,
-                modifier = Modifier.size(34.dp),
-            ) {
-                Icon(
-                    imageVector = if (chat.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                    contentDescription = stringResource(if (chat.isPinned) R.string.chat_unpin else R.string.chat_pin),
-                    tint = if (chat.isPinned) colors.primary else colors.onSurfaceVariant,
-                    modifier = Modifier.size(17.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .graphicsLayer {
+                    val scale = if (isDragging) 0.985f else 1f
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surface)
+                .background(
+                    when {
+                        isDragging -> colors.primary.copy(alpha = 0.16f)
+                        selected -> colors.primary.copy(alpha = 0.10f)
+                        else -> Color.Transparent
+                    },
                 )
+                .then(swipeModifier)
+                .selectable(selected = selected, enabled = switchingEnabled, onClick = onSelect)
+                .heightIn(min = 56.dp)
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        chat.localizedTitle(),
+                        style = typography.bodyLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = colors.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (chat.isPinned && !chat.pinFolder.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = colors.primary.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                text = chat.pinFolder,
+                                fontSize = 10.sp,
+                                color = colors.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    subtitle,
+                    style = typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            if (isRunningHere) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.primary,
+                )
+            } else if (selected) {
+                Icon(Icons.Default.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+            }
+            if (showPinButton) {
+                IconButton(
+                    onClick = onPinClick,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = if (chat.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = stringResource(if (chat.isPinned) R.string.chat_unpin else R.string.chat_pin),
+                        tint = if (chat.isPinned) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
             }
         }
     }

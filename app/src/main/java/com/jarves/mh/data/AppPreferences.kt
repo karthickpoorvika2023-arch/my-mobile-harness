@@ -1,7 +1,9 @@
 package com.jarves.mh.data
 
 import android.content.Context
+import com.jarves.mh.R
 import com.jarves.mh.model.AgentKind
+import com.jarves.mh.ui.AppStrings
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.ChatAttachment
 import com.jarves.mh.model.Project
@@ -564,7 +566,7 @@ class AppPreferences(private val context: Context) {
         val now = System.currentTimeMillis()
         val chat = ProjectChat(
             id = "main",
-            title = legacyMessages.firstOrNull { it.fromUser }?.text?.toChatTitle() ?: "Main chat",
+            title = latestChatPreviewTitle(legacyMessages) ?: "Main chat",
             createdAtMillis = now,
             updatedAtMillis = now,
         )
@@ -578,10 +580,10 @@ class AppPreferences(private val context: Context) {
             file.isFile && file.name.endsWith(".json") && file.name != "index.json" && !file.name.startsWith(".")
         }.orEmpty().map { file ->
             val id = file.name.removeSuffix(".json")
-            val firstUserText = loadLegacyMessages(file).firstOrNull { it.fromUser }?.text
+            val latestUserText = latestChatPreviewTitle(loadLegacyMessages(file))
             ProjectChat(
                 id = id,
-                title = firstUserText?.toChatTitle() ?: "Recovered chat",
+                title = latestUserText ?: "Recovered chat",
                 createdAtMillis = file.lastModified(),
                 updatedAtMillis = file.lastModified(),
             )
@@ -653,6 +655,18 @@ class AppPreferences(private val context: Context) {
     fun deleteProjectChats(projectId: String) {
         File(chatsDir, projectId).deleteRecursively()
         File(chatsDir, "$projectId.json").delete()
+    }
+
+    @Synchronized
+    fun deleteProjectChat(projectId: String, chatId: String) {
+        val projectDir = File(chatsDir, projectId)
+        File(projectDir, "$chatId.json").delete()
+        File(projectDir, ".$chatId.json.tmp").delete()
+        AgentKind.entries.forEach { agent ->
+            saveAgentConversation(agent, projectId, chatId, null)
+        }
+        saveDraftPrompt(projectId, chatId, "")
+        savePendingAttachments(projectId, chatId, emptyList())
     }
 
     private fun loadLegacyMessages(file: File): List<ChatMessage> {
@@ -891,13 +905,46 @@ class AppPreferences(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    fun latestChatPreviewTitle(messages: List<ChatMessage>): String? {
+        val userMessages = messages.asReversed().filter { it.fromUser }
+        val latestText = userMessages.firstOrNull { it.text.isNotBlank() }?.text
+        if (!latestText.isNullOrBlank()) return latestText.toChatTitle()
+        val latestWithAttachment = userMessages.firstOrNull { it.attachments.isNotEmpty() } ?: return null
+        return attachmentSummaryLabel(latestWithAttachment.attachments)
+    }
+
+    fun attachmentSummaryLabel(attachments: List<ChatAttachment>): String {
+        val hasAudio = attachments.any {
+            val ext = it.displayName.substringAfterLast('.', "").lowercase()
+            it.mimeType.startsWith("audio/", ignoreCase = true) || ext in setOf("m4a", "mp3", "wav", "ogg", "aac", "opus", "amr")
+        }
+        val hasImage = attachments.any {
+            val ext = it.displayName.substringAfterLast('.', "").lowercase()
+            it.mimeType.startsWith("image/", ignoreCase = true) || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
+        }
+        val hasVideo = attachments.any {
+            val ext = it.displayName.substringAfterLast('.', "").lowercase()
+            it.mimeType.startsWith("video/", ignoreCase = true) || ext in setOf("mp4", "mov", "mkv", "webm", "3gp", "avi")
+        }
+        val res = when {
+            hasAudio && !hasImage && !hasVideo -> R.string.chat_title_voice
+            hasImage && !hasAudio && !hasVideo -> R.string.chat_title_image
+            hasVideo && !hasAudio && !hasImage -> R.string.chat_title_video
+            else -> R.string.md_chat_title_attachments
+        }
+        return AppStrings.get(context, res)
+    }
+
+    fun formatChatTitle(raw: String): String = raw.toChatTitle()
+
     private fun String.toChatTitle(): String {
         val clean = replace(Regex("\\s+"), " ").trim()
-        return if (clean.length <= 42) clean else clean.take(39).trimEnd() + "…"
+        return if (clean.length <= MAX_CHAT_TITLE_CHARS) clean else clean.take(MAX_CHAT_TITLE_CHARS - 1).trimEnd() + "…"
     }
 
     companion object {
         const val DEFAULT_ANTIGRAVITY_ACCOUNT_ID = "default"
+        private const val MAX_CHAT_TITLE_CHARS = 120
 
         /** Install and update state that describes this phone, not the user's work. */
         val DEVICE_ONLY_KEYS = setOf(

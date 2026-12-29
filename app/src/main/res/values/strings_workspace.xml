@@ -229,6 +229,13 @@
     <string name="chat_pin_to_folder">Pin chat to folder</string>
     <string name="chat_pin_create_and_pin">Create &amp; pin</string>
     <string name="chat_pin_empty">No pinned chats in this folder yet.</string>
+    <string name="chat_delete">Delete chat</string>
+    <string name="chat_delete_confirm_title">Delete chat?</string>
+    <string name="chat_delete_confirm_body">Delete “%1$s”? This removes all messages in this chat and cannot be undone.</string>
+    <string name="chat_deleted">Chat deleted</string>
+    <string name="chat_title_voice">Voice message</string>
+    <string name="chat_title_image">Image</string>
+    <string name="chat_title_video">Video</string>
     <string name="ide_mode_split">Split</string>
     <string name="ide_mode_code">Code</string>
     <string name="ide_mode_term">Term</string>
