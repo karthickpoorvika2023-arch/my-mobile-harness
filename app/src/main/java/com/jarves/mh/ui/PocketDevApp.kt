@@ -637,6 +637,8 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onSteerFollowUp = viewModel::steerQueuedFollowUp,
                 onRemoveFollowUp = viewModel::removeQueuedFollowUp,
                 onMoveFollowUpToNote = viewModel::moveQueuedFollowUpToNotebook,
+                transcribingFollowUpIds = state.transcribingFollowUpIds,
+                onEnsureFollowUpSummary = viewModel::ensureQueuedFollowUpSummary,
                 onApproval = viewModel::answerApproval,
                 onRefreshFiles = viewModel::refreshProjectFiles,
                 onLoadProjectDirectory = viewModel::loadProjectDirectory,
@@ -4864,6 +4866,8 @@ private fun WorkspaceScreen(
     onSteerFollowUp: (String) -> Unit,
     onRemoveFollowUp: (String) -> Unit,
     onMoveFollowUpToNote: (String) -> Unit = {},
+    transcribingFollowUpIds: Set<String> = emptySet(),
+    onEnsureFollowUpSummary: (String) -> Unit = {},
     onApproval: (Boolean) -> Unit,
     onRefreshFiles: () -> Unit,
     onLoadProjectDirectory: (String) -> Unit,
@@ -5561,6 +5565,8 @@ private fun WorkspaceScreen(
                         onSteerFollowUp = onSteerFollowUp,
                         onRemoveFollowUp = onRemoveFollowUp,
                         onMoveFollowUpToNote = onMoveFollowUpToNote,
+                        transcribingFollowUpIds = transcribingFollowUpIds,
+                        onEnsureFollowUpSummary = onEnsureFollowUpSummary,
                         backgroundRunningChatTitle = backgroundRunningLabel,
                         onOpenBackgroundChat = onOpenBackgroundChat,
                     )
@@ -7459,6 +7465,8 @@ private fun ChatTab(
     onSteerFollowUp: (String) -> Unit = {},
     onRemoveFollowUp: (String) -> Unit = {},
     onMoveFollowUpToNote: (String) -> Unit = {},
+    transcribingFollowUpIds: Set<String> = emptySet(),
+    onEnsureFollowUpSummary: (String) -> Unit = {},
     backgroundRunningChatTitle: String? = null,
     onOpenBackgroundChat: () -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit = {},
@@ -8113,7 +8121,27 @@ private fun ChatTab(
                 }
             }
         }
-        AnimatedVisibility(visible = showTokenBarExpanded) {
+        AnimatedVisibility(
+            visible = showTokenBarExpanded,
+            enter = androidx.compose.animation.fadeIn(
+                animationSpec = tween(220),
+            ) + androidx.compose.animation.slideInHorizontally(
+                animationSpec = tween(280),
+                initialOffsetX = { fullWidth -> -fullWidth },
+            ) + androidx.compose.animation.expandVertically(
+                animationSpec = tween(180),
+                expandFrom = Alignment.Top,
+            ),
+            exit = androidx.compose.animation.fadeOut(
+                animationSpec = tween(180),
+            ) + androidx.compose.animation.slideOutHorizontally(
+                animationSpec = tween(240),
+                targetOffsetX = { fullWidth -> -fullWidth },
+            ) + androidx.compose.animation.shrinkVertically(
+                animationSpec = tween(180),
+                shrinkTowards = Alignment.Top,
+            ),
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 tonalElevation = 1.dp,
@@ -8150,9 +8178,14 @@ private fun ChatTab(
                             remainingFraction < 0.04f -> 0.04f
                             else -> remainingFraction
                         }
+                        val animatedFraction by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (showTokenBarExpanded) visibleFraction else 0f,
+                            animationSpec = tween(durationMillis = 360),
+                            label = "token-bar-fill",
+                        )
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(visibleFraction)
+                                .fillMaxWidth(animatedFraction.coerceIn(0f, 1f))
                                 .height(8.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(barColor),
@@ -8736,8 +8769,18 @@ private fun ChatTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         queuedFollowUps.forEach { followUp ->
+                            LaunchedEffect(followUp.id, followUp.voiceSummary) {
+                                if (VoiceNoteTranscriber.isPlaceholderPrompt(followUp.prompt) &&
+                                    followUp.voiceSummary.isNullOrBlank() &&
+                                    followUp.attachments.any { VoiceNoteTranscriber.isAudioMeta(it.displayName, it.mimeType) }
+                                ) {
+                                    onEnsureFollowUpSummary(followUp.id)
+                                }
+                            }
                             QueuedFollowUpCard(
                                 followUp = followUp,
+                                project = project,
+                                isTranscribing = followUp.id in transcribingFollowUpIds,
                                 onPreview = { previewQueuedFollowUp = followUp },
                                 onSteer = { onSteerFollowUp(followUp.id) },
                                 onRemove = { onRemoveFollowUp(followUp.id) },
@@ -9549,12 +9592,35 @@ private fun ChatTab(
 @Composable
 private fun QueuedFollowUpCard(
     followUp: QueuedFollowUp,
+    project: Project? = null,
+    isTranscribing: Boolean = false,
     onPreview: () -> Unit = {},
     onSteer: () -> Unit,
     onRemove: () -> Unit,
     onMoveToNote: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val isPlaceholder = VoiceNoteTranscriber.isPlaceholderPrompt(followUp.prompt)
+    val hasVoiceSummary = isPlaceholder && !followUp.voiceSummary.isNullOrBlank()
+    val hasAudioAttachment = followUp.attachments.any {
+        VoiceNoteTranscriber.isAudioMeta(it.displayName, it.mimeType)
+    }
+    val fallbackLabel = remember(followUp.id, followUp.attachments, project?.id) {
+        if (isPlaceholder && !hasVoiceSummary) {
+            VoiceNoteTranscriber.buildFallbackSummary(followUp.attachments) { att ->
+                resolveAttachmentFile(context, project, att.relativePath)
+            }
+        } else {
+            ""
+        }
+    }
+    val displayTitle = when {
+        !isPlaceholder -> followUp.prompt
+        hasVoiceSummary -> followUp.voiceSummary.orEmpty()
+        isTranscribing && hasAudioAttachment -> "Transcribing voice note…"
+        else -> fallbackLabel
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -9575,13 +9641,31 @@ private fun QueuedFollowUpCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    followUp.prompt,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (isPlaceholder && hasAudioAttachment) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Voice note",
+                            modifier = Modifier.size(14.dp),
+                            tint = if (hasVoiceSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        displayTitle,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 14.sp,
+                        color = if (isTranscribing && !hasVoiceSummary && isPlaceholder) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 val metaText = buildString {
                     if (followUp.attachments.isNotEmpty()) {
                         append(pluralStringResource(R.plurals.an_attachments, followUp.attachments.size, followUp.attachments.size))
@@ -9672,7 +9756,8 @@ private fun QueuedFollowUpPreviewDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (followUp.prompt.isNotBlank()) {
+                    val previewIsPlaceholder = VoiceNoteTranscriber.isPlaceholderPrompt(followUp.prompt)
+                    if (!previewIsPlaceholder) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
@@ -9685,6 +9770,42 @@ private fun QueuedFollowUpPreviewDialog(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(12.dp),
                             )
+                        }
+                    } else if (!followUp.voiceSummary.isNullOrBlank()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Mic,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(13.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = "Voice note key points",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Text(
+                                    text = followUp.voiceSummary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
 

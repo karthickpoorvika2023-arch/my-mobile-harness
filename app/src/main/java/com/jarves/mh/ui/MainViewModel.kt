@@ -283,6 +283,7 @@ data class QueuedFollowUp(
     val selectedSkill: String? = null,
     val chatId: String? = null,
     val alreadyAddedToTranscript: Boolean = false,
+    val voiceSummary: String? = null,
 )
 
 private data class ChatRunSnapshot(
@@ -401,6 +402,7 @@ data class AppUiState(
     val pinnedChatFolders: List<String> = emptyList(),
     val savedMessagesInProject: List<SavedMessageEntry> = emptyList(),
     val queuedFollowUps: List<QueuedFollowUp> = emptyList(),
+    val transcribingFollowUpIds: Set<String> = emptySet(),
     val activeSessionId: String? = null,
     val toastMessage: String? = null,
     val projectTerminalLines: List<TerminalOutputLine> = emptyList(),
@@ -535,6 +537,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val sessionToKey = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val keyToSession = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val pendingFollowUps = java.util.ArrayDeque<QueuedFollowUp>()
+    private val audioTranscriptCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val activeAudioTranscriptions = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val attemptedAudioTranscriptions = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private fun chatKey(projectId: String, chatId: String): String = "$projectId::$chatId"
 
@@ -657,6 +662,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingFollowUps.clear()
             restoredFollowUps.forEach { pendingFollowUps.addLast(it) }
             _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
+            restoredFollowUps.forEach { followUp ->
+                if (VoiceNoteTranscriber.isPlaceholderPrompt(followUp.prompt) &&
+                    followUp.voiceSummary.isNullOrBlank() &&
+                    followUp.attachments.any { VoiceNoteTranscriber.isAudioMeta(it.displayName, it.mimeType) }
+                ) {
+                    val proj = _state.value.projects.firstOrNull { it.id == followUp.projectId }
+                    if (proj != null) {
+                        transcribeQueuedFollowUpAsync(followUp.id, proj, followUp.attachments)
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             AndroidAppInstaller.events.collect { event ->
@@ -5530,6 +5546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 persistPendingAttachments()
                 refreshProjectFiles()
+                preTranscribeAudioAttachment(project, attachment)
             }.onFailure { error ->
                 _state.update { it.copy(toastMessage = error.message ?: str(R.string.voice_failed)) }
             }
@@ -5578,7 +5595,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val file = runCatching { File(root, att.relativePath).canonicalFile }.getOrNull() ?: return@mapNotNull null
                     if (file.isFile) file to att.displayName else null
                 }
-                saveQueuedFollowUpToNotebook(app, selected.prompt, resolvedFiles)
+                val noteBody = if (VoiceNoteTranscriber.isPlaceholderPrompt(selected.prompt) && !selected.voiceSummary.isNullOrBlank()) {
+                    selected.voiceSummary
+                } else {
+                    selected.prompt
+                }
+                saveQueuedFollowUpToNotebook(app, noteBody, resolvedFiles)
             }
             pendingFollowUps.remove(selected)
             persistQueuedFollowUps()
@@ -6958,6 +6980,124 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         preferences.saveQueuedFollowUps(pendingFollowUps.toList())
     }
 
+    private fun preTranscribeAudioAttachment(project: Project, attachment: ChatAttachment) {
+        if (!VoiceNoteTranscriber.isAudioMeta(attachment.displayName, attachment.mimeType)) return
+        val cacheKey = "${project.id}:${attachment.relativePath}"
+        if (audioTranscriptCache.containsKey(cacheKey) || !activeAudioTranscriptions.add(cacheKey)) return
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    runCatching {
+                        File(projectWorkspaceRoot(project), attachment.relativePath).canonicalFile
+                    }.getOrNull()
+                } ?: return@launch
+                if (!file.isFile || file.length() <= 0L) return@launch
+                val transcript = VoiceNoteTranscriber.transcribeAudioFile(getApplication(), file)
+                val summary = transcript?.let { VoiceNoteTranscriber.summarizeMainPoints(it) }?.takeIf { it.isNotBlank() }
+                if (summary != null) {
+                    audioTranscriptCache[cacheKey] = summary
+                    applyVoiceSummaryToMatchingFollowUps(project.id, attachment.relativePath, summary)
+                }
+            } finally {
+                activeAudioTranscriptions.remove(cacheKey)
+                attemptedAudioTranscriptions.add(cacheKey)
+            }
+        }
+    }
+
+    private fun applyVoiceSummaryToMatchingFollowUps(projectId: String, relativePath: String, summary: String) {
+        var changed = false
+        val updated = pendingFollowUps.map { item ->
+            if (item.projectId == projectId &&
+                item.voiceSummary.isNullOrBlank() &&
+                item.attachments.any { it.relativePath == relativePath }
+            ) {
+                changed = true
+                item.copy(voiceSummary = summary)
+            } else {
+                item
+            }
+        }
+        if (changed) {
+            pendingFollowUps.clear()
+            updated.forEach { pendingFollowUps.addLast(it) }
+            persistQueuedFollowUps()
+            _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
+        }
+    }
+
+    fun ensureQueuedFollowUpSummary(id: String) {
+        val followUp = pendingFollowUps.firstOrNull { it.id == id } ?: return
+        if (!VoiceNoteTranscriber.isPlaceholderPrompt(followUp.prompt) || !followUp.voiceSummary.isNullOrBlank()) return
+        val proj = _state.value.projects.firstOrNull { it.id == followUp.projectId }
+            ?: _state.value.activeProject?.takeIf { it.id == followUp.projectId }
+            ?: return
+        val audioAtt = followUp.attachments.firstOrNull { VoiceNoteTranscriber.isAudioMeta(it.displayName, it.mimeType) } ?: return
+        val cacheKey = "${proj.id}:${audioAtt.relativePath}"
+        val cached = audioTranscriptCache[cacheKey]
+        if (!cached.isNullOrBlank()) {
+            applyVoiceSummaryToMatchingFollowUps(proj.id, audioAtt.relativePath, cached)
+            return
+        }
+        if (cacheKey in attemptedAudioTranscriptions) return
+        transcribeQueuedFollowUpAsync(followUp.id, proj, followUp.attachments)
+    }
+
+    private fun transcribeQueuedFollowUpAsync(
+        followUpId: String,
+        project: Project,
+        attachments: List<ChatAttachment>,
+    ) {
+        val audioAtt = attachments.firstOrNull { VoiceNoteTranscriber.isAudioMeta(it.displayName, it.mimeType) } ?: return
+        val cacheKey = "${project.id}:${audioAtt.relativePath}"
+        audioTranscriptCache[cacheKey]?.let { cached ->
+            applyVoiceSummaryToMatchingFollowUps(project.id, audioAtt.relativePath, cached)
+            return
+        }
+        _state.update { it.copy(transcribingFollowUpIds = it.transcribingFollowUpIds + followUpId) }
+        if (!activeAudioTranscriptions.add(cacheKey)) {
+            // Pre-transcription is already running; clear spinner when it finishes.
+            viewModelScope.launch {
+                repeat(60) {
+                    if (cacheKey !in activeAudioTranscriptions) {
+                        audioTranscriptCache[cacheKey]?.let { cached ->
+                            applyVoiceSummaryToMatchingFollowUps(project.id, audioAtt.relativePath, cached)
+                        }
+                        _state.update { it.copy(transcribingFollowUpIds = it.transcribingFollowUpIds - followUpId) }
+                        return@launch
+                    }
+                    kotlinx.coroutines.delay(400L)
+                }
+                _state.update { it.copy(transcribingFollowUpIds = it.transcribingFollowUpIds - followUpId) }
+            }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    runCatching {
+                        File(projectWorkspaceRoot(project), audioAtt.relativePath).canonicalFile
+                    }.getOrNull()
+                }
+                val summary = if (file != null && file.isFile && file.length() > 0L) {
+                    VoiceNoteTranscriber.transcribeAudioFile(getApplication(), file)
+                        ?.let { VoiceNoteTranscriber.summarizeMainPoints(it) }
+                        ?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                if (summary != null) {
+                    audioTranscriptCache[cacheKey] = summary
+                    applyVoiceSummaryToMatchingFollowUps(project.id, audioAtt.relativePath, summary)
+                }
+            } finally {
+                activeAudioTranscriptions.remove(cacheKey)
+                attemptedAudioTranscriptions.add(cacheKey)
+                _state.update { it.copy(transcribingFollowUpIds = it.transcribingFollowUpIds - followUpId) }
+            }
+        }
+    }
+
     private fun queueFollowUp(
         project: Project,
         prompt: String,
@@ -6967,17 +7107,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         alreadyAddedToTranscript: Boolean = false,
         toastOverride: String? = null,
     ) {
-        val requestText = prompt.trim().ifBlank { "Please review the attached files." }
-        pendingFollowUps.addLast(
-            QueuedFollowUp(
-                projectId = project.id,
-                prompt = requestText,
-                attachments = attachments,
-                selectedSkill = selectedSkill,
-                chatId = chatId,
-                alreadyAddedToTranscript = alreadyAddedToTranscript,
-            ),
+        val requestText = prompt.trim().ifBlank { VoiceNoteTranscriber.DEFAULT_ATTACHMENT_PROMPT }
+        val isPlaceholder = VoiceNoteTranscriber.isPlaceholderPrompt(requestText)
+        val firstAudio = if (isPlaceholder) {
+            attachments.firstOrNull { VoiceNoteTranscriber.isAudioMeta(it.displayName, it.mimeType) }
+        } else {
+            null
+        }
+        val cachedSummary = firstAudio?.let { audioTranscriptCache["${project.id}:${it.relativePath}"] }
+        val followUp = QueuedFollowUp(
+            projectId = project.id,
+            prompt = requestText,
+            attachments = attachments,
+            selectedSkill = selectedSkill,
+            chatId = chatId,
+            alreadyAddedToTranscript = alreadyAddedToTranscript,
+            voiceSummary = cachedSummary,
         )
+        pendingFollowUps.addLast(followUp)
         persistQueuedFollowUps()
         _state.update {
             it.copy(
@@ -6987,6 +7134,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistPendingAttachments()
+        if (firstAudio != null && cachedSummary.isNullOrBlank()) {
+            transcribeQueuedFollowUpAsync(followUp.id, project, attachments)
+        }
     }
 
     fun steerQueuedFollowUp(id: String) {

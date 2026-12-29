@@ -867,7 +867,8 @@ class AppPreferences(private val context: Context) {
                     .put("attachments", attArray)
                     .put("selectedSkill", item.selectedSkill ?: "")
                     .put("chatId", item.chatId ?: "")
-                    .put("alreadyAddedToTranscript", item.alreadyAddedToTranscript),
+                    .put("alreadyAddedToTranscript", item.alreadyAddedToTranscript)
+                    .put("voiceSummary", item.voiceSummary ?: ""),
             )
         }
         preferences.edit().putString("queued_follow_ups_v1", array.toString()).commit()
@@ -900,6 +901,7 @@ class AppPreferences(private val context: Context) {
                     selectedSkill = obj.optString("selectedSkill").takeIf(String::isNotBlank),
                     chatId = obj.optString("chatId").takeIf(String::isNotBlank),
                     alreadyAddedToTranscript = obj.optBoolean("alreadyAddedToTranscript", false),
+                    voiceSummary = obj.optString("voiceSummary").takeIf(String::isNotBlank),
                 )
             }
         }.getOrDefault(emptyList())
