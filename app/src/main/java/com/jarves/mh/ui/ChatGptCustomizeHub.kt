@@ -40,7 +40,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
@@ -381,6 +384,50 @@ data class ScheduledTaskEntry(
     val timeLabel: String,
     val repeatLabel: String,
     val enabled: Boolean = true,
+    val status: String = if (enabled) "active" else "paused",
+    val emoji: String = "⏰",
+)
+
+data class ScheduledTemplateSpec(
+    val emoji: String,
+    val title: String,
+    val prompt: String,
+    val defaultTime: String = "09:00 AM",
+    val defaultRepeat: String = "Weekly",
+)
+
+val RECOMMENDED_SCHEDULED_TEMPLATES = listOf(
+    ScheduledTemplateSpec("🎬", "Suggest what to watch", "Suggest 5 great movies or series I should watch this weekend based on trending picks.", "07:00 PM", "Weekly"),
+    ScheduledTemplateSpec("🎲", "Help me learn a language", "Give me a fun 10-minute language lesson with 5 useful phrases, pronunciation, and a quick quiz.", "08:00 AM", "Daily"),
+    ScheduledTemplateSpec("🧹", "Help me tidy my home", "Give me one quick 15-minute home tidying mission to make my space cleaner today.", "10:00 AM", "Weekly"),
+    ScheduledTemplateSpec("🏋️", "Plan workouts that fit my goals", "Create a balanced workout plan for this week with sets, reps, and rest tips.", "06:30 AM", "Weekly"),
+    ScheduledTemplateSpec("📗", "Set up my monthly budget", "Help me review income, expenses, and savings targets for this month's budget.", "09:00 AM", "Monthly"),
+    ScheduledTemplateSpec("📰", "Update me on the news", "Summarize today's top world, tech, and India news stories in clear bullet points.", "08:00 AM", "Daily"),
+    ScheduledTemplateSpec("👕", "Outfit ideas based on my closet", "Suggest 3 clean, stylish outfit combinations for today's weather and plans.", "07:30 AM", "Daily"),
+    ScheduledTemplateSpec("🎉", "Find something fun for my weekend", "Suggest 5 fun local activities, outings, or relaxing ideas for this weekend.", "06:00 PM", "Weekly"),
+    ScheduledTemplateSpec("🎁", "Help me plan ahead for birthdays", "Remind me to plan thoughtful gifts and wishes for upcoming birthdays next week.", "09:00 AM", "Weekly"),
+    ScheduledTemplateSpec("📖", "Find me a great weekend read", "Recommend 3 engaging books or long-form articles worth reading this weekend.", "09:00 AM", "Weekly"),
+    ScheduledTemplateSpec("🔎", "Find new research worth my time", "Share 3 interesting recent research papers or breakthroughs summarized simply.", "09:00 AM", "Weekly"),
+    ScheduledTemplateSpec("🥗", "Plan my dinners for the week", "Create a simple 7-day dinner meal plan with an organized grocery list.", "11:00 AM", "Weekly"),
+    ScheduledTemplateSpec("🎟️", "Find concerts I'd love to see", "Highlight upcoming concerts, live shows, or music events worth checking out.", "05:00 PM", "Weekly"),
+    ScheduledTemplateSpec("🏷️", "Find discounts at stores I love", "Check for notable deals, seasonal sales, and coupon tips for my favorite categories.", "10:00 AM", "Weekly"),
+    ScheduledTemplateSpec("💼", "Find my next job", "Curate fresh job opportunities, skill tips, and interview prep ideas for my profile.", "09:00 AM", "Weekly"),
+    ScheduledTemplateSpec("☀️", "Help me plan around the weather", "Give me today's weather-aware planning tips for commute, outfits, and errands.", "07:00 AM", "Daily"),
+    ScheduledTemplateSpec("📈", "Keep me updated on my industry", "Summarize the biggest updates, launches, and trends in my industry this week.", "09:00 AM", "Weekly"),
+    ScheduledTemplateSpec("🔔", "Keep me updated on a topic", "Send me a crisp update on the topic I'm following with key takeaways.", "08:30 AM", "Daily"),
+    ScheduledTemplateSpec("🏷️", "Tell me when the price drops", "Remind me to check price trends and best buying timing for items on my wishlist.", "10:00 AM", "Daily"),
+    ScheduledTemplateSpec("📊", "Track company news", "Summarize important announcements, earnings, and product news for the companies I track.", "09:00 AM", "Weekly"),
+    ScheduledTemplateSpec("🎂", "Never forget a birthday", "Help me review upcoming birthdays and suggest short, warm birthday messages.", "08:00 AM", "Monthly"),
+    ScheduledTemplateSpec("🛒", "Help me choose what to buy", "Compare top value-for-money options for what I'm planning to buy next.", "11:00 AM", "Weekly"),
+    ScheduledTemplateSpec("📩", "Clean up my inbox", "Give me a quick checklist to triage, archive, and unsubscribe from inbox clutter.", "09:30 AM", "Weekly"),
+    ScheduledTemplateSpec("📬", "Show me what needs my attention", "Help me list urgent emails, pending replies, and top priorities for today.", "09:00 AM", "Daily"),
+    ScheduledTemplateSpec("⏰", "Remind me before my free trial ends", "Check my active free trials and remind me which ones to keep or cancel soon.", "10:00 AM", "Weekly"),
+    ScheduledTemplateSpec("🚀", "Keep me up on my competitors", "Summarize notable competitor moves, feature launches, and pricing updates.", "09:00 AM", "Weekly"),
+    ScheduledTemplateSpec("📋", "Keep my job search organized", "Review my applications, follow-up reminders, and next interview prep steps.", "09:00 AM", "Weekly"),
+    ScheduledTemplateSpec("📅", "Help me stay ahead of deadlines", "List upcoming deadlines for the next 7 days and break down today's must-do steps.", "08:30 AM", "Daily"),
+    ScheduledTemplateSpec("📦", "Keep my orders and returns on track", "Remind me to check delivery ETAs, pending refunds, and return windows.", "10:00 AM", "Weekly"),
+    ScheduledTemplateSpec("🎟️", "Find deals in my inbox worth using", "Highlight promo codes and reward offers worth using before they expire.", "12:00 PM", "Weekly"),
+    ScheduledTemplateSpec("📝", "Turn family emails into a to-do list", "Turn recent family messages and plans into a simple, clear action checklist.", "07:00 PM", "Daily"),
 )
 
 class ChatGptCustomizeStore(context: Context) {
@@ -476,13 +523,18 @@ class ChatGptCustomizeStore(context: Context) {
                 val title = obj.optString("title").trim()
                 val prompt = obj.optString("prompt").trim()
                 if (title.isEmpty() && prompt.isEmpty()) return@mapNotNull null
+                val enabledFlag = obj.optBoolean("enabled", true)
+                val statusVal = obj.optString("status").takeIf(String::isNotBlank)
+                    ?: if (enabledFlag) "active" else "paused"
                 ScheduledTaskEntry(
                     id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
                     title = title.ifBlank { prompt.take(28) },
                     prompt = prompt,
                     timeLabel = obj.optString("timeLabel", "09:00 AM"),
                     repeatLabel = obj.optString("repeatLabel", "Daily"),
-                    enabled = obj.optBoolean("enabled", true),
+                    enabled = statusVal == "active",
+                    status = statusVal,
+                    emoji = obj.optString("emoji").ifBlank { "⏰" },
                 )
             }
         }.getOrDefault(emptyList())
@@ -498,7 +550,9 @@ class ChatGptCustomizeStore(context: Context) {
                     .put("prompt", t.prompt)
                     .put("timeLabel", t.timeLabel)
                     .put("repeatLabel", t.repeatLabel)
-                    .put("enabled", t.enabled),
+                    .put("enabled", t.status == "active")
+                    .put("status", t.status)
+                    .put("emoji", t.emoji),
             )
         }
         prefs.edit().putString(KEY_SCHEDULED, arr.toString()).apply()
@@ -1585,145 +1639,504 @@ fun ChatGptScheduledDialog(
     onRunPromptNow: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var tasks by remember { mutableStateOf(store.loadScheduledTasks()) }
+    var selectedTab by remember { mutableStateOf("active") } // "active", "paused", "completed"
+
+    // Task create/edit modal state
+    var showTaskEditor by remember { mutableStateOf(false) }
+    var editingTaskId by remember { mutableStateOf<String?>(null) }
+    var emojiDraft by remember { mutableStateOf("⏰") }
     var titleDraft by remember { mutableStateOf("") }
     var promptDraft by remember { mutableStateOf("") }
     var timeDraft by remember { mutableStateOf("09:00 AM") }
     var repeatDraft by remember { mutableStateOf("Daily") }
 
-    AlertDialog(
+    fun openNewTask(
+        emoji: String = "⏰",
+        title: String = "",
+        prompt: String = "",
+        time: String = "09:00 AM",
+        repeat: String = "Daily",
+    ) {
+        editingTaskId = null
+        emojiDraft = emoji
+        titleDraft = title
+        promptDraft = prompt
+        timeDraft = time
+        repeatDraft = repeat
+        showTaskEditor = true
+    }
+
+    fun openEditTask(task: ScheduledTaskEntry) {
+        editingTaskId = task.id
+        emojiDraft = task.emoji
+        titleDraft = task.title
+        promptDraft = task.prompt
+        timeDraft = task.timeLabel
+        repeatDraft = task.repeatLabel
+        showTaskEditor = true
+    }
+
+    fun updateTasks(next: List<ScheduledTaskEntry>) {
+        tasks = next
+        store.saveScheduledTasks(next)
+    }
+
+    val filteredTasks = remember(tasks, selectedTab) {
+        tasks.filter { it.status.equals(selectedTab, ignoreCase = true) }
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Schedule, null, tint = MaterialTheme.colorScheme.primary)
-                Text("Scheduled")
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = titleDraft,
-                    onValueChange = { titleDraft = it },
-                    label = { Text("Task title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                )
-                OutlinedTextField(
-                    value = promptDraft,
-                    onValueChange = { promptDraft = it },
-                    label = { Text("Prompt to run") },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = timeDraft,
-                        onValueChange = { timeDraft = it },
-                        label = { Text("Time") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                    OutlinedTextField(
-                        value = repeatDraft,
-                        onValueChange = { repeatDraft = it },
-                        label = { Text("Repeat") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                }
-                Button(
-                    enabled = promptDraft.isNotBlank(),
-                    onClick = {
-                        val entry = ScheduledTaskEntry(
-                            title = titleDraft.trim().ifBlank { promptDraft.trim().take(28) },
-                            prompt = promptDraft.trim(),
-                            timeLabel = timeDraft.trim().ifBlank { "09:00 AM" },
-                            repeatLabel = repeatDraft.trim().ifBlank { "Daily" },
-                        )
-                        val next = listOf(entry) + tasks
-                        tasks = next
-                        store.saveScheduledTasks(next)
-                        titleDraft = ""
-                        promptDraft = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top bar: circular Back button + centered "Scheduled" title
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    Icon(Icons.Default.Add, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add scheduled task")
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surface,
+                        border = BorderStroke(0.6.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable { onDismiss() },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = colors.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Scheduled",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
                 }
 
-                if (tasks.isEmpty()) {
-                    Text(
-                        "No scheduled prompts yet. Add one above or tap Run anytime.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(tasks, key = { it.id }) { task ->
+                // Segmented filter tabs: Active | Paused | Completed
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        "active" to "Active",
+                        "paused" to "Paused",
+                        "completed" to "Completed",
+                    ).forEach { (key, label) ->
+                        val isSel = selectedTab == key
+                        val count = tasks.count { it.status.equals(key, ignoreCase = true) }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isSel) colors.surfaceVariant else Color.Transparent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { selectedTab = key },
+                        ) {
+                            Text(
+                                text = if (count > 0 && !isSel) "$label ($count)" else label,
+                                fontSize = 14.5.sp,
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSel) colors.onSurface else colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // User's tasks for the selected tab
+                    if (filteredTasks.isNotEmpty()) {
+                        items(filteredTasks, key = { it.id }) { task ->
+                            var menuOpen by remember(task.id) { mutableStateOf(false) }
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.surfaceVariant.copy(alpha = 0.58f),
+                                border = BorderStroke(0.6.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable { openEditTask(task) },
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
+                                    Text(text = task.emoji, fontSize = 24.sp)
                                     Column(Modifier.weight(1f)) {
-                                        Text(task.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                         Text(
-                                            "${task.timeLabel} · ${task.repeatLabel}",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            text = task.title,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(task.prompt, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = "${task.timeLabel} · ${task.repeatLabel}",
+                                            fontSize = 13.sp,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            onDismiss()
-                                            onRunPromptNow(task.prompt)
-                                        },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, "Run now", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Box {
+                                        IconButton(onClick = { menuOpen = true }) {
+                                            Icon(
+                                                Icons.Default.MoreVert,
+                                                contentDescription = "Task options",
+                                                tint = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuOpen,
+                                            onDismissRequest = { menuOpen = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp), tint = colors.primary) },
+                                                text = { Text("Run now") },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    onDismiss()
+                                                    onRunPromptNow(task.prompt)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Default.Edit, null, Modifier.size(17.dp)) },
+                                                text = { Text("Edit") },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    openEditTask(task)
+                                                },
+                                            )
+                                            if (task.status != "paused") {
+                                                DropdownMenuItem(
+                                                    leadingIcon = { Icon(Icons.Default.Pause, null, Modifier.size(17.dp)) },
+                                                    text = { Text("Pause") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        updateTasks(tasks.map {
+                                                            if (it.id == task.id) it.copy(status = "paused", enabled = false) else it
+                                                        })
+                                                    },
+                                                )
+                                            }
+                                            if (task.status != "active") {
+                                                DropdownMenuItem(
+                                                    leadingIcon = { Icon(Icons.Default.PlayArrow, null, Modifier.size(17.dp)) },
+                                                    text = { Text("Resume") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        updateTasks(tasks.map {
+                                                            if (it.id == task.id) it.copy(status = "active", enabled = true) else it
+                                                        })
+                                                    },
+                                                )
+                                            }
+                                            if (task.status != "completed") {
+                                                DropdownMenuItem(
+                                                    leadingIcon = { Icon(Icons.Default.Check, null, Modifier.size(17.dp)) },
+                                                    text = { Text("Mark completed") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        updateTasks(tasks.map {
+                                                            if (it.id == task.id) it.copy(status = "completed", enabled = false) else it
+                                                        })
+                                                    },
+                                                )
+                                            }
+                                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Default.Delete, null, Modifier.size(17.dp), tint = colors.error) },
+                                                text = { Text("Delete", color = colors.error) },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    updateTasks(tasks.filterNot { it.id == task.id })
+                                                },
+                                            )
+                                        }
                                     }
-                                    Switch(
-                                        checked = task.enabled,
-                                        onCheckedChange = { checked ->
-                                            val next = tasks.map { if (it.id == task.id) it.copy(enabled = checked) else it }
-                                            tasks = next
-                                            store.saveScheduledTasks(next)
-                                        },
+                                }
+                            }
+                        }
+                    } else if (selectedTab != "active") {
+                        item(key = "empty-$selectedTab") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.surfaceVariant.copy(alpha = 0.38f),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = if (selectedTab == "paused") {
+                                        "No paused tasks yet."
+                                    } else {
+                                        "No completed tasks yet."
+                                    },
+                                    fontSize = 14.sp,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Recommended templates section (shown on Active tab, matching screenshots)
+                    if (selectedTab == "active") {
+                        item(key = "recommended-header") {
+                            Text(
+                                text = "Recommended",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 14.dp, bottom = 4.dp, start = 4.dp),
+                            )
+                        }
+                        items(
+                            items = RECOMMENDED_SCHEDULED_TEMPLATES,
+                            key = { tpl -> "tpl-${tpl.title}" },
+                        ) { tpl ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        openNewTask(
+                                            emoji = tpl.emoji,
+                                            title = tpl.title,
+                                            prompt = tpl.prompt,
+                                            time = tpl.defaultTime,
+                                            repeat = tpl.defaultRepeat,
+                                        )
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 15.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Text(text = tpl.emoji, fontSize = 20.sp)
+                                    Text(
+                                        text = tpl.title,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Normal,
+                                        color = colors.onSurface,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    IconButton(
-                                        onClick = {
-                                            val next = tasks.filterNot { it.id == task.id }
-                                            tasks = next
-                                            store.saveScheduledTasks(next)
-                                        },
-                                        modifier = Modifier.size(28.dp),
-                                    ) {
-                                        Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
-                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = { Button(onClick = onDismiss) { Text("Done") } },
-    )
+
+            // Floating blue pill "New task" button (bottom-right, matching screenshots)
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFF2563EB),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 18.dp, bottom = 18.dp)
+                    .clip(CircleShape)
+                    .clickable { openNewTask() },
+            ) {
+                Text(
+                    text = "New task",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                )
+            }
+        }
+    }
+
+    if (showTaskEditor) {
+        AlertDialog(
+            onDismissRequest = { showTaskEditor = false },
+            title = {
+                Text(if (editingTaskId == null) "New task" else "Edit task")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = emojiDraft,
+                            onValueChange = { emojiDraft = it.take(2) },
+                            label = { Text("Icon") },
+                            singleLine = true,
+                            modifier = Modifier.width(68.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        OutlinedTextField(
+                            value = titleDraft,
+                            onValueChange = { titleDraft = it },
+                            label = { Text("Task title") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = promptDraft,
+                        onValueChange = { promptDraft = it },
+                        label = { Text("Prompt to run") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = timeDraft,
+                            onValueChange = { timeDraft = it },
+                            label = { Text("Time") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        OutlinedTextField(
+                            value = repeatDraft,
+                            onValueChange = { repeatDraft = it },
+                            label = { Text("Repeat") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                    }
+                    // Quick repeat chips
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("Daily", "Weekly", "Monthly", "Weekdays", "Once").forEach { opt ->
+                            val isSel = repeatDraft.equals(opt, ignoreCase = true)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isSel) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant.copy(alpha = 0.5f),
+                                border = BorderStroke(
+                                    0.7.dp,
+                                    if (isSel) colors.primary else colors.outlineVariant.copy(alpha = 0.5f),
+                                ),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { repeatDraft = opt },
+                            ) {
+                                Text(
+                                    text = opt,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isSel) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (promptDraft.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                val p = promptDraft.trim()
+                                showTaskEditor = false
+                                onDismiss()
+                                onRunPromptNow(p)
+                            },
+                        ) { Text("Run now") }
+                    }
+                    Button(
+                        enabled = promptDraft.isNotBlank() || titleDraft.isNotBlank(),
+                        onClick = {
+                            val resolvedTitle = titleDraft.trim().ifBlank { promptDraft.trim().take(32) }
+                            val resolvedPrompt = promptDraft.trim().ifBlank { resolvedTitle }
+                            val resolvedTime = timeDraft.trim().ifBlank { "09:00 AM" }
+                            val resolvedRepeat = repeatDraft.trim().ifBlank { "Daily" }
+                            val resolvedEmoji = emojiDraft.trim().ifBlank { "⏰" }
+                            val editId = editingTaskId
+                            if (editId == null) {
+                                val entry = ScheduledTaskEntry(
+                                    title = resolvedTitle,
+                                    prompt = resolvedPrompt,
+                                    timeLabel = resolvedTime,
+                                    repeatLabel = resolvedRepeat,
+                                    enabled = true,
+                                    status = "active",
+                                    emoji = resolvedEmoji,
+                                )
+                                updateTasks(listOf(entry) + tasks)
+                                selectedTab = "active"
+                                Toast.makeText(context, "Task scheduled", Toast.LENGTH_SHORT).show()
+                            } else {
+                                updateTasks(tasks.map {
+                                    if (it.id == editId) {
+                                        it.copy(
+                                            title = resolvedTitle,
+                                            prompt = resolvedPrompt,
+                                            timeLabel = resolvedTime,
+                                            repeatLabel = resolvedRepeat,
+                                            emoji = resolvedEmoji,
+                                        )
+                                    } else it
+                                })
+                                Toast.makeText(context, "Task updated", Toast.LENGTH_SHORT).show()
+                            }
+                            showTaskEditor = false
+                        },
+                    ) { Text(if (editingTaskId == null) "Save" else "Update") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTaskEditor = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
