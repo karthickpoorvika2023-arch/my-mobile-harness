@@ -660,6 +660,8 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onKeepFileChange = viewModel::keepFileChange,
                 onCreateChat = viewModel::createChat,
                 onSwitchChat = viewModel::switchChat,
+                onDeleteChat = viewModel::deleteProjectChat,
+                onRefreshChats = viewModel::syncProjectChatTitles,
                 onPinChatToFolder = viewModel::pinChatToFolder,
                 onUnpinChat = viewModel::unpinChat,
                 onCreatePinFolder = viewModel::createPinnedChatFolder,
@@ -4690,6 +4692,7 @@ private fun ReadOnlyProjectScreen(
             activeChatId = state.readOnlyChatId,
             switchingEnabled = true,
             allowCreate = false,
+            allowDelete = false,
             onDismiss = { showChats = false },
             onCreate = {},
             onSwitch = { chatId ->
@@ -4792,6 +4795,8 @@ private fun WorkspaceScreen(
     onKeepFileChange: (String) -> Unit,
     onCreateChat: () -> Unit,
     onSwitchChat: (String) -> Unit,
+    onDeleteChat: (String) -> Unit = {},
+    onRefreshChats: () -> Unit = {},
     onPinChatToFolder: (String, String?) -> Unit = { _, _ -> },
     onUnpinChat: (String) -> Unit = {},
     onCreatePinFolder: (String) -> Unit = {},
@@ -5180,6 +5185,7 @@ private fun WorkspaceScreen(
             onCreatePinFolder = onCreatePinFolder,
             onRenamePinFolder = onRenamePinFolder,
             onDeletePinFolder = onDeletePinFolder,
+            onDeleteChat = onDeleteChat,
             onDismiss = { showChats = false },
             onCreate = {
                 onCreateChat()
@@ -5284,7 +5290,10 @@ private fun WorkspaceScreen(
                     IconButton(onClick = { showSavedFolders = true }) {
                         Icon(Icons.Outlined.BookmarkBorder, stringResource(R.string.saved_folder_view))
                     }
-                    ProjectChatsButton(onClick = { showChats = true })
+                    ProjectChatsButton(onClick = {
+                        onRefreshChats()
+                        showChats = true
+                    })
                     if (isRunningInActiveProject) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -9615,8 +9624,8 @@ private fun MessageBubble(
         ) {
             Column(Modifier.padding(top = 12.dp)) {
                 if (displayedText.isNotBlank()) {
-                    SelectionContainer {
-                        if (message.fromUser) {
+                    if (message.fromUser) {
+                        SelectionContainer {
                             Text(
                                 text = rememberLinkifiedPlainText(
                                     text = message.text,
@@ -9626,12 +9635,26 @@ private fun MessageBubble(
                                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                                 color = bubbleTextColor,
                             )
-                        } else {
-                            MarkdownText(
-                                markdown = displayedText,
-                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
-                                color = bubbleTextColor,
-                                onRunCode = onRunInTerminal,
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 10.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SelectionContainer(Modifier.weight(1f)) {
+                                MarkdownText(
+                                    markdown = displayedText,
+                                    color = bubbleTextColor,
+                                    onRunCode = onRunInTerminal,
+                                )
+                            }
+                            MessageReadAloudButton(
+                                messageId = "proj:${message.id}",
+                                text = displayedText,
+                                modifier = Modifier.padding(top = 2.dp),
                             )
                         }
                     }

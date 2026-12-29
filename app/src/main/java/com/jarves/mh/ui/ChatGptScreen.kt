@@ -3198,12 +3198,27 @@ internal fun ChatGptScreen(
                                         )
                                     },
                                 ) {
-                                    MarkdownText(
-                                        markdown = msg.text,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        onOpenUrl = { url -> pendingLinkUrl = url },
-                                        project = standaloneProject,
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(Modifier.weight(1f)) {
+                                            MarkdownText(
+                                                markdown = msg.text,
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                onOpenUrl = { url -> pendingLinkUrl = url },
+                                                project = standaloneProject,
+                                            )
+                                        }
+                                        if (msg.text.isNotBlank()) {
+                                            MessageReadAloudButton(
+                                                messageId = "cgpt:${msg.id}",
+                                                text = msg.text,
+                                                modifier = Modifier.padding(top = 2.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
