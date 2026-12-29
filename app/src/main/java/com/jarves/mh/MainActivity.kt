@@ -94,6 +94,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!inRecovery) {
+            mainViewModel.checkForAppUpdate(force = false)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -103,6 +110,10 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         val action = intent.action
+        if (action == ACTION_INSTALL_APP_UPDATE) {
+            mainViewModel.triggerUpdateFromNotification()
+            return
+        }
         if (action == ACTION_OPEN_STANDALONE_CHAT) {
             val chatId = intent.getStringExtra(EXTRA_STANDALONE_CHAT_ID)
             mainViewModel.openStandaloneChatFromShortcut(chatId)
@@ -137,5 +148,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_OPEN_STANDALONE_CHAT = "com.jarves.mh.ACTION_OPEN_STANDALONE_CHAT"
         const val EXTRA_STANDALONE_CHAT_ID = "standalone_chat_id"
+        const val ACTION_INSTALL_APP_UPDATE = "com.jarves.mh.ACTION_INSTALL_APP_UPDATE"
     }
 }

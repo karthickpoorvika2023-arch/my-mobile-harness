@@ -2949,6 +2949,88 @@ private fun RootScreenHost(
             )
         }
     }
+    // Show live download/install dialog on non-Projects tabs too (e.g. when tapping the Update notification from ChatGPT/Drive/Agent/Settings).
+    val globalUpdate = state.appUpdate
+    if (screen != RootScreen.PROJECTS && globalUpdate != null) {
+        val status = state.appUpdateStatus
+        val showOverlay = status == AppUpdateStatus.DOWNLOADING ||
+            status == AppUpdateStatus.INSTALLING ||
+            status == AppUpdateStatus.PERMISSION_REQUIRED ||
+            status == AppUpdateStatus.ERROR
+        if (showOverlay) {
+            val ctx = LocalContext.current
+            val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ctx.packageManager.canRequestPackageInstalls()
+            val unknownSourcesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                viewModel.installAppUpdate()
+            }
+            val total = state.appUpdateTotalBytes
+            val downloaded = state.appUpdateDownloadedBytes
+            val progress = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
+            val downloading = status == AppUpdateStatus.DOWNLOADING
+            val installing = status == AppUpdateStatus.INSTALLING
+            AlertDialog(
+                onDismissRequest = { if (!installing) viewModel.dismissAppUpdateError() },
+                icon = { Icon(Icons.Default.Download, null, tint = PocketOrange, modifier = Modifier.size(32.dp)) },
+                title = { Text(stringResource(R.string.ws_update_to, globalUpdate.versionName), fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (!canInstall) {
+                            Text(stringResource(R.string.ws_update_allow_unknown_apps), fontSize = 13.sp)
+                        }
+                        if (downloading) {
+                            if (total > 0L) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                            else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(
+                                if (total > 0L) {
+                                    stringResource(R.string.ws_update_downloading_progress, formatMegabytes(downloaded), formatMegabytes(total), (progress * 100).toInt())
+                                } else {
+                                    stringResource(R.string.ws_update_downloading, formatMegabytes(downloaded))
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (installing) {
+                            Text(stringResource(R.string.ws_update_verified_installing), color = PocketGreen, fontSize = 13.sp)
+                        }
+                        state.appUpdateError?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !downloading && !installing,
+                        onClick = {
+                            if (!canInstall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                unknownSourcesLauncher.launch(
+                                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")),
+                                )
+                            } else {
+                                viewModel.installAppUpdate()
+                            }
+                        },
+                    ) {
+                        Text(
+                            when {
+                                !canInstall -> stringResource(R.string.ws_grant_permission)
+                                downloading -> stringResource(R.string.ws_downloading_ellipsis)
+                                installing -> stringResource(R.string.tools_installing)
+                                else -> stringResource(R.string.ws_download_and_install)
+                            },
+                        )
+                    }
+                },
+                dismissButton = {
+                    if (!installing) {
+                        TextButton(onClick = { viewModel.dismissAppUpdateError() }) {
+                            Text(stringResource(R.string.ws_later))
+                        }
+                    }
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -3960,6 +4042,16 @@ private fun ProjectsScreen(
     }
     val importZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) onImportZip(uri)
+    }
+    LaunchedEffect(state.appUpdate?.versionCode, state.appUpdateStatus) {
+        if (state.appUpdate != null && (
+                state.appUpdateStatus == AppUpdateStatus.DOWNLOADING ||
+                    state.appUpdateStatus == AppUpdateStatus.INSTALLING ||
+                    state.appUpdateStatus == AppUpdateStatus.PERMISSION_REQUIRED
+                )
+        ) {
+            showUpdateDialog = true
+        }
     }
     LaunchedEffect(state.appUpdate?.versionCode) {
         if (state.appUpdate != null) showUpdateDialog = true

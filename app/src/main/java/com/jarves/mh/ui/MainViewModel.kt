@@ -101,6 +101,7 @@ import com.jarves.mh.runtime.inferAndroidBuildStage
 import com.jarves.mh.runtime.isDebugApkStale
 import com.jarves.mh.runtime.parseAndroidBuildIssues
 import com.jarves.mh.update.AppUpdateInfo
+import com.jarves.mh.update.AppUpdateNotifier
 import com.jarves.mh.update.AppUpdater
 import java.io.File
 import java.io.RandomAccessFile
@@ -2502,8 +2503,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var autoInstallOnUpdateReady = false
+
     fun checkForAppUpdate(force: Boolean = false) {
-        if (!force && System.currentTimeMillis() - preferences.lastAppUpdateCheckMillis < 24L * 60L * 60L * 1000L) return
+        if (!force && System.currentTimeMillis() - preferences.lastAppUpdateCheckMillis < 2L * 60L * 1000L) return
         viewModelScope.launch(Dispatchers.IO) {
             val update = runCatching { appUpdater().check() }.getOrNull()
             preferences.lastAppUpdateCheckMillis = System.currentTimeMillis()
@@ -2511,7 +2514,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(appUpdate = update, appUpdateStatus = AppUpdateStatus.AVAILABLE, appUpdateError = null)
                 }
+                AppUpdateNotifier.showUpdateAvailable(getApplication(), update)
+                if (autoInstallOnUpdateReady) {
+                    autoInstallOnUpdateReady = false
+                    installAppUpdate()
+                }
+            } else {
+                autoInstallOnUpdateReady = false
             }
+        }
+    }
+
+    fun triggerUpdateFromNotification() {
+        AppUpdateNotifier.dismiss(getApplication())
+        val current = _state.value.appUpdate
+        if (current != null) {
+            installAppUpdate()
+        } else {
+            autoInstallOnUpdateReady = true
+            checkForAppUpdate(force = true)
         }
     }
 
@@ -2536,6 +2557,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun installAppUpdate() {
         val info = _state.value.appUpdate ?: return
+        AppUpdateNotifier.dismiss(getApplication())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getApplication<Application>().packageManager.canRequestPackageInstalls()) {
             _state.update { it.copy(appUpdateStatus = AppUpdateStatus.PERMISSION_REQUIRED) }
             return
