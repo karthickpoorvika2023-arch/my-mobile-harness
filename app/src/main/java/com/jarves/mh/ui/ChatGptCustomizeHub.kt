@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,9 +37,13 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Email
@@ -68,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -89,15 +97,249 @@ data class ChatPluginSpec(
     val name: String,
     val description: String,
     val accentColor: Color,
+    val category: String = "Popular",
+    val badgeText: String = name.take(1).uppercase(),
+)
+
+data class ChatPluginSection(
+    val title: String,
+    val plugins: List<ChatPluginSpec>,
 )
 
 val BUILT_IN_CHAT_PLUGINS = listOf(
-    ChatPluginSpec("web_search", "Web Search", "Search live web facts and links", Color(0xFF0EA5E9)),
-    ChatPluginSpec("image_studio", "Image Studio", "Generate & edit styled portraits", Color(0xFF10B981)),
-    ChatPluginSpec("voice_assistant", "Voice Assistant", "Tamil & English voice replies", Color(0xFF8B5CF6)),
-    ChatPluginSpec("code_runner", "Code Helper", "Write, explain & debug code", Color(0xFFF59E0B)),
-    ChatPluginSpec("drive_sync", "Drive Sync", "Save & reference Google Drive files", Color(0xFF3B82F6)),
-    ChatPluginSpec("notes_bridge", "Notes Bridge", "Turn messages into saved notes", Color(0xFFEC4899)),
+    // Original built-ins (kept for existing saved plugin selections)
+    ChatPluginSpec("web_search", "Web Search", "Search live web facts and links", Color(0xFF0EA5E9), "Built-in", "W"),
+    ChatPluginSpec("image_studio", "Image Studio", "Generate & edit styled portraits", Color(0xFF10B981), "Built-in", "I"),
+    ChatPluginSpec("voice_assistant", "Voice Assistant", "Tamil & English voice replies", Color(0xFF8B5CF6), "Built-in", "V"),
+    ChatPluginSpec("code_runner", "Code Helper", "Write, explain & debug code", Color(0xFFF59E0B), "Built-in", "<>"),
+    ChatPluginSpec("drive_sync", "Drive Sync", "Save & reference Google Drive files", Color(0xFF3B82F6), "Built-in", "D"),
+    ChatPluginSpec("notes_bridge", "Notes Bridge", "Turn messages into saved notes", Color(0xFFEC4899), "Built-in", "N"),
+
+    // Popular
+    ChatPluginSpec("google_drive", "Google Drive", "Drive, Docs, Sheets or Slides", Color(0xFF34A853), "Popular", "GD"),
+    ChatPluginSpec("google_calendar", "Google Calendar", "Manage Google Calendar events", Color(0xFF4285F4), "Popular", "31"),
+    ChatPluginSpec("gmail", "Gmail", "Read and manage Gmail", Color(0xFFEA4335), "Popular", "M"),
+    ChatPluginSpec("outlook_email", "Outlook Email", "Triage Outlook inboxes", Color(0xFF0078D4), "Popular", "O"),
+
+    // New & Noteworthy
+    ChatPluginSpec("shop", "Shop", "Shop millions of stores", Color(0xFF5A31F4), "New & Noteworthy", "S"),
+    ChatPluginSpec("expedia", "Expedia", "Plan travel, flights & hotels", Color(0xFFFBBF24), "New & Noteworthy", "E"),
+    ChatPluginSpec("booking_com", "Booking.com", "Find all best stays and more.", Color(0xFF003580), "New & Noteworthy", "B."),
+    ChatPluginSpec("icloud_mail", "iCloud Mail", "Read and manage iCloud email", Color(0xFF0EA5E9), "New & Noteworthy", "iC"),
+
+    // Small Business
+    ChatPluginSpec("dropbox", "Dropbox", "Find, create, and take action", Color(0xFF0061FF), "Small Business", "DB"),
+    ChatPluginSpec("hubspot", "HubSpot", "Insights to action in HubSpot", Color(0xFFFF7A59), "Small Business", "H"),
+    ChatPluginSpec("stripe", "Stripe", "Accept payments, grow revenue.", Color(0xFF635BFF), "Small Business", "St"),
+    ChatPluginSpec("canva", "Canva", "Editable designs, made in chat", Color(0xFF00C4CC), "Small Business", "Ca"),
+
+    // Real Estate
+    ChatPluginSpec("real_estate_agent", "Real Estate Agent", "Grow your real estate business", Color(0xFF38BDF8), "Real Estate", "RE"),
+    ChatPluginSpec("follow_up_boss", "Follow Up Boss", "Your real estate CRM assistant", Color(0xFFEF4444), "Real Estate", "FB"),
+    ChatPluginSpec("cloze", "Cloze", "AI-driven real estate platform", Color(0xFFF59E0B), "Real Estate", "Cz"),
+    ChatPluginSpec("boldtrail", "BoldTrail", "Take action with BoldTrail", Color(0xFFD946EF), "Real Estate", "B"),
+
+    // Productivity
+    ChatPluginSpec("browser", "Browser", "Browse with ChatGPT", Color(0xFF64748B), "Productivity", "Br"),
+    ChatPluginSpec("notion", "Notion", "Create docs, tasks, databases", Color(0xFF1F2937), "Productivity", "N"),
+    ChatPluginSpec("sites", "Sites", "Build interactive site previews", Color(0xFF3B82F6), "Productivity", "Si"),
+    ChatPluginSpec("firecrawl", "Firecrawl", "Search and access more data", Color(0xFFF97316), "Productivity", "FC"),
+
+    // Communication
+    ChatPluginSpec("slack", "Slack", "Read and manage Slack", Color(0xFF4A154B), "Communication", "#"),
+    ChatPluginSpec("hostinger_mail", "Hostinger Mail", "Use Hostinger Mail", Color(0xFF673DE6), "Communication", "HM"),
+    ChatPluginSpec("teams", "Teams", "Summarize Teams and follow up", Color(0xFF6264A7), "Communication", "T"),
+    ChatPluginSpec("zoom", "Zoom", "Insights from Zoom", Color(0xFF2D8CFF), "Communication", "Z"),
+
+    // Creativity (Canva shared across Small Business & Creativity)
+    ChatPluginSpec("figma", "Figma", "Create designs, ship to code", Color(0xFFF24E1E), "Creativity", "Fi"),
+    ChatPluginSpec("higgsfield", "Higgsfield", "Every image and video model", Color(0xFFA3E635), "Creativity", "Hf"),
+    ChatPluginSpec("runway", "Runway", "Generate with every AI model", Color(0xFF334155), "Creativity", "R"),
+
+    // Developer Tools
+    ChatPluginSpec("supabase", "Supabase", "Manage and query databases", Color(0xFF3ECF8E), "Developer Tools", "⚡"),
+    ChatPluginSpec("tinyfish", "TinyFish", "Automate web work, logins too", Color(0xFFFB923C), "Developer Tools", "TF"),
+    ChatPluginSpec("vercel", "Vercel", "Build and deploy apps", Color(0xFF18181B), "Developer Tools", "▲"),
+    ChatPluginSpec("remote_desktop_commander", "Remote Desktop Commander", "Use your computer from chat", Color(0xFF475569), "Developer Tools", "DC"),
+
+    // Healthcare
+    ChatPluginSpec("hevy", "Hevy", "Gym workout plans and insights", Color(0xFF1E293B), "Healthcare", "H"),
+    ChatPluginSpec("coros", "COROS", "Know your training. Plan ahead", Color(0xFFE11D48), "Healthcare", "CO"),
+    ChatPluginSpec("fitness_ai_connector", "Fitness AI Connector", "AI coach for your Garmin data", Color(0xFF06B6D4), "Healthcare", "FA"),
+    ChatPluginSpec("tredict", "Tredict", "Analyze workouts, create plans", Color(0xFF0F766E), "Healthcare", "Tr"),
+
+    // Finance
+    ChatPluginSpec("finances", "Finances", "Personalized finance insights", Color(0xFF22C55E), "Finance", "$"),
+    ChatPluginSpec("public_equity_investing", "Public Equity Investing", "Public equity research", Color(0xFF16A34A), "Finance", "PE"),
+    ChatPluginSpec("interactive_brokers", "Interactive Brokers (IBKR)", "Analyze global markets", Color(0xFFDC2626), "Finance", "IB"),
+    ChatPluginSpec("binance", "Binance", "Explore Binance market data", Color(0xFFF0B90B), "Finance", "Bn"),
+
+    // Travel (Booking.com & Expedia shared across sections)
+    ChatPluginSpec("skyscanner", "Skyscanner", "Find cheap flights", Color(0xFF0770E3), "Travel", "Sk"),
+    ChatPluginSpec("trip_com", "Trip.com", "All-in-one Travel Companion", Color(0xFF2563EB), "Travel", "Tp"),
+
+    // Entertainment
+    ChatPluginSpec("spotify", "Spotify", "Music and podcasts for you", Color(0xFF1DB954), "Entertainment", "Sp"),
+    ChatPluginSpec("daily_tarot", "Daily Tarot", "Draw cards and reflect", Color(0xFF312E81), "Entertainment", "DT"),
+    ChatPluginSpec("flaim_fantasy", "Flaim Fantasy", "Your fantasy sports leagues", Color(0xFF64748B), "Entertainment", "FF"),
+    ChatPluginSpec("apple_music", "Apple Music", "Build playlists and find music", Color(0xFFFA243C), "Entertainment", "♪"),
+
+    // Education
+    ChatPluginSpec("consensus", "Consensus", "Search peer-reviewed research", Color(0xFF0EA5E9), "Education", "C"),
+    ChatPluginSpec("scispace", "SciSpace", "Find and cite research papers", Color(0xFFF97316), "Education", "SS"),
+    ChatPluginSpec("zotero", "Zotero", "Find papers and add citations from Zotero", Color(0xFFCC2936), "Education", "Z"),
+    ChatPluginSpec("scite", "Scite", "Search scientific literature", Color(0xFF2563EB), "Education", "S_"),
+
+    // Sales
+    ChatPluginSpec("sales", "Sales", "Practical workflows for sales", Color(0xFFEC4899), "Sales", "Sa"),
+    ChatPluginSpec("actively", "Actively", "Per-Account Agents for GTM", Color(0xFF1F2937), "Sales", "A"),
+    ChatPluginSpec("zoom_revenue_accelerator", "Zoom Revenue Accelerator", "Find sales insights", Color(0xFF2563EB), "Sales", "ZR"),
+    ChatPluginSpec("apollo_io", "Apollo.io", "Find buyers and close deals", Color(0xFFEAB308), "Sales", "Ap"),
+
+    // Marketing
+    ChatPluginSpec("ahrefs", "Ahrefs", "Marketing, SEO & AI analytics", Color(0xFF2563EB), "Marketing", "a"),
+    ChatPluginSpec("monday_com", "monday.com", "Manage projects, tasks & CRM", Color(0xFFFF3D57), "Marketing", "mo"),
+    ChatPluginSpec("replit", "Replit", "Turn your ideas into real apps", Color(0xFFF26207), "Marketing", "Rp"),
+    ChatPluginSpec("adspirer", "Adspirer", "Create, launch & analyze ads", Color(0xFF06B6D4), "Marketing", "AD"),
+
+    // Legal
+    ChatPluginSpec("mitratech_legal", "Mitratech Legal", "Powered by ARIES™", Color(0xFF1E3A8A), "Legal", "ML"),
+    ChatPluginSpec("highq", "HighQ", "Search your matter data", Color(0xFFEA580C), "Legal", "HQ"),
+    ChatPluginSpec("clio", "Clio", "Access Vincent in Clio", Color(0xFF0F172A), "Legal", "Cl"),
+    ChatPluginSpec("relativity", "Relativity", "Administer Relativity aiR", Color(0xFFF97316), "Legal", "R"),
+
+    // Accounting
+    ChatPluginSpec("accounting", "Accounting", "Help with accounting, reporting, and audits.", Color(0xFFF43F5E), "Accounting", "Ac"),
+    ChatPluginSpec("quickstart", "QuickStart", "Connect to NetSuite QuickStart", Color(0xFF38BDF8), "Accounting", "QS"),
+    ChatPluginSpec("netsuite", "NetSuite", "Connect ChatGPT to NetSuite", Color(0xFF1E293B), "Accounting", "NS"),
+    ChatPluginSpec("xero", "Xero", "Check your business finances", Color(0xFF13B5EA), "Accounting", "X"),
+
+    // Business & Operations (Sales shared)
+    ChatPluginSpec("shopify", "Shopify", "Create and manage your store", Color(0xFF95BF47), "Business & Operations", "Sh"),
+    ChatPluginSpec("vidiq", "vidIQ", "Grow on YouTube, IG & TikTok", Color(0xFF1D4ED8), "Business & Operations", "iQ"),
+    ChatPluginSpec("windsor_ai", "Windsor.ai", "Marketing reports, manage ads", Color(0xFF1E293B), "Business & Operations", "W."),
+
+    // Data & Analytics
+    ChatPluginSpec("data", "Data", "Answer questions with data", Color(0xFF60A5FA), "Data & Analytics", "Da"),
+    ChatPluginSpec("gsc_wizard", "GSC Wizard - SEO analysis", "Search Console, Bing and GA4", Color(0xFF8B5CF6), "Data & Analytics", "GW"),
+    ChatPluginSpec("semrush", "Semrush", "SEO and competitor data", Color(0xFFA855F7), "Data & Analytics", "Se"),
+    ChatPluginSpec("posthog", "PostHog", "Analyze your product data", Color(0xFFF54E00), "Data & Analytics", "PH"),
+
+    // Scientific Research
+    ChatPluginSpec("undermind", "Undermind", "Find and read research papers", Color(0xFF2563EB), "Scientific Research", "μ"),
+    ChatPluginSpec("life_sciences_literature", "Life Sciences Literature", "Find biomedical papers, preprints, and open-access full text", Color(0xFF3B82F6), "Scientific Research", "LS"),
+    ChatPluginSpec("ngs_analysis_workbench", "NGS Analysis Workbench", "Analyze sequencing data", Color(0xFF0EA5E9), "Scientific Research", "NG"),
+    ChatPluginSpec("life_sciences_databases", "Life Sciences Databases", "Query structured public life-science databases", Color(0xFF10B981), "Scientific Research", "LD"),
+
+    // Security
+    ChatPluginSpec("codex_security", "Codex Security", "Security scanning for your codebase", Color(0xFF3B82F6), "Security", "CS"),
+    ChatPluginSpec("malwarebytes", "Malwarebytes", "Verify links, domains, phones.", Color(0xFF0066FF), "Security", "Mb"),
+    ChatPluginSpec("daybreak", "Daybreak", "Find and fix vulnerabilities", Color(0xFF334155), "Security", "Db"),
+    ChatPluginSpec("privacyhawk", "PrivacyHawk", "Protect your personal data", Color(0xFFDC2626), "Security", "PH"),
+
+    // Other
+    ChatPluginSpec("linkedin", "LinkedIn", "Find the right professional", Color(0xFF0A66C2), "Other", "in"),
+    ChatPluginSpec("kleinanzeigen", "Kleinanzeigen", "Echte Deals. Echte Menschen.", Color(0xFF84CC16), "Other", "Kl"),
+    ChatPluginSpec("etsy", "Etsy", "Shop Home, Style & More", Color(0xFFF1641E), "Other", "E"),
+    ChatPluginSpec("homey", "Homey", "A better smart home.", Color(0xFF10B981), "Other", "Hy"),
+)
+
+private val PLUGINS_BY_ID: Map<String, ChatPluginSpec> = BUILT_IN_CHAT_PLUGINS.associateBy { it.id }
+
+val CHAT_PLUGIN_SECTIONS: List<ChatPluginSection> = listOf(
+    ChatPluginSection("Popular", listOfNotNull(
+        PLUGINS_BY_ID["google_drive"], PLUGINS_BY_ID["google_calendar"],
+        PLUGINS_BY_ID["gmail"], PLUGINS_BY_ID["outlook_email"],
+    )),
+    ChatPluginSection("New & Noteworthy", listOfNotNull(
+        PLUGINS_BY_ID["shop"], PLUGINS_BY_ID["expedia"],
+        PLUGINS_BY_ID["booking_com"], PLUGINS_BY_ID["icloud_mail"],
+    )),
+    ChatPluginSection("Small Business", listOfNotNull(
+        PLUGINS_BY_ID["dropbox"], PLUGINS_BY_ID["hubspot"],
+        PLUGINS_BY_ID["stripe"], PLUGINS_BY_ID["canva"],
+    )),
+    ChatPluginSection("Real Estate", listOfNotNull(
+        PLUGINS_BY_ID["real_estate_agent"], PLUGINS_BY_ID["follow_up_boss"],
+        PLUGINS_BY_ID["cloze"], PLUGINS_BY_ID["boldtrail"],
+    )),
+    ChatPluginSection("Productivity", listOfNotNull(
+        PLUGINS_BY_ID["browser"], PLUGINS_BY_ID["notion"],
+        PLUGINS_BY_ID["sites"], PLUGINS_BY_ID["firecrawl"],
+    )),
+    ChatPluginSection("Communication", listOfNotNull(
+        PLUGINS_BY_ID["slack"], PLUGINS_BY_ID["hostinger_mail"],
+        PLUGINS_BY_ID["teams"], PLUGINS_BY_ID["zoom"],
+    )),
+    ChatPluginSection("Creativity", listOfNotNull(
+        PLUGINS_BY_ID["canva"], PLUGINS_BY_ID["figma"],
+        PLUGINS_BY_ID["higgsfield"], PLUGINS_BY_ID["runway"],
+    )),
+    ChatPluginSection("Developer Tools", listOfNotNull(
+        PLUGINS_BY_ID["supabase"], PLUGINS_BY_ID["tinyfish"],
+        PLUGINS_BY_ID["vercel"], PLUGINS_BY_ID["remote_desktop_commander"],
+    )),
+    ChatPluginSection("Healthcare", listOfNotNull(
+        PLUGINS_BY_ID["hevy"], PLUGINS_BY_ID["coros"],
+        PLUGINS_BY_ID["fitness_ai_connector"], PLUGINS_BY_ID["tredict"],
+    )),
+    ChatPluginSection("Finance", listOfNotNull(
+        PLUGINS_BY_ID["finances"], PLUGINS_BY_ID["public_equity_investing"],
+        PLUGINS_BY_ID["interactive_brokers"], PLUGINS_BY_ID["binance"],
+    )),
+    ChatPluginSection("Travel", listOfNotNull(
+        PLUGINS_BY_ID["booking_com"], PLUGINS_BY_ID["skyscanner"],
+        PLUGINS_BY_ID["expedia"], PLUGINS_BY_ID["trip_com"],
+    )),
+    ChatPluginSection("Entertainment", listOfNotNull(
+        PLUGINS_BY_ID["spotify"], PLUGINS_BY_ID["daily_tarot"],
+        PLUGINS_BY_ID["flaim_fantasy"], PLUGINS_BY_ID["apple_music"],
+    )),
+    ChatPluginSection("Education", listOfNotNull(
+        PLUGINS_BY_ID["consensus"], PLUGINS_BY_ID["scispace"],
+        PLUGINS_BY_ID["zotero"], PLUGINS_BY_ID["scite"],
+    )),
+    ChatPluginSection("Sales", listOfNotNull(
+        PLUGINS_BY_ID["sales"], PLUGINS_BY_ID["actively"],
+        PLUGINS_BY_ID["zoom_revenue_accelerator"], PLUGINS_BY_ID["apollo_io"],
+    )),
+    ChatPluginSection("Marketing", listOfNotNull(
+        PLUGINS_BY_ID["ahrefs"], PLUGINS_BY_ID["monday_com"],
+        PLUGINS_BY_ID["replit"], PLUGINS_BY_ID["adspirer"],
+    )),
+    ChatPluginSection("Legal", listOfNotNull(
+        PLUGINS_BY_ID["mitratech_legal"], PLUGINS_BY_ID["highq"],
+        PLUGINS_BY_ID["clio"], PLUGINS_BY_ID["relativity"],
+    )),
+    ChatPluginSection("Accounting", listOfNotNull(
+        PLUGINS_BY_ID["accounting"], PLUGINS_BY_ID["quickstart"],
+        PLUGINS_BY_ID["netsuite"], PLUGINS_BY_ID["xero"],
+    )),
+    ChatPluginSection("Business & Operations", listOfNotNull(
+        PLUGINS_BY_ID["shopify"], PLUGINS_BY_ID["vidiq"],
+        PLUGINS_BY_ID["windsor_ai"], PLUGINS_BY_ID["sales"],
+    )),
+    ChatPluginSection("Data & Analytics", listOfNotNull(
+        PLUGINS_BY_ID["data"], PLUGINS_BY_ID["gsc_wizard"],
+        PLUGINS_BY_ID["semrush"], PLUGINS_BY_ID["posthog"],
+    )),
+    ChatPluginSection("Scientific Research", listOfNotNull(
+        PLUGINS_BY_ID["undermind"], PLUGINS_BY_ID["life_sciences_literature"],
+        PLUGINS_BY_ID["ngs_analysis_workbench"], PLUGINS_BY_ID["life_sciences_databases"],
+    )),
+    ChatPluginSection("Security", listOfNotNull(
+        PLUGINS_BY_ID["codex_security"], PLUGINS_BY_ID["malwarebytes"],
+        PLUGINS_BY_ID["daybreak"], PLUGINS_BY_ID["privacyhawk"],
+    )),
+    ChatPluginSection("Other", listOfNotNull(
+        PLUGINS_BY_ID["linkedin"], PLUGINS_BY_ID["kleinanzeigen"],
+        PLUGINS_BY_ID["etsy"], PLUGINS_BY_ID["homey"],
+    )),
+    ChatPluginSection("Built-in", listOfNotNull(
+        PLUGINS_BY_ID["web_search"], PLUGINS_BY_ID["image_studio"],
+        PLUGINS_BY_ID["voice_assistant"], PLUGINS_BY_ID["code_runner"],
+        PLUGINS_BY_ID["drive_sync"], PLUGINS_BY_ID["notes_bridge"],
+    )),
 )
 
 val CHAT_PERSONALITY_OPTIONS = listOf(
@@ -639,54 +881,457 @@ fun ChatGptPluginsDialog(
     onToggle: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Extension, null, tint = Color(0xFF10B981))
-                Text("Plugins (${enabledIds.size} added)")
+    val colors = MaterialTheme.colorScheme
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<String?>(null) } // null = All, "__installed__" = Installed
+    var categoryMenuOpen by remember { mutableStateOf(false) }
+
+    val installedPlugins = remember(enabledIds) {
+        BUILT_IN_CHAT_PLUGINS.filter { it.id in enabledIds }
+    }
+
+    val displayedSections = remember(searchQuery, selectedCategory, enabledIds) {
+        val q = searchQuery.trim()
+        when {
+            selectedCategory == "__installed__" -> {
+                val filtered = installedPlugins.filter { p ->
+                    q.isEmpty() || p.name.contains(q, ignoreCase = true) ||
+                        p.description.contains(q, ignoreCase = true) ||
+                        p.category.contains(q, ignoreCase = true)
+                }
+                if (filtered.isEmpty()) emptyList() else listOf(ChatPluginSection("Installed", filtered))
             }
-        },
-        text = {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            selectedCategory != null -> {
+                CHAT_PLUGIN_SECTIONS
+                    .filter { it.title == selectedCategory }
+                    .mapNotNull { sec ->
+                        val filtered = sec.plugins.filter { p ->
+                            q.isEmpty() || p.name.contains(q, ignoreCase = true) ||
+                                p.description.contains(q, ignoreCase = true)
+                        }
+                        if (filtered.isEmpty()) null else ChatPluginSection(sec.title, filtered)
+                    }
+            }
+            q.isNotEmpty() -> {
+                CHAT_PLUGIN_SECTIONS.mapNotNull { sec ->
+                    val filtered = sec.plugins.filter { p ->
+                        p.name.contains(q, ignoreCase = true) ||
+                            p.description.contains(q, ignoreCase = true) ||
+                            sec.title.contains(q, ignoreCase = true)
+                    }
+                    if (filtered.isEmpty()) null else ChatPluginSection(sec.title, filtered)
+                }
+            }
+            else -> CHAT_PLUGIN_SECTIONS
+        }
+    }
+
+    val headerLabel = when (selectedCategory) {
+        null -> "Plugins"
+        "__installed__" -> "Installed"
+        else -> selectedCategory.orEmpty()
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            // Top bar: circular Back button + centered "Plugins ▾" category switcher
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
-                items(BUILT_IN_CHAT_PLUGINS, key = { it.id }) { plugin ->
-                    val enabled = plugin.id in enabledIds
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth().clickable { onToggle(plugin.id) },
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surface,
+                    border = BorderStroke(0.6.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            if (selectedCategory != null) {
+                                selectedCategory = null
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Box(modifier = Modifier.align(Alignment.Center)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { categoryMenuOpen = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(plugin.accentColor.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Outlined.Extension, null, tint = plugin.accentColor, modifier = Modifier.size(18.dp))
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(plugin.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text(plugin.description, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(checked = enabled, onCheckedChange = { onToggle(plugin.id) })
+                        Text(
+                            text = headerLabel,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Filter category",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = categoryMenuOpen,
+                        onDismissRequest = { categoryMenuOpen = false },
+                        modifier = Modifier.heightIn(max = 380.dp),
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "All plugins (${BUILT_IN_CHAT_PLUGINS.size})",
+                                    fontWeight = if (selectedCategory == null) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selectedCategory == null) colors.primary else colors.onSurface,
+                                )
+                            },
+                            trailingIcon = if (selectedCategory == null) {
+                                { Icon(Icons.Default.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            onClick = {
+                                selectedCategory = null
+                                categoryMenuOpen = false
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Installed (${installedPlugins.size})",
+                                    fontWeight = if (selectedCategory == "__installed__") FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selectedCategory == "__installed__") colors.primary else colors.onSurface,
+                                )
+                            },
+                            trailingIcon = if (selectedCategory == "__installed__") {
+                                { Icon(Icons.Default.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            onClick = {
+                                selectedCategory = "__installed__"
+                                categoryMenuOpen = false
+                            },
+                        )
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
+                        CHAT_PLUGIN_SECTIONS.forEach { sec ->
+                            val isSel = selectedCategory == sec.title
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "${sec.title} (${sec.plugins.size})",
+                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isSel) colors.primary else colors.onSurface,
+                                    )
+                                },
+                                trailingIcon = if (isSel) {
+                                    { Icon(Icons.Default.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                onClick = {
+                                    selectedCategory = sec.title
+                                    categoryMenuOpen = false
+                                },
+                            )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) { Text("Done") }
-        },
-    )
+
+            // Categorized scrollable plugin catalog
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Installed icon strip at top (matching screenshot 1000130465.jpg)
+                if (selectedCategory == null && searchQuery.isBlank()) {
+                    item(key = "installed-header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedCategory = "__installed__" }
+                                .padding(top = 4.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Installed",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                text = "(${installedPlugins.size})",
+                                fontSize = 13.sp,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    item(key = "installed-strip") {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = colors.surfaceVariant.copy(alpha = 0.52f),
+                            border = BorderStroke(0.6.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .clickable { selectedCategory = "__installed__" },
+                        ) {
+                            if (installedPlugins.isEmpty()) {
+                                Text(
+                                    text = "No plugins added yet — tap + below to add any plugin.",
+                                    fontSize = 12.sp,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    installedPlugins.forEach { plugin ->
+                                        PluginMonogramBadge(
+                                            plugin = plugin,
+                                            sizeDp = 36,
+                                            modifier = Modifier.clickable { onToggle(plugin.id) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (displayedSections.isEmpty()) {
+                    item(key = "plugins-empty") {
+                        Text(
+                            text = if (selectedCategory == "__installed__") {
+                                "No installed plugins match your filter."
+                            } else {
+                                "No plugins found for \"$searchQuery\"."
+                            },
+                            fontSize = 13.sp,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 28.dp),
+                        )
+                    }
+                }
+
+                displayedSections.forEach { section ->
+                    item(key = "header-${section.title}") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    selectedCategory = if (selectedCategory == section.title) null else section.title
+                                }
+                                .padding(top = 10.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = section.title,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    items(
+                        items = section.plugins,
+                        key = { plugin -> "${section.title}_${plugin.id}" },
+                    ) { plugin ->
+                        val enabled = plugin.id in enabledIds
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surfaceVariant.copy(alpha = 0.5f),
+                            border = BorderStroke(
+                                0.7.dp,
+                                if (enabled) colors.primary.copy(alpha = 0.45f)
+                                else colors.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onToggle(plugin.id) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                PluginMonogramBadge(plugin = plugin, sizeDp = 36)
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = plugin.name,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = plugin.description,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (enabled) colors.primary.copy(alpha = 0.16f) else Color.Transparent,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onToggle(plugin.id) },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (enabled) Icons.Default.Check else Icons.Default.Add,
+                                            contentDescription = if (enabled) "Remove ${plugin.name}" else "Add ${plugin.name}",
+                                            tint = if (enabled) colors.primary else colors.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "bottom-spacer") { Spacer(Modifier.height(10.dp)) }
+            }
+
+            // Bottom pill search bar (matching screenshot 1000130465–1000130475)
+            Surface(
+                shape = CircleShape,
+                color = colors.surface,
+                border = BorderStroke(0.8.dp, colors.outlineVariant.copy(alpha = 0.6f)),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = colors.onSurface,
+                            fontSize = 14.5.sp,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        decorationBox = { inner ->
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search plugins",
+                                    fontSize = 14.5.sp,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear search",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginMonogramBadge(
+    plugin: ChatPluginSpec,
+    sizeDp: Int,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape((sizeDp * 0.28f).dp),
+        color = plugin.accentColor,
+        modifier = modifier.size(sizeDp.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = plugin.badgeText,
+                fontSize = if (plugin.badgeText.length >= 2) 11.sp else 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (plugin.accentColor.luminance() > 0.55f) Color(0xFF111827) else Color.White,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 @Composable
