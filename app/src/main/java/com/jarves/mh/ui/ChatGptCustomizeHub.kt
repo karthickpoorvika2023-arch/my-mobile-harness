@@ -1,8 +1,11 @@
 package com.jarves.mh.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Email
@@ -74,9 +78,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -1721,65 +1731,304 @@ fun ChatGptRemoteDialog(
     store: ChatGptCustomizeStore,
     onDismiss: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var enabled by remember { mutableStateOf(store.loadRemoteEnabled()) }
     var hostUrl by remember { mutableStateOf(store.loadRemoteHostUrl()) }
-    val context = LocalContext.current
+    val accountEmail = remember { store.loadConnectorValue("email") }
+    var showDesktopConfig by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.DesktopWindows, null, tint = MaterialTheme.colorScheme.primary)
-                Text("Remote")
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp),
+        ) {
+            // Top bar matching screenshot 1000130476.jpg: circular two-line back/menu button + centered "Remote"
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surface,
+                    border = BorderStroke(0.6.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable { onDismiss() },
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Remote Companion", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text(
-                            if (enabled) "Enabled — ready to connect" else "Disabled",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Box(contentAlignment = Alignment.Center) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalAlignment = Alignment.Start,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(16.dp)
+                                    .height(2.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.onSurface),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(10.dp)
+                                    .height(2.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.onSurface),
+                            )
+                        }
                     }
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = {
-                            enabled = it
-                            store.saveRemoteEnabled(it)
-                        },
+                }
+                Text(
+                    text = "Remote",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+
+            // Hero section + two info rows
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 28.dp, bottom = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Iconic laptop + wireless dots emblem matching 1000130476.jpg
+                Canvas(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .padding(bottom = 8.dp),
+                ) {
+                    val strokeW = size.width * 0.068f
+                    val tint = colors.onSurface
+                    // Laptop screen lid
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(size.width * 0.22f, size.height * 0.10f),
+                        size = Size(size.width * 0.56f, size.height * 0.36f),
+                        cornerRadius = CornerRadius(size.width * 0.08f, size.width * 0.08f),
+                        style = Stroke(width = strokeW),
+                    )
+                    // Laptop base line
+                    drawLine(
+                        color = tint,
+                        start = Offset(size.width * 0.16f, size.height * 0.54f),
+                        end = Offset(size.width * 0.84f, size.height * 0.54f),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round,
+                    )
+                    // Center upper dot + lower arc of 5 dots
+                    val dotR = size.width * 0.048f
+                    drawCircle(color = tint, radius = dotR, center = Offset(size.width * 0.50f, size.height * 0.68f))
+                    val arcXs = listOf(0.18f, 0.34f, 0.50f, 0.66f, 0.82f)
+                    val arcYs = listOf(0.80f, 0.85f, 0.87f, 0.85f, 0.80f)
+                    for (i in arcXs.indices) {
+                        drawCircle(color = tint, radius = dotR, center = Offset(size.width * arcXs[i], size.height * arcYs[i]))
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Text(
+                    text = "Set up Remote",
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Use the power of ChatGPT desktop while on the go.",
+                    fontSize = 15.5.sp,
+                    lineHeight = 22.sp,
+                    color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+
+                Spacer(Modifier.height(42.dp))
+
+                // Info row 1: Desktop control
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DesktopWindows,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp).size(24.dp),
+                    )
+                    Text(
+                        text = "Control ChatGPT on your desktop computer to build software and do more ambitious work.",
+                        fontSize = 15.5.sp,
+                        lineHeight = 23.sp,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
                     )
                 }
-                OutlinedTextField(
-                    value = hostUrl,
-                    onValueChange = { hostUrl = it },
-                    label = { Text("Desktop / Tailscale / LAN URL") },
-                    placeholder = { Text("http://100.x.y.z:8080") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                )
-                Text(
-                    "Connect your PC or remote workspace endpoint to use Remote tools directly from ChatGPT.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+
+                Spacer(Modifier.height(28.dp))
+
+                // Info row 2: Sign in note (shows saved connector email if set; never hardcoded)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp).size(24.dp),
+                    )
+                    val signInText = if (accountEmail.isNotBlank()) {
+                        "To get started, sign into the ChatGPT desktop app with your account ($accountEmail)."
+                    } else {
+                        "To get started, sign into the ChatGPT desktop app with your account."
+                    }
+                    Text(
+                        text = signInText,
+                        fontSize = 15.5.sp,
+                        lineHeight = 23.sp,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
-        },
-        confirmButton = {
-            Button(onClick = {
-                store.saveRemoteHostUrl(hostUrl)
-                Toast.makeText(context, "Remote settings saved", Toast.LENGTH_SHORT).show()
-                onDismiss()
-            }) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-    )
+
+            // Bottom 2 full-width pill buttons matching screenshot 1000130476.jpg
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp, top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(CircleShape)
+                        .clickable { showDesktopConfig = true },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (enabled && hostUrl.isNotBlank()) "Manage desktop connection" else "I’m signed in on desktop",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.surface,
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = colors.background,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            val downloadUrl = "https://openai.com/chatgpt/download/"
+                            val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
+                                data = Uri.parse("mailto:${Uri.encode(accountEmail)}")
+                                putExtra(Intent.EXTRA_SUBJECT, "ChatGPT Desktop App Download Link")
+                                putExtra(Intent.EXTRA_TEXT, "Download the ChatGPT desktop app here:\n$downloadUrl")
+                            }
+                            runCatching { context.startActivity(mailIntent) }.onFailure {
+                                clipboard.setText(AnnotatedString(downloadUrl))
+                                Toast.makeText(context, "Download link copied to clipboard", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Email me a download link",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDesktopConfig) {
+        AlertDialog(
+            onDismissRequest = { showDesktopConfig = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.DesktopWindows, null, tint = colors.primary)
+                    Text("Desktop Remote Setup")
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Remote Companion", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                if (enabled) "Enabled — ready to connect" else "Disabled",
+                                fontSize = 12.sp,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = {
+                                enabled = it
+                                store.saveRemoteEnabled(it)
+                            },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = hostUrl,
+                        onValueChange = { hostUrl = it },
+                        label = { Text("Desktop / Tailscale / LAN URL") },
+                        placeholder = { Text("http://100.x.y.z:8080") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    store.saveRemoteHostUrl(hostUrl)
+                    store.saveRemoteEnabled(enabled)
+                    Toast.makeText(context, "Remote settings saved", Toast.LENGTH_SHORT).show()
+                    showDesktopConfig = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDesktopConfig = false }) { Text("Close") }
+            },
+        )
+    }
 }
