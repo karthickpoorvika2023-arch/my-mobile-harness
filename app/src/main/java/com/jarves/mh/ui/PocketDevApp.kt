@@ -336,6 +336,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.material.icons.automirrored.outlined.Toc
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -5403,12 +5404,11 @@ private fun WorkspaceScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // On Chat tab, tuck the bottom nav cleanly away behind a sleek tap/swipe-up edge handle!
+                    // On Chat tab, tuck the bottom nav cleanly behind a sleek visible "≡ Menu" handle pill!
                     if (selectedTab == WorkspaceTab.CHAT) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(if (showChatBottomNav) 20.dp else 18.dp)
                                 .background(MaterialTheme.colorScheme.background)
                                 .pointerInput(showChatBottomNav) {
                                     detectVerticalDragGestures { _, dragAmount ->
@@ -5416,23 +5416,51 @@ private fun WorkspaceScreen(
                                         else if (dragAmount > 6f) showChatBottomNav = false
                                     }
                                 }
-                                .clickable { showChatBottomNav = !showChatBottomNav },
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Box(
+                            Surface(
+                                shape = CircleShape,
+                                color = if (showChatBottomNav) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f)
+                                },
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (showChatBottomNav) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                ),
                                 modifier = Modifier
-                                    .width(44.dp)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                            alpha = if (showChatBottomNav) 0.55f else 0.34f,
-                                        ),
-                                    ),
-                            )
+                                    .clip(CircleShape)
+                                    .clickable { showChatBottomNav = !showChatBottomNav },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (showChatBottomNav) Icons.Default.Close else Icons.Default.Menu,
+                                        contentDescription = "Toggle navigation menu",
+                                        tint = if (showChatBottomNav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = if (showChatBottomNav) "Hide menu" else "Menu · Files · Term · Notes",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (showChatBottomNav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
                         }
                     }
-                    AnimatedVisibility(visible = selectedTab != WorkspaceTab.CHAT || showChatBottomNav) {
+                    AnimatedVisibility(
+                        visible = selectedTab != WorkspaceTab.CHAT || showChatBottomNav,
+                        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInHorizontally { it / 2 },
+                        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutHorizontally { it / 2 },
+                    ) {
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             WorkspaceTab.entries.filter { it != WorkspaceTab.CHANGES }.forEach { tab ->
                                 NavigationBarItem(
@@ -8980,80 +9008,85 @@ private fun ChatTab(
                             AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
                         )
                     }
-                    var showAgentPickerRow by remember { mutableStateOf(false) }
+                    var agentMenuExpanded by remember { mutableStateOf(false) }
                     val activeAgentLabel = agentOptions.firstOrNull { it.first == agentKind }?.second ?: "Agent"
-                    val activeAgentDot = when (agentKind) {
-                        AgentKind.ANTIGRAVITY -> Color(0xFF4285F4)
-                        AgentKind.CHATGPT -> Color(0xFF10B981)
-                        AgentKind.CLAUDE_CODE -> PocketOrange
-                        AgentKind.DEEPSEEK_HARNESS -> Color(0xFF6366F1)
-                        else -> MaterialTheme.colorScheme.primary
+                    val agentDotColor: (AgentKind) -> Color = { kind ->
+                        when (kind) {
+                            AgentKind.ANTIGRAVITY -> Color(0xFF4285F4)
+                            AgentKind.CHATGPT -> Color(0xFF10B981)
+                            AgentKind.CLAUDE_CODE -> PocketOrange
+                            AgentKind.DEEPSEEK_HARNESS -> Color(0xFF6366F1)
+                            else -> MaterialTheme.colorScheme.primary
+                        }
                     }
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+                    val activeAgentDot = agentDotColor(agentKind)
+                    Box(modifier = Modifier.padding(bottom = 4.dp)) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
-                            border = BorderStroke(0.6.dp, activeAgentDot.copy(alpha = 0.55f)),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                            border = BorderStroke(0.8.dp, activeAgentDot.copy(alpha = 0.6f)),
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable { showAgentPickerRow = !showAgentPickerRow },
+                                .clickable { agentMenuExpanded = true },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                Icon(
+                                    imageVector = Icons.Default.Menu,
+                                    contentDescription = "Switch agent",
+                                    tint = activeAgentDot,
+                                    modifier = Modifier.size(13.dp),
+                                )
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(activeAgentDot),
                                 )
                                 Text(
-                                    text = "Agents · $activeAgentLabel",
+                                    text = activeAgentLabel,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
-                        AnimatedVisibility(visible = showAgentPickerRow) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                agentOptions.forEach { (kind, label) ->
-                                    val selected = agentKind == kind
-                                    val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
-                                        modifier = Modifier.clickable(enabled = available && !selected) {
-                                            onSwitchAgent(kind)
-                                            showAgentPickerRow = false
-                                        },
-                                    ) {
+                        DropdownMenu(
+                            expanded = agentMenuExpanded,
+                            onDismissRequest = { agentMenuExpanded = false },
+                        ) {
+                            agentOptions.forEach { (kind, label) ->
+                                val selected = agentKind == kind
+                                val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
+                                val dot = agentDotColor(kind)
+                                DropdownMenuItem(
+                                    enabled = available,
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(if (available) dot else dot.copy(alpha = 0.35f)),
+                                        )
+                                    },
+                                    trailingIcon = if (selected) {
+                                        { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    text = {
                                         Text(
                                             text = label,
-                                            fontSize = 11.sp,
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = when {
-                                                selected -> MaterialTheme.colorScheme.primary
-                                                available -> MaterialTheme.colorScheme.onSurfaceVariant
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                            },
-                                            maxLines = 1,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         )
-                                    }
-                                }
+                                    },
+                                    onClick = {
+                                        agentMenuExpanded = false
+                                        if (!selected) onSwitchAgent(kind)
+                                    },
+                                )
                             }
                         }
                     }

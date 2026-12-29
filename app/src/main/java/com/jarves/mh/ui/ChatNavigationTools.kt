@@ -292,17 +292,17 @@ internal fun ChatFloatingJumpControls(
     extraContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val isDark = isSystemInDarkTheme()
-    var expanded by remember { mutableStateOf(false) }
-    val panelBg = if (isDark) Color(0xFF1F2229).copy(alpha = 0.94f) else Color(0xFFFAFAFC).copy(alpha = 0.96f)
-    val panelBorder = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-    val handleColor = if (isDark) Color.White.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.24f)
+    val panelBg = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+    val panelBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+    val handleFill = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.44f)
+    val handleBorder = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+    val iconTint = MaterialTheme.colorScheme.onSurface
 
     Box(
         modifier = modifier,
         contentAlignment = Alignment.CenterEnd,
     ) {
-        // Subtle right-edge Smart Sidebar handle pill (swipe left or tap to open smoothly!)
+        // Visible sleek right-edge Smart Sidebar handle pill (swipe left or tap to open smoothly!)
         AnimatedVisibility(
             visible = !expanded,
             enter = fadeIn() + slideInHorizontally { it / 2 },
@@ -310,8 +310,8 @@ internal fun ChatFloatingJumpControls(
         ) {
             Box(
                 modifier = Modifier
-                    .width(24.dp)
-                    .height(82.dp)
+                    .width(26.dp)
+                    .height(86.dp)
                     .pointerInput(Unit) {
                         detectHorizontalDragGestures { _, dragAmount ->
                             if (dragAmount < -6f) expanded = true
@@ -320,18 +320,20 @@ internal fun ChatFloatingJumpControls(
                     .clickable { expanded = true },
                 contentAlignment = Alignment.CenterEnd,
             ) {
-                Box(
+                Surface(
+                    shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 3.dp, bottomEnd = 3.dp),
+                    color = handleFill,
+                    border = BorderStroke(0.8.dp, handleBorder),
+                    shadowElevation = 3.dp,
                     modifier = Modifier
-                        .padding(end = 3.dp)
-                        .width(5.dp)
-                        .height(54.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(handleColor),
-                )
+                        .padding(end = 1.dp)
+                        .width(6.dp)
+                        .height(62.dp),
+                ) {}
             }
         }
 
-        // Smooth frosted vertical Smart Sidebar card matching screenshot 1000130486.jpg
+        // Smooth vertical Smart Sidebar card — uses MaterialTheme colors so icons are ALWAYS crisp in both Light & Dark app themes!
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn() + slideInHorizontally { it },
@@ -340,8 +342,8 @@ internal fun ChatFloatingJumpControls(
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = panelBg,
-                shadowElevation = 8.dp,
-                border = BorderStroke(0.8.dp, panelBorder),
+                shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, panelBorder),
                 modifier = Modifier
                     .padding(end = 8.dp)
                     .pointerInput(Unit) {
@@ -363,16 +365,16 @@ internal fun ChatFloatingJumpControls(
                         )
                     }
                     IconButton(onClick = { onJumpTop() }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.VerticalAlignTop, "Top", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.Default.VerticalAlignTop, "Top", modifier = Modifier.size(19.dp), tint = iconTint)
                     }
                     IconButton(onClick = { onJumpPrevTurn() }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.KeyboardArrowUp, "Previous message", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.Default.KeyboardArrowUp, "Previous message", modifier = Modifier.size(21.dp), tint = iconTint)
                     }
                     IconButton(onClick = { onJumpNextTurn() }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.KeyboardArrowDown, "Next message", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.Default.KeyboardArrowDown, "Next message", modifier = Modifier.size(21.dp), tint = iconTint)
                     }
                     IconButton(onClick = { onJumpBottom() }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.VerticalAlignBottom, "Bottom", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.Default.VerticalAlignBottom, "Bottom", modifier = Modifier.size(19.dp), tint = iconTint)
                     }
                     if (onOpenTopics != null || onToggleCompact != null) {
                         HorizontalDivider(
@@ -405,7 +407,7 @@ internal fun ChatFloatingJumpControls(
                                 if (compactMode) Icons.Outlined.UnfoldMore else Icons.Outlined.UnfoldLess,
                                 contentDescription = "Compact",
                                 modifier = Modifier.size(19.dp),
-                                tint = if (compactMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (compactMode) MaterialTheme.colorScheme.primary else iconTint,
                             )
                         }
                     }
@@ -413,7 +415,7 @@ internal fun ChatFloatingJumpControls(
                     // Circular close arrow matching screenshot 1000130486.jpg bottom button
                     Surface(
                         shape = androidx.compose.foundation.shape.CircleShape,
-                        color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
                         modifier = Modifier
                             .size(34.dp)
                             .clip(androidx.compose.foundation.shape.CircleShape)
@@ -423,8 +425,8 @@ internal fun ChatFloatingJumpControls(
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = "Collapse sidebar",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp),
+                                tint = iconTint,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
