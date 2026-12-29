@@ -61,9 +61,21 @@ import androidx.compose.ui.window.DialogProperties
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.ui.draw.shadow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -376,12 +388,35 @@ private fun InlineMarkdownImageBlock(
     project: Project?,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val onDeleteImage = LocalMarkdownImageDeleter.current
+    val imageMeta = LocalMarkdownImageMeta.current
     var fullScreen by rememberSaveable(source) { mutableStateOf(false) }
     var showRedactEditor by rememberSaveable(source) { mutableStateOf(false) }
     var saveMenuOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    val originalSourceFile = imageMeta?.originalSourceFile?.takeIf { it.isFile }
+    val originalThumbState = produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = originalSourceFile?.absolutePath,
+    ) {
+        val file = originalSourceFile ?: return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                var sample = 1
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxDim / sample > 200) sample *= 2
+                BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                )?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
     val bitmapState = produceState<Pair<Boolean, ImageBitmap?>>(
         initialValue = false to null,
         key1 = project?.id,
@@ -443,85 +478,324 @@ private fun InlineMarkdownImageBlock(
     }
 
     if (bitmap != null) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { fullScreen = true },
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = label,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 320.dp),
-                    contentScale = ContentScale.Crop,
+        val shareCurrentImage: () -> Unit = {
+            scope.launch {
+                val localFile = withContext(Dispatchers.IO) { resolveMarkdownImageFile(context, project, source) }
+                shareGeneratedImage(
+                    context = context,
+                    localFile = localFile,
+                    bitmap = bitmap.asAndroidBitmap(),
+                    filename = safeFilename,
+                    caption = label.takeIf { it.isNotBlank() && it != "Image" },
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box {
-                        TextButton(onClick = { saveMenuOpen = true }) {
-                            Icon(Icons.Default.Download, null, Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.inline_image_save), fontSize = 11.sp)
-                        }
-                        DropdownMenu(expanded = saveMenuOpen, onDismissRequest = { saveMenuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Save to Gallery") },
-                                onClick = {
-                                    saveMenuOpen = false
-                                    scope.launch {
-                                        val localFile = withContext(Dispatchers.IO) { resolveMarkdownImageFile(context, project, source) }
-                                        val saved = if (localFile != null && localFile.isFile) {
-                                            saveImageFileToGallery(context, localFile, safeFilename)
-                                        } else {
-                                            saveBitmapToGallery(context, bitmap.asAndroidBitmap(), safeFilename)
-                                        }
-                                        Toast.makeText(
-                                            context,
-                                            if (saved) "Saved to Gallery (Pictures/MH Custom)" else "Failed to save",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                },
-                            )
-                            if (project != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.inline_image_save_project)) },
-                                    onClick = { saveMenuOpen = false; saveToProjectImages() },
+            }
+        }
+        val saveToGalleryNow: () -> Unit = {
+            scope.launch {
+                val localFile = withContext(Dispatchers.IO) { resolveMarkdownImageFile(context, project, source) }
+                val saved = if (localFile != null && localFile.isFile) {
+                    saveImageFileToGallery(context, localFile, safeFilename)
+                } else {
+                    saveBitmapToGallery(context, bitmap.asAndroidBitmap(), safeFilename)
+                }
+                Toast.makeText(
+                    context,
+                    if (saved) "Saved to Gallery (Pictures/MH Custom)" else "Failed to save",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(if (imageMeta != null) 20.dp else 12.dp))
+                    .clickable { fullScreen = true },
+                shape = RoundedCornerShape(if (imageMeta != null) 20.dp else 12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = label,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 140.dp, max = if (imageMeta != null) 420.dp else 320.dp),
+                            contentScale = ContentScale.Crop,
+                        )
+                        // Bottom-left circular original uploaded photo thumbnail (tap to view original)
+                        val origThumb = originalThumbState.value
+                        if (origThumb != null && originalSourceFile != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 12.dp, bottom = 12.dp)
+                                    .size(44.dp)
+                                    .shadow(4.dp, CircleShape)
+                                    .clip(CircleShape)
+                                    .border(2.dp, Color.White, CircleShape)
+                                    .clickable {
+                                        imageMeta?.onPreviewOriginal?.invoke(originalSourceFile)
+                                    },
+                            ) {
+                                Image(
+                                    bitmap = origThumb,
+                                    contentDescription = "Original photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.inline_image_save_choose)) },
-                                onClick = { saveMenuOpen = false; saveCopyLauncher.launch(safeFilename) },
+                        }
+                        // Bottom-right quick Share button overlay
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 12.dp, bottom = 12.dp)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.56f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                .clickable { shareCurrentImage() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = "Share image",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
-                    if (onDeleteImage != null) {
+
+                    if (imageMeta == null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box {
+                                TextButton(onClick = { saveMenuOpen = true }) {
+                                    Icon(Icons.Default.Download, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.inline_image_save), fontSize = 11.sp)
+                                }
+                                DropdownMenu(expanded = saveMenuOpen, onDismissRequest = { saveMenuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Save to Gallery") },
+                                        onClick = { saveMenuOpen = false; saveToGalleryNow() },
+                                    )
+                                    if (project != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.inline_image_save_project)) },
+                                            onClick = { saveMenuOpen = false; saveToProjectImages() },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.inline_image_save_choose)) },
+                                        onClick = { saveMenuOpen = false; saveCopyLauncher.launch(safeFilename) },
+                                    )
+                                }
+                            }
+                            if (onDeleteImage != null) {
+                                IconButton(
+                                    onClick = { confirmDelete = true },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = stringResource(R.string.action_delete),
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ChatGPT-style action row below generated image: Copy, Like, Dislike, More (⋮) + Time · Date · Year
+            if (imageMeta != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, start = 2.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            val toCopy = imageMeta.promptText?.takeIf(String::isNotBlank) ?: label
+                            clipboard.setText(AnnotatedString(toCopy))
+                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val next = if (imageMeta.reaction == "like") null else "like"
+                            imageMeta.onSetReaction?.invoke(next)
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        val isLiked = imageMeta.reaction == "like"
+                        Icon(
+                            imageVector = if (isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                            contentDescription = "Like",
+                            tint = if (isLiked) Color(0xFF2563EB) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val next = if (imageMeta.reaction == "dislike") null else "dislike"
+                            imageMeta.onSetReaction?.invoke(next)
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        val isDisliked = imageMeta.reaction == "dislike"
+                        Icon(
+                            imageVector = if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                            contentDescription = "Dislike",
+                            tint = if (isDisliked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Box {
                         IconButton(
-                            onClick = { confirmDelete = true },
+                            onClick = { moreMenuOpen = true },
                             modifier = Modifier.size(32.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = stringResource(R.string.action_delete),
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp),
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More options",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
+                        DropdownMenu(
+                            expanded = moreMenuOpen,
+                            onDismissRequest = { moreMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Outlined.Share, null, Modifier.size(18.dp)) },
+                                text = { Text("Share image") },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    shareCurrentImage()
+                                },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.Download, null, Modifier.size(18.dp)) },
+                                text = { Text("Save to Gallery") },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    saveToGalleryNow()
+                                },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)) },
+                                text = { Text(stringResource(R.string.inline_image_save_choose)) },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    saveCopyLauncher.launch(safeFilename)
+                                },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.Edit, null, Modifier.size(18.dp)) },
+                                text = { Text("Edit / Redact") },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    showRedactEditor = true
+                                },
+                            )
+                            if (imageMeta.onRefineImage != null) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp)) },
+                                    text = { Text("Refine / Voice edit") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        scope.launch {
+                                            val localFile = withContext(Dispatchers.IO) {
+                                                resolveMarkdownImageFile(context, project, source)
+                                            }
+                                            if (localFile != null && localFile.isFile) {
+                                                imageMeta.onRefineImage.invoke(localFile)
+                                            } else {
+                                                Toast.makeText(context, "Image file not ready", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            if (originalSourceFile != null && imageMeta.onPreviewOriginal != null) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.Image, null, Modifier.size(18.dp)) },
+                                    text = { Text("View original photo") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        imageMeta.onPreviewOriginal.invoke(originalSourceFile)
+                                    },
+                                )
+                            }
+                            if (imageMeta.onRegenerate != null) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)) },
+                                    text = { Text("Regenerate") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        imageMeta.onRegenerate.invoke()
+                                    },
+                                )
+                            }
+                            if (!imageMeta.promptText.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)) },
+                                    text = { Text("Copy prompt") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        clipboard.setText(AnnotatedString(imageMeta.promptText))
+                                        Toast.makeText(context, "Prompt copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
+                            if (onDeleteImage != null) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) },
+                                    text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        confirmDelete = true
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    imageMeta.timestampMillis?.let { ts ->
+                        Text(
+                            text = formatFullImageTimestamp(ts),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                        )
                     }
                 }
             }

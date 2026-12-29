@@ -230,6 +230,7 @@ private data class StandaloneMessage(
     val bookmarkFolder: String? = null,
     val hiddenPrompt: String? = null,
     val hiddenPromptTa: String? = null,
+    val reaction: String? = null, // "like" | "dislike" | null
 )
 
 private data class SavedStandaloneChat(
@@ -245,7 +246,7 @@ private data class SavedStandaloneChat(
 )
 
 private fun formatChatTime(millis: Long): String =
-    SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(millis))
+    SimpleDateFormat("d MMM yyyy, h:mm a", Locale.getDefault()).format(Date(millis))
 
 private fun formatElapsedDuration(ms: Long): String {
     val secs = (ms / 1000L).coerceAtLeast(0L)
@@ -394,6 +395,7 @@ private class StandaloneChatStore(context: Context) {
                         bookmarkFolder = m.optString("bookmarkFolder").takeIf(String::isNotBlank),
                         hiddenPrompt = m.optString("hiddenPrompt").takeIf(String::isNotBlank),
                         hiddenPromptTa = m.optString("hiddenPromptTa").takeIf(String::isNotBlank),
+                        reaction = m.optString("reaction").takeIf(String::isNotBlank),
                     )
                 }
                 SavedStandaloneChat(
@@ -430,7 +432,8 @@ private class StandaloneChatStore(context: Context) {
                         .put("isBookmarked", m.isBookmarked)
                         .put("bookmarkFolder", m.bookmarkFolder.orEmpty())
                         .put("hiddenPrompt", m.hiddenPrompt.orEmpty())
-                        .put("hiddenPromptTa", m.hiddenPromptTa.orEmpty()),
+                        .put("hiddenPromptTa", m.hiddenPromptTa.orEmpty())
+                        .put("reaction", m.reaction.orEmpty()),
                 )
             }
             arr.put(
@@ -578,6 +581,7 @@ private object StandaloneChatBgRunner {
 
     var runningChatId by mutableStateOf<String?>(null)
     var liveStatus by mutableStateOf<String?>(null)
+    var isImageGenActive by mutableStateOf(false)
     var errorChatId by mutableStateOf<String?>(null)
     var errorMessage by mutableStateOf<String?>(null)
     var revision by mutableStateOf(0)
@@ -638,6 +642,18 @@ private object StandaloneChatBgRunner {
         }
     }
 
+    fun updateReaction(chatId: String, messageId: String, reaction: String?) {
+        if (runningChatId == chatId) {
+            val idx = snapshotMessages.indexOfFirst { it.id == messageId }
+            if (idx >= 0) snapshotMessages[idx] = snapshotMessages[idx].copy(reaction = reaction)
+        }
+        if (lastCompletedChatId == chatId) {
+            lastCompletedMessages = lastCompletedMessages.map {
+                if (it.id == messageId) it.copy(reaction = reaction) else it
+            }
+        }
+    }
+
     fun begin(
         appContext: Context,
         chatId: String,
@@ -646,9 +662,11 @@ private object StandaloneChatBgRunner {
         messagesSnapshot: List<StandaloneMessage>,
         assistantMessageId: String,
         startMillis: Long,
+        imageGenLikely: Boolean = false,
     ) {
         runningChatId = chatId
-        liveStatus = "யோசிக்கிறேன்…"
+        liveStatus = if (imageGenLikely) "Creating image" else "யோசிக்கிறேன்…"
+        isImageGenActive = imageGenLikely
         errorChatId = null
         errorMessage = null
         assistantMsgId = assistantMessageId
@@ -682,6 +700,9 @@ private object StandaloneChatBgRunner {
             }
             if (status != null) {
                 liveStatus = status
+                if (isImageGenToolStatus(status)) {
+                    isImageGenActive = true
+                }
             }
             if (!delta.isNullOrEmpty()) {
                 val idx = snapshotMessages.indexOfFirst { it.id == expectedAssistantMsgId }
@@ -720,6 +741,7 @@ private object StandaloneChatBgRunner {
                 }
                 runningChatId = null
                 liveStatus = null
+                isImageGenActive = false
                 assistantMsgId = null
             }
             revision++
@@ -738,6 +760,7 @@ private object StandaloneChatBgRunner {
         }
         runningChatId = null
         liveStatus = null
+        isImageGenActive = false
         assistantMsgId = null
         revision++
     }
@@ -1297,6 +1320,11 @@ internal fun ChatGptScreen(
         val targetTemporaryNow = isTemporaryChatMode
         val historyForAgent = messages.map { ChatMessage(fromUser = it.fromUser, text = it.hiddenPrompt ?: it.text) }
 
+        val hasImageAttach = guestAttachFile != null &&
+            guestAttachFile.extension.lowercase(Locale.US) in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+        val likelyImageGen = !hiddenPromptText.isNullOrBlank() ||
+            isImageGenerationPrompt(baseRuntimePrompt, hasImageAttach)
+
         StandaloneChatBgRunner.begin(
             appContext = appContext,
             chatId = targetChatId,
@@ -1305,6 +1333,7 @@ internal fun ChatGptScreen(
             messagesSnapshot = messages.toList(),
             assistantMessageId = assistantMsgId,
             startMillis = startedAt,
+            imageGenLikely = likelyImageGen,
         )
 
         onSendWithAgent(standaloneAgent, runtimePrompt, selectedModel, historyForAgent, targetChatId) { delta, status, error, done ->
@@ -3221,9 +3250,63 @@ internal fun ChatGptScreen(
                                     slug = "standalone-chat",
                                 )
                             }
+                            val msgIdxInChat = messages.indexOfFirst { it.id == msg.id }
+                            val prevUserMsg = if (msgIdxInChat > 0) {
+                                (msgIdxInChat - 1 downTo 0).firstOrNull { messages[it].fromUser }?.let { messages[it] }
+                            } else null
+                            // Look back for the nearest user-uploaded source photo (survives voice/text refinement turns).
+                            val origSourceImageFile = remember(messages.size, msg.id) {
+                                val startIdx = if (msgIdxInChat > 0) msgIdxInChat - 1 else -1
+                                if (startIdx < 0) null
+                                else (startIdx downTo 0).firstNotNullOfOrNull { k ->
+                                    val candidate = messages[k]
+                                    if (!candidate.fromUser) return@firstNotNullOfOrNull null
+                                    val f = candidate.audioPath?.let { File(it) }?.takeIf { it.isFile } ?: return@firstNotNullOfOrNull null
+                                    val ext = f.extension.lowercase(Locale.US)
+                                    if (ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")) f else null
+                                }
+                            }
+                            val imageContextMeta = remember(msg.id, msg.reaction, msg.timestampMillis, origSourceImageFile?.absolutePath, prevUserMsg?.id) {
+                                MarkdownImageContextMeta(
+                                    originalSourceFile = origSourceImageFile,
+                                    onPreviewOriginal = { file -> previewChatImageFile = file },
+                                    timestampMillis = msg.timestampMillis,
+                                    reaction = msg.reaction,
+                                    onSetReaction = { newReaction ->
+                                        val idx = messages.indexOfFirst { it.id == msg.id }
+                                        if (idx >= 0) {
+                                            messages[idx] = messages[idx].copy(reaction = newReaction)
+                                            StandaloneChatBgRunner.updateReaction(activeChatId, msg.id, newReaction)
+                                            val existed = savedChats.any { it.id == activeChatId }
+                                            persistCurrentChat(activeChatFolder, allowEmpty = existed)
+                                        }
+                                    },
+                                    promptText = prevUserMsg?.hiddenPrompt ?: prevUserMsg?.text,
+                                    onRefineImage = { genFile ->
+                                        val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
+                                        val copyDest = if (genFile.parentFile?.canonicalPath == attachDir.canonicalPath) {
+                                            genFile
+                                        } else {
+                                            val dest = File(attachDir, genFile.name)
+                                            runCatching { genFile.copyTo(dest, overwrite = true) }
+                                            if (dest.isFile) dest else genFile
+                                        }
+                                        pendingAudioFile = copyDest
+                                        pendingAttachmentLabel = copyDest.name
+                                        pendingAttachmentMime = when (copyDest.extension.lowercase(Locale.US)) {
+                                            "jpg", "jpeg" -> "image/jpeg"
+                                            "webp" -> "image/webp"
+                                            else -> "image/png"
+                                        }
+                                        Toast.makeText(context, "Image attached — speak or type changes", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onRegenerate = { reloadMessage(msg) },
+                                )
+                            }
                             Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
                                 CompositionLocalProvider(
                                     LocalActiveProject provides standaloneProject,
+                                    LocalMarkdownImageMeta provides imageContextMeta,
                                     LocalMarkdownImageDeleter provides { imageSource ->
                                         val idx = messages.indexOfFirst { it.id == msg.id }
                                         if (idx >= 0) {
@@ -3434,17 +3517,25 @@ internal fun ChatGptScreen(
                         } else {
                             "${elapsedSec}s"
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        ) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = chatGptBlue)
-                            Text(
-                                "${liveStatus ?: "யோசிக்கிறேன்…"} ($elapsedLabel)",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        val showImageGenCard = StandaloneChatBgRunner.isImageGenActive || isImageGenToolStatus(liveStatus)
+                        if (showImageGenCard) {
+                            ImageGenerationProgressCard(
+                                elapsedSeconds = elapsedSec,
+                                statusHint = liveStatus,
                             )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = chatGptBlue)
+                                Text(
+                                    "${liveStatus ?: "யோசிக்கிறேன்…"} ($elapsedLabel)",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
