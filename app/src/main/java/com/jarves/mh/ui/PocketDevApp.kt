@@ -9151,90 +9151,135 @@ private fun ChatTab(
                     val activeAgentDot = agentDotColor(agentKind)
                     var modelDropdownExpanded by remember { mutableStateOf(false) }
                     val pillModelLabel = modelLabel.ifBlank { stringResource(agentKind.titleRes()) }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Box {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
-                                border = BorderStroke(0.8.dp, activeAgentDot.copy(alpha = 0.6f)),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { agentMenuExpanded = true },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        // Row 1: Agent switcher (left) + Menu toggle (right) — generous breathing room
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Box {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                                    border = BorderStroke(0.8.dp, activeAgentDot.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { agentMenuExpanded = true },
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Menu,
-                                        contentDescription = "Switch agent",
-                                        tint = activeAgentDot,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(activeAgentDot),
-                                    )
-                                    Text(
-                                        text = activeAgentLabel,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Menu,
+                                            contentDescription = "Switch agent",
+                                            tint = activeAgentDot,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(activeAgentDot),
+                                        )
+                                        Text(
+                                            text = activeAgentLabel,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = agentMenuExpanded,
+                                    onDismissRequest = { agentMenuExpanded = false },
+                                ) {
+                                    agentOptions.forEach { (kind, label) ->
+                                        val selected = agentKind == kind
+                                        val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
+                                        val dot = agentDotColor(kind)
+                                        DropdownMenuItem(
+                                            enabled = available,
+                                            leadingIcon = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (available) dot else dot.copy(alpha = 0.35f)),
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            text = {
+                                                Text(
+                                                    text = label,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            },
+                                            onClick = {
+                                                agentMenuExpanded = false
+                                                if (!selected) onSwitchAgent?.invoke(kind)
+                                            },
+                                        )
+                                    }
                                 }
                             }
-                            DropdownMenu(
-                                expanded = agentMenuExpanded,
-                                onDismissRequest = { agentMenuExpanded = false },
-                            ) {
-                                agentOptions.forEach { (kind, label) ->
-                                    val selected = agentKind == kind
-                                    val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
-                                    val dot = agentDotColor(kind)
-                                    DropdownMenuItem(
-                                        enabled = available,
-                                        leadingIcon = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (available) dot else dot.copy(alpha = 0.35f)),
-                                            )
-                                        },
-                                        trailingIcon = if (selected) {
-                                            { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                        } else null,
-                                        text = {
-                                            Text(
-                                                text = label,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        },
-                                        onClick = {
-                                            agentMenuExpanded = false
-                                            if (!selected) onSwitchAgent?.invoke(kind)
-                                        },
-                                    )
+
+                            if (onToggleBottomMenu != null) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (bottomMenuOpen) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+                                    },
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        if (bottomMenuOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                    ),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { onToggleBottomMenu() },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (bottomMenuOpen) Icons.Default.Close else Icons.Default.Menu,
+                                            contentDescription = "Toggle bottom menu",
+                                            tint = if (bottomMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = if (bottomMenuOpen) "Hide" else "Menu",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (bottomMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        // Scrollable middle slot: Model Picker pill + Auto · elapsed seconds right beside it!
+                        // Row 2: Model Picker pill + Auto · elapsed timer side by side, unclipped with comfortable gap
                         Row(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                         ) {
                             Box {
                                 Surface(
@@ -9254,23 +9299,22 @@ private fun ChatTab(
                                         },
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Menu,
                                             contentDescription = "Select model",
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(11.dp),
+                                            modifier = Modifier.size(12.dp),
                                         )
                                         Text(
                                             text = pillModelLabel,
-                                            fontSize = 10.5.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -9312,13 +9356,13 @@ private fun ChatTab(
 
                             Surface(
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
                                 border = BorderStroke(
-                                    0.7.dp,
+                                    0.8.dp,
                                     if (permissionMode == AgentPermissionMode.ALLOW_EVERYTHING) {
                                         MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
                                     } else {
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                                     },
                                 ),
                                 modifier = Modifier
@@ -9326,13 +9370,13 @@ private fun ChatTab(
                                     .clickable { permissionMenuOpen = true },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Text(
                                         text = stringResource(modeLabelRes),
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = modeTint,
                                         maxLines = 1,
@@ -9340,56 +9384,17 @@ private fun ChatTab(
                                     if (liveSeconds != null) {
                                         Text(
                                             text = "·",
-                                            fontSize = 10.sp,
+                                            fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                         )
                                         Text(
                                             text = formatDuration(liveSeconds),
-                                            fontSize = 10.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = if (isRunning) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                         )
                                     }
-                                }
-                            }
-                        }
-
-                        if (onToggleBottomMenu != null) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (bottomMenuOpen) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
-                                },
-                                border = BorderStroke(
-                                    0.8.dp,
-                                    if (bottomMenuOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                                ),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { onToggleBottomMenu() },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (bottomMenuOpen) Icons.Default.Close else Icons.Default.Menu,
-                                        contentDescription = "Toggle bottom menu",
-                                        tint = if (bottomMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                    Text(
-                                        text = if (bottomMenuOpen) "Hide" else "Menu",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (bottomMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                    )
                                 }
                             }
                         }
