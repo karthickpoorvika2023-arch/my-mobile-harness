@@ -14,9 +14,11 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.core.content.pm.ShortcutInfoCompat
@@ -97,6 +99,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -106,6 +109,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Delete
@@ -118,6 +122,7 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -1010,6 +1015,8 @@ internal fun ChatGptScreen(
     var showPluginsHub by remember { mutableStateOf(false) }
     var drawerExploreExpanded by remember { mutableStateOf(false) }
     var previewChatImageFile by remember { mutableStateOf<File?>(null) }
+    var previewChatVideoFile by remember { mutableStateOf<Pair<String, File>?>(null) }
+    var previewChatAudioFile by remember { mutableStateOf<Triple<String, String, File>?>(null) }
     var promptEditTarget by remember { mutableStateOf<Triple<StandaloneMessage, String, String>?>(null) }
     val hapticFeedback = LocalHapticFeedback.current
     var pendingDeleteMessage by remember { mutableStateOf<StandaloneMessage?>(null) }
@@ -1121,20 +1128,52 @@ internal fun ChatGptScreen(
     }
 
     fun attachPickedUri(uri: Uri, forceImage: Boolean = false) {
-        val rawMime = context.contentResolver.getType(uri).orEmpty()
-        val mime = if (forceImage && !rawMime.startsWith("image/")) "image/jpeg" else rawMime.ifBlank { "application/octet-stream" }
+        val rawMime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
+        val queriedName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        val mime = when {
+            forceImage && !rawMime.startsWith("image/") -> "image/jpeg"
+            rawMime.isNotBlank() -> rawMime
+            else -> "application/octet-stream"
+        }
         val ext = when {
-            mime.contains("png", true) -> "png"
-            mime.contains("webp", true) -> "webp"
-            mime.contains("gif", true) -> "gif"
-            mime.contains("mp4", true) -> "mp4"
-            mime.contains("pdf", true) -> "pdf"
+            mime.contains("png") -> "png"
+            mime.contains("webp") -> "webp"
+            mime.contains("gif") -> "gif"
+            mime.contains("heic") -> "heic"
+            mime.contains("heif") -> "heif"
+            mime.contains("bmp") -> "bmp"
             mime.startsWith("image/") -> "jpg"
+            mime.contains("quicktime") || mime.contains("mov") -> "mov"
+            mime.contains("webm") -> "webm"
+            mime.contains("matroska") || mime.contains("mkv") -> "mkv"
+            mime.contains("3gpp") -> "3gp"
+            mime.contains("x-msvideo") || mime.contains("avi") -> "avi"
+            mime.startsWith("video/") -> "mp4"
+            mime.contains("mpeg") || mime.contains("mp3") -> "mp3"
+            mime.contains("wav") -> "wav"
+            mime.contains("ogg") -> "ogg"
+            mime.contains("flac") -> "flac"
+            mime.contains("aac") -> "aac"
+            mime.contains("mp4a") || mime.contains("m4a") || mime.startsWith("audio/") -> "m4a"
+            mime.contains("pdf") -> "pdf"
+            mime.contains("json") -> "json"
+            mime.contains("csv") -> "csv"
+            mime.startsWith("text/") -> "txt"
             else -> "bin"
         }
-        val safeName = (uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[^A-Za-z0-9._-]"), "_"))
-            ?.takeIf { it.isNotBlank() && it.contains('.') }
-            ?: "file_${System.currentTimeMillis()}.$ext"
+        val rawCandidate = (queriedName ?: uri.lastPathSegment?.substringAfterLast('/'))
+            ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            ?.trim('_')
+            .orEmpty()
+        val safeName = when {
+            rawCandidate.isNotBlank() && rawCandidate.contains('.') -> rawCandidate
+            rawCandidate.isNotBlank() -> "${rawCandidate}.$ext"
+            else -> "file_${System.currentTimeMillis()}.$ext"
+        }
         val attachDir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
         val dest = File(attachDir, safeName)
         val copied = runCatching {
@@ -1144,6 +1183,7 @@ internal fun ChatGptScreen(
             dest.isFile && dest.length() > 0L
         }.getOrDefault(false)
         if (copied) {
+            InlineAudioPlaybackManager.release()
             pendingAudioFile = dest
             pendingAttachmentLabel = dest.name
             pendingAttachmentMime = mime
@@ -1161,7 +1201,7 @@ internal fun ChatGptScreen(
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        if (uri != null) attachPickedUri(uri, forceImage = true)
+        if (uri != null) attachPickedUri(uri, forceImage = false)
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
@@ -1304,6 +1344,8 @@ internal fun ChatGptScreen(
             !showPluginsHub &&
             !showEmbeddedBrowser &&
             previewChatImageFile == null &&
+            previewChatVideoFile == null &&
+            previewChatAudioFile == null &&
             promptEditTarget == null,
     ) {
         goHomeToEmptyChat()
@@ -1398,6 +1440,9 @@ internal fun ChatGptScreen(
                 ),
             )
             promptDraft = ""
+            if (InlineAudioPlaybackManager.activeKey?.startsWith("cgpt_pending:") == true) {
+                InlineAudioPlaybackManager.release()
+            }
             pendingAttachmentLabel = null
             pendingAttachmentMime = null
             pendingAudioFile = null
@@ -2200,6 +2245,70 @@ internal fun ChatGptScreen(
                 }
             }
         }
+    }
+
+    // Fullscreen video preview player (composer pending & sent video messages)
+    previewChatVideoFile?.let { (label, videoFile) ->
+        AttachmentVideoPreviewDialog(
+            displayName = label,
+            videoFile = videoFile,
+            onDismiss = { previewChatVideoFile = null },
+        )
+    }
+
+    // Full audio preview modal (composer pending & sent audio messages)
+    previewChatAudioFile?.let { (playKey, label, audioFile) ->
+        AlertDialog(
+            onDismissRequest = { previewChatAudioFile = null },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = chatGptBlue.copy(alpha = 0.16f),
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Audiotrack,
+                                contentDescription = null,
+                                tint = chatGptBlue,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = label,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = formatAttachmentSizeLabel(audioFile),
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            text = {
+                InlineAudioPlayer(
+                    playbackKey = playKey,
+                    audioFile = audioFile,
+                    displayName = label,
+                    sizeLabel = formatAttachmentSizeLabel(audioFile),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { previewChatAudioFile = null }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
     }
 
     // Set unique chat lock password dialog (per chat)
@@ -3327,18 +3436,23 @@ internal fun ChatGptScreen(
                             ) {
                                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                     val attachedFile = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
-                                    val ext = attachedFile?.extension?.lowercase(Locale.US).orEmpty()
-                                    val isAudio = attachedFile != null && ext in setOf("m4a", "mp3", "wav", "ogg", "aac", "flac")
-                                    val isImage = attachedFile != null && ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
-                                    if (attachedFile != null && isAudio) {
+                                    val attLabel = msg.attachmentLabel ?: attachedFile?.name.orEmpty()
+                                    val mediaKind = if (attachedFile != null) {
+                                        detectChatAttachmentKind(attachedFile, attLabel, null)
+                                    } else {
+                                        "file"
+                                    }
+                                    if (attachedFile != null && mediaKind == "audio") {
+                                        val audioKey = "cgpt:${msg.id}"
                                         InlineAudioPlayer(
-                                            playbackKey = "cgpt:${msg.id}",
+                                            playbackKey = audioKey,
                                             audioFile = attachedFile,
-                                            displayName = msg.attachmentLabel ?: attachedFile.name,
-                                            sizeLabel = "${(attachedFile.length() / 1024L).coerceAtLeast(1L)} KB",
+                                            displayName = attLabel,
+                                            sizeLabel = formatAttachmentSizeLabel(attachedFile),
+                                            onOpen = { previewChatAudioFile = Triple(audioKey, attLabel, attachedFile) },
                                         )
                                         if (msg.text.isNotBlank()) Spacer(Modifier.height(6.dp))
-                                    } else if (attachedFile != null && isImage) {
+                                    } else if (attachedFile != null && mediaKind == "image") {
                                         var thumbBmp by remember(attachedFile.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
                                         LaunchedEffect(attachedFile.absolutePath) {
                                             thumbBmp = withContext(Dispatchers.IO) {
@@ -3379,6 +3493,17 @@ internal fun ChatGptScreen(
                                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                                             }
                                         }
+                                        if (msg.text.isNotBlank()) Spacer(Modifier.height(8.dp))
+                                    } else if (attachedFile != null && mediaKind == "video") {
+                                        ChatVideoThumbnailCard(
+                                            videoFile = attachedFile,
+                                            displayName = attLabel,
+                                            sizeLabel = formatAttachmentSizeLabel(attachedFile),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(172.dp),
+                                            onClick = { previewChatVideoFile = attLabel to attachedFile },
+                                        )
                                         if (msg.text.isNotBlank()) Spacer(Modifier.height(8.dp))
                                     } else {
                                         msg.attachmentLabel?.let { lbl ->
@@ -3828,25 +3953,32 @@ internal fun ChatGptScreen(
         }
 
         pendingAttachmentLabel?.let { label ->
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(shape = RoundedCornerShape(10.dp), color = surfaceColor) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("📎 $label", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        IconButton(onClick = {
-                            pendingAttachmentLabel = null
-                            pendingAttachmentMime = null
-                            pendingAudioFile = null
-                        }, modifier = Modifier.size(20.dp)) {
-                            Icon(Icons.Default.Close, null, Modifier.size(14.dp))
-                        }
-                    }
+            val currentFile = pendingAudioFile?.takeIf { it.isFile }
+            val pendingKind = detectChatAttachmentKind(currentFile, label, pendingAttachmentMime)
+            val clearPendingAttachment: () -> Unit = {
+                if (pendingKind == "audio") {
+                    InlineAudioPlaybackManager.release()
                 }
+                pendingAttachmentLabel = null
+                pendingAttachmentMime = null
+                pendingAudioFile = null
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                PendingAttachmentPreviewCard(
+                    kind = pendingKind,
+                    file = currentFile,
+                    label = label,
+                    surfaceColor = surfaceColor,
+                    accentColor = chatGptBlue,
+                    onPreviewImage = { f -> previewChatImageFile = f },
+                    onPreviewVideo = { f -> previewChatVideoFile = label to f },
+                    onPreviewAudio = { key, f -> previewChatAudioFile = Triple(key, label, f) },
+                    onRemove = clearPendingAttachment,
+                )
             }
         }
 
@@ -4676,6 +4808,346 @@ internal fun ChatGptScreen(
                                 Text("MH", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun detectChatAttachmentKind(file: File?, label: String, mime: String?): String {
+    val cleanMime = mime.orEmpty().lowercase(Locale.US)
+    val checkName = label.ifBlank { file?.name.orEmpty() }
+    val ext = file?.extension?.lowercase(Locale.US).orEmpty()
+    return when {
+        cleanMime.startsWith("audio/") ||
+            ext in setOf("m4a", "mp3", "wav", "ogg", "aac", "flac") ||
+            VoiceNoteTranscriber.isAudioMeta(checkName, cleanMime) -> "audio"
+        cleanMime.startsWith("image/") ||
+            ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif") ||
+            VoiceNoteTranscriber.isImageMeta(checkName, cleanMime) -> "image"
+        cleanMime.startsWith("video/") ||
+            ext in setOf("mp4", "mov", "webm", "mkv", "3gp", "avi", "m4v") ||
+            VoiceNoteTranscriber.isVideoMeta(checkName, cleanMime) -> "video"
+        else -> "file"
+    }
+}
+
+private fun formatAttachmentSizeLabel(file: File): String {
+    val bytes = file.length()
+    return if (bytes >= 1024L * 1024L) {
+        String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+    } else {
+        "${(bytes / 1024L).coerceAtLeast(1L)} KB"
+    }
+}
+
+private fun formatVideoDurationLabel(ms: Long): String {
+    if (ms <= 0L) return ""
+    val totalSec = (ms / 1000L).coerceAtLeast(1L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}
+
+@Composable
+private fun ChatVideoThumbnailCard(
+    videoFile: File,
+    displayName: String,
+    sizeLabel: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var thumbState by remember(videoFile.absolutePath, videoFile.length()) {
+        mutableStateOf<Pair<ImageBitmap?, Long>>(null to 0L)
+    }
+    LaunchedEffect(videoFile.absolutePath, videoFile.length()) {
+        thumbState = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(videoFile.absolutePath)
+                    val durationMs = retriever
+                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                    val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.frameAtTime
+                    frame?.asImageBitmap() to durationMs
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrDefault(null to 0L)
+        }
+    }
+    val (frameBmp, durationMs) = thumbState
+    val durationText = formatVideoDurationLabel(durationMs)
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (frameBmp != null) {
+            Image(
+                bitmap = frameBmp,
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.24f)),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.Videocam,
+                contentDescription = displayName,
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.size(30.dp),
+            )
+        }
+        Surface(
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.62f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Play $displayName",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        if (durationText.isNotEmpty() || sizeLabel.isNotBlank()) {
+            val badge = listOfNotNull(
+                durationText.takeIf(String::isNotEmpty),
+                sizeLabel.takeIf(String::isNotBlank),
+            ).joinToString(" · ")
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Black.copy(alpha = 0.66f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp),
+            ) {
+                Text(
+                    text = badge,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAttachmentPreviewCard(
+    kind: String,
+    file: File?,
+    label: String,
+    surfaceColor: Color,
+    accentColor: Color,
+    onPreviewImage: (File) -> Unit,
+    onPreviewVideo: (File) -> Unit,
+    onPreviewAudio: (String, File) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val sizeLabel = file?.let { formatAttachmentSizeLabel(it) }.orEmpty()
+
+    when {
+        kind == "audio" && file != null -> {
+            val playKey = "cgpt_pending:${file.absolutePath}"
+            InlineAudioPlayer(
+                playbackKey = playKey,
+                audioFile = file,
+                displayName = label,
+                sizeLabel = sizeLabel,
+                onOpen = { onPreviewAudio(playKey, file) },
+                onRemove = onRemove,
+            )
+        }
+        kind == "image" && file != null -> {
+            var thumbBmp by remember(file.absolutePath, file.length()) { mutableStateOf<ImageBitmap?>(null) }
+            LaunchedEffect(file.absolutePath, file.length()) {
+                thumbBmp = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, bounds)
+                        var sample = 1
+                        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                        while (maxDim / sample > 360) sample *= 2
+                        BitmapFactory.decodeFile(
+                            file.absolutePath,
+                            BitmapFactory.Options().apply { inSampleSize = sample },
+                        )?.asImageBitmap()
+                    }.getOrNull()
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = surfaceColor,
+                border = BorderStroke(0.7.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onPreviewImage(file) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.onSurface.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val bmp = thumbBmp
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = label,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = label,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = listOfNotNull(sizeLabel.takeIf(String::isNotBlank), "Tap to preview").joinToString(" · "),
+                            fontSize = 11.sp,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onRemove, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Remove attachment",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+        kind == "video" && file != null -> {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = surfaceColor,
+                border = BorderStroke(0.7.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onPreviewVideo(file) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ChatVideoThumbnailCard(
+                        videoFile = file,
+                        displayName = label,
+                        sizeLabel = "",
+                        modifier = Modifier.size(width = 86.dp, height = 58.dp),
+                        onClick = { onPreviewVideo(file) },
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = label,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = listOfNotNull(sizeLabel.takeIf(String::isNotBlank), "Tap to play video").joinToString(" · "),
+                            fontSize = 11.sp,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onRemove, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Remove attachment",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+        else -> {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = surfaceColor,
+                border = BorderStroke(0.7.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = accentColor.copy(alpha = 0.14f),
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.AttachFile, null, tint = accentColor, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = label,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (sizeLabel.isNotBlank()) {
+                            Text(
+                                text = sizeLabel,
+                                fontSize = 11.sp,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onRemove, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Remove attachment",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }
