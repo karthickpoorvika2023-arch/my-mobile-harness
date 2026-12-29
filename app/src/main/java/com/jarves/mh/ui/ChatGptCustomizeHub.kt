@@ -2,10 +2,13 @@ package com.jarves.mh.ui
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -52,12 +55,18 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SentimentSatisfied
@@ -85,10 +94,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -1375,24 +1387,66 @@ fun ChatGptPluginsDialog(
     }
 }
 
+private val pluginIconCache = LruCache<String, ImageBitmap>(110)
+
+@Composable
+private fun rememberPluginBrandBitmap(pluginId: String): ImageBitmap? {
+    val context = LocalContext.current
+    return remember(pluginId) {
+        pluginIconCache.get(pluginId) ?: runCatching {
+            context.assets.open("plugin_icons/$pluginId.png").use { input ->
+                BitmapFactory.decodeStream(input)?.asImageBitmap()
+            }
+        }.getOrNull()?.also { bmp ->
+            pluginIconCache.put(pluginId, bmp)
+        }
+    }
+}
+
 @Composable
 private fun PluginMonogramBadge(
     plugin: ChatPluginSpec,
     sizeDp: Int,
     modifier: Modifier = Modifier,
 ) {
+    val brandBitmap = rememberPluginBrandBitmap(plugin.id)
+    val cornerRadius = (sizeDp * 0.24f).dp
+    if (brandBitmap != null) {
+        Surface(
+            shape = RoundedCornerShape(cornerRadius),
+            color = Color.White,
+            border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.08f)),
+            modifier = modifier.size(sizeDp.dp),
+        ) {
+            Image(
+                bitmap = brandBitmap,
+                contentDescription = plugin.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
+    }
+    val builtInIcon = when (plugin.id) {
+        "web_search" -> Icons.Outlined.Language
+        "image_studio" -> Icons.Outlined.Image
+        "voice_assistant" -> Icons.Outlined.Mic
+        "code_runner" -> Icons.Outlined.Code
+        "drive_sync" -> Icons.Outlined.Cloud
+        "notes_bridge" -> Icons.Outlined.Description
+        else -> Icons.Outlined.Extension
+    }
     Surface(
-        shape = RoundedCornerShape((sizeDp * 0.28f).dp),
+        shape = RoundedCornerShape(cornerRadius),
         color = plugin.accentColor,
         modifier = modifier.size(sizeDp.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = plugin.badgeText,
-                fontSize = if (plugin.badgeText.length >= 2) 11.sp else 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (plugin.accentColor.luminance() > 0.55f) Color(0xFF111827) else Color.White,
-                maxLines = 1,
+            Icon(
+                imageVector = builtInIcon,
+                contentDescription = plugin.name,
+                tint = if (plugin.accentColor.luminance() > 0.55f) Color(0xFF111827) else Color.White,
+                modifier = Modifier.size((sizeDp * 0.56f).dp),
             )
         }
     }
