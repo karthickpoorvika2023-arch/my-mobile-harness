@@ -108,9 +108,12 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
@@ -118,8 +121,10 @@ import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -995,8 +1000,14 @@ internal fun ChatGptScreen(
     }
 
     var showMenuDialog by remember { mutableStateOf(false) }
+    val customizeStore = remember(context) { ChatGptCustomizeStore(context) }
     var showImagesHub by remember { mutableStateOf(false) }
     var showLibraryHub by remember { mutableStateOf(false) }
+    var showCustomizeHub by remember { mutableStateOf(false) }
+    var showRemoteHub by remember { mutableStateOf(false) }
+    var showScheduledHub by remember { mutableStateOf(false) }
+    var showPluginsHub by remember { mutableStateOf(false) }
+    var drawerExploreExpanded by remember { mutableStateOf(false) }
     var previewChatImageFile by remember { mutableStateOf<File?>(null) }
     var promptEditTarget by remember { mutableStateOf<Triple<StandaloneMessage, String, String>?>(null) }
     val hapticFeedback = LocalHapticFeedback.current
@@ -1377,7 +1388,7 @@ internal fun ChatGptScreen(
         val runtimePrompt = if (!hiddenPromptText.isNullOrBlank()) {
             "[FAST_IMAGE_GEN]\n$baseRuntimePrompt"
         } else {
-            baseRuntimePrompt
+            customizeStore.buildContextPrefix() + baseRuntimePrompt
         }
 
         val assistantMsgId = UUID.randomUUID().toString()
@@ -2003,6 +2014,37 @@ internal fun ChatGptScreen(
                 pendingAttachmentMime = mime
                 Toast.makeText(context, "Added to chat", Toast.LENGTH_SHORT).show()
             },
+        )
+    }
+    if (showCustomizeHub) {
+        ChatGptCustomizeDialog(
+            store = customizeStore,
+            onDismiss = { showCustomizeHub = false },
+        )
+    }
+    if (showRemoteHub) {
+        ChatGptRemoteDialog(
+            store = customizeStore,
+            onDismiss = { showRemoteHub = false },
+        )
+    }
+    if (showScheduledHub) {
+        ChatGptScheduledDialog(
+            store = customizeStore,
+            onRunPromptNow = { taskPrompt -> sendMessage(overrideText = taskPrompt) },
+            onDismiss = { showScheduledHub = false },
+        )
+    }
+    if (showPluginsHub) {
+        var enabledPlugins by remember { mutableStateOf(customizeStore.loadEnabledPluginIds()) }
+        ChatGptPluginsDialog(
+            enabledIds = enabledPlugins,
+            onToggle = { id ->
+                val next = if (id in enabledPlugins) enabledPlugins - id else enabledPlugins + id
+                enabledPlugins = next
+                customizeStore.saveEnabledPluginIds(next)
+            },
+            onDismiss = { showPluginsHub = false },
         )
     }
 
@@ -4121,6 +4163,15 @@ internal fun ChatGptScreen(
                         },
                     )
                     DrawerNavItem(
+                        icon = Icons.Outlined.Tune,
+                        label = "Customize",
+                        selected = showCustomizeHub,
+                        onClick = {
+                            showMenuDialog = false
+                            showCustomizeHub = true
+                        },
+                    )
+                    DrawerNavItem(
                         icon = Icons.Outlined.Folder,
                         label = "Projects",
                         selected = drawerSection == "projects",
@@ -4192,6 +4243,43 @@ internal fun ChatGptScreen(
                                 }
                             }
                         }
+                    }
+
+                    DrawerNavItem(
+                        icon = Icons.Outlined.DesktopWindows,
+                        label = "Remote",
+                        selected = showRemoteHub,
+                        onClick = {
+                            showMenuDialog = false
+                            showRemoteHub = true
+                        },
+                    )
+                    if (!drawerExploreExpanded) {
+                        DrawerNavItem(
+                            icon = Icons.Outlined.GridView,
+                            label = "Explore",
+                            selected = false,
+                            onClick = { drawerExploreExpanded = true },
+                        )
+                    } else {
+                        DrawerNavItem(
+                            icon = Icons.Outlined.Schedule,
+                            label = "Scheduled",
+                            selected = showScheduledHub,
+                            onClick = {
+                                showMenuDialog = false
+                                showScheduledHub = true
+                            },
+                        )
+                        DrawerNavItem(
+                            icon = Icons.Outlined.Extension,
+                            label = "Plugins",
+                            selected = showPluginsHub,
+                            onClick = {
+                                showMenuDialog = false
+                                showPluginsHub = true
+                            },
+                        )
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
