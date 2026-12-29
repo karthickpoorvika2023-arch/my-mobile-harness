@@ -61,8 +61,10 @@ import androidx.compose.ui.window.DialogProperties
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
@@ -93,6 +95,45 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 val LocalActiveProject = compositionLocalOf<Project?> { null }
+val LocalMarkdownImageDeleter = compositionLocalOf<((String) -> Unit)?> { null }
+
+internal fun removeMarkdownImageReference(markdown: String, targetSource: String): String {
+    val cleanTarget = targetSource.trim().removePrefix("<").removeSuffix(">")
+    val targetLeaf = cleanTarget.substringBefore('?').substringBefore('#').substringAfterLast('/').trim()
+    fun matchesTarget(candidateRaw: String): Boolean {
+        val candidate = candidateRaw.trim().removePrefix("<").removeSuffix(">")
+        if (candidate.equals(cleanTarget, ignoreCase = true)) return true
+        if (targetLeaf.isNotBlank()) {
+            val candPath = candidate.substringBefore('?').substringBefore('#')
+            val candLeaf = candPath.substringAfterLast('/')
+            if (candLeaf.equals(targetLeaf, ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    var result = markdown
+    result = MARKDOWN_IMAGE_REGEX.replace(result) { m ->
+        if (matchesTarget(m.groupValues[2])) "" else m.value
+    }
+    result = MARKDOWN_IMAGE_LINK_REGEX.replace(result) { m ->
+        if (matchesTarget(m.groupValues[2])) "" else m.value
+    }
+    result = result.lines().mapNotNull { line ->
+        val trimmed = line.trim().removeSurrounding("`")
+        if (trimmed.isNotEmpty() && matchesTarget(trimmed)) {
+            null
+        } else {
+            var updatedLine = line
+            if (targetLeaf.isNotBlank()) {
+                updatedLine = BARE_IMAGE_FILENAME_REGEX.replace(updatedLine) { m ->
+                    if (matchesTarget(m.groupValues[1])) "" else m.value
+                }
+            }
+            updatedLine.trimEnd()
+        }
+    }.joinToString("\n")
+    return result.replace(Regex("\n{3,}"), "\n\n").trim()
+}
 
 private val MARKDOWN_IMAGE_REGEX = Regex("""!\[([^\]]*)]\(([^)]+)\)""")
 private val MARKDOWN_IMAGE_LINK_REGEX = Regex("""(?<!\!)\[([^\]]*)]\(([^)]+)\)""")
@@ -191,6 +232,13 @@ private fun resolveMarkdownImageFile(context: Context, project: Project?, rawSou
     }
     if (pathPart.isBlank()) return null
 
+    val leaf = pathPart.substringBefore('?').substringBefore('#').substringAfterLast('/').trim()
+    val runtimeRoot = File(context.filesDir, "runtime/ubuntu")
+    val agyAccountsDir = File(context.filesDir, "runtime/agy-accounts")
+    val agyProfileDirs = runCatching {
+        agyAccountsDir.listFiles()?.filter { it.isDirectory }.orEmpty()
+    }.getOrDefault(emptyList())
+
     val candidates = buildList {
         if (pathPart.startsWith("/")) add(File(pathPart))
         if (project != null) {
@@ -198,14 +246,17 @@ private fun resolveMarkdownImageFile(context: Context, project: Project?, rawSou
             val root = if (project.rootPath.isBlank()) base else File(base, project.rootPath)
             add(File(root, pathPart.removePrefix("/")))
             add(File(base, pathPart.removePrefix("/")))
-            val leaf = pathPart.substringAfterLast('/').trim()
             if (leaf.isNotBlank()) {
                 add(File(root, leaf))
                 add(File(base, leaf))
                 add(File(root, "images/$leaf"))
                 add(File(root, "attachments/$leaf"))
+                add(File(root, "generated/$leaf"))
+                add(File(root, "library/$leaf"))
                 add(File(base, "images/$leaf"))
                 add(File(base, "attachments/$leaf"))
+                add(File(base, "generated/$leaf"))
+                add(File(base, "library/$leaf"))
             }
             val guestPrefix = "/workspace/${project.slug}/"
             if (pathPart.startsWith(guestPrefix)) {
@@ -220,16 +271,62 @@ private fun resolveMarkdownImageFile(context: Context, project: Project?, rawSou
                 }
             }
         }
+        // PRoot Linux guest paths (e.g. /root/.gemini/antigravity-cli/brain/<id>/<file>.jpg)
+        if (pathPart.startsWith("/root/") || pathPart.startsWith("/home/") || pathPart.startsWith("/tmp/")) {
+            add(File(runtimeRoot, pathPart.removePrefix("/")))
+        }
+        val agyGuestPrefix = "/root/.gemini/antigravity-cli/"
+        if (pathPart.startsWith(agyGuestPrefix)) {
+            val rel = pathPart.removePrefix(agyGuestPrefix)
+            add(File(runtimeRoot, "root/.gemini/antigravity-cli/$rel"))
+            agyProfileDirs.forEach { acctDir ->
+                add(File(acctDir, "antigravity-cli/$rel"))
+            }
+        }
     }
-    return candidates.firstOrNull { candidate ->
-        runCatching {
-            val canonical = candidate.canonicalFile
-            canonical.isFile && (
-                canonical.toPath().startsWith(context.filesDir.canonicalFile.toPath()) ||
-                    canonical.toPath().startsWith(context.cacheDir.canonicalFile.toPath())
+
+    val filesRootPath = runCatching { context.filesDir.canonicalFile.toPath() }.getOrNull()
+    val cacheRootPath = runCatching { context.cacheDir.canonicalFile.toPath() }.getOrNull()
+    fun isAllowedFile(candidate: File): File? = runCatching {
+        val canonical = candidate.canonicalFile
+        val path = canonical.toPath()
+        if (canonical.isFile && (
+                (filesRootPath != null && path.startsWith(filesRootPath)) ||
+                    (cacheRootPath != null && path.startsWith(cacheRootPath))
                 )
-        }.getOrDefault(false)
-    }?.canonicalFile
+        ) canonical else null
+    }.getOrNull()
+
+    candidates.firstNotNullOfOrNull(::isAllowedFile)?.let { return it }
+
+    // Fallback: bounded search by filename inside Antigravity brain artifact dirs and standalone-chat dirs.
+    if (leaf.isNotBlank() && leaf.substringAfterLast('.', "").lowercase() in INLINE_IMAGE_EXTENSIONS) {
+        val searchRoots = buildList {
+            if (project != null) {
+                val base = File(context.filesDir, "workspaces/${project.id}")
+                add(File(base, "attachments"))
+                add(File(base, "images"))
+                add(File(base, "generated"))
+                add(File(base, "library"))
+            }
+            add(File(runtimeRoot, "root/.gemini/antigravity-cli/brain"))
+            agyProfileDirs.forEach { acctDir ->
+                add(File(acctDir, "antigravity-cli/brain"))
+            }
+        }
+        for (dir in searchRoots) {
+            if (!dir.isDirectory) continue
+            val match = runCatching {
+                dir.walkTopDown()
+                    .maxDepth(3)
+                    .firstOrNull { it.isFile && it.name.equals(leaf, ignoreCase = true) }
+            }.getOrNull()
+            if (match != null) {
+                isAllowedFile(match)?.let { return it }
+            }
+        }
+    }
+    return null
 }
 
 private fun loadMarkdownImageBitmap(context: Context, project: Project?, rawSource: String): ImageBitmap? {
@@ -280,9 +377,11 @@ private fun InlineMarkdownImageBlock(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val onDeleteImage = LocalMarkdownImageDeleter.current
     var fullScreen by rememberSaveable(source) { mutableStateOf(false) }
     var showRedactEditor by rememberSaveable(source) { mutableStateOf(false) }
     var saveMenuOpen by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val bitmapState = produceState<Pair<Boolean, ImageBitmap?>>(
         initialValue = false to null,
         key1 = project?.id,
@@ -411,8 +510,42 @@ private fun InlineMarkdownImageBlock(
                             )
                         }
                     }
+                    if (onDeleteImage != null) {
+                        IconButton(
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                 }
             }
+        }
+        if (confirmDelete && onDeleteImage != null) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                title = { Text("Delete this image?") },
+                text = { Text("Only \"$label\" will be removed. Other images and messages in this chat stay untouched.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        onDeleteImage(source)
+                    }) {
+                        Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
         }
         if (showRedactEditor) {
             ImageRedactEditorDialog(
@@ -460,6 +593,58 @@ private fun InlineMarkdownImageBlock(
             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
             Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Image unavailable: $label",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onDeleteImage != null) {
+                IconButton(
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = stringResource(R.string.action_delete),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+        if (confirmDelete && onDeleteImage != null) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                title = { Text("Delete this image?") },
+                text = { Text("Only \"$label\" will be removed from this message.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        onDeleteImage(source)
+                    }) {
+                        Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -473,7 +658,8 @@ private fun looksLikeStandaloneImageSource(line: String): Boolean {
             trimmed.startsWith("https://", ignoreCase = true) ||
             trimmed.startsWith("file://", ignoreCase = true) ||
             trimmed.startsWith("/") ||
-            trimmed.contains('/')
+            trimmed.contains('/') ||
+            BARE_IMAGE_FILENAME_REGEX.matches(trimmed)
         )
 }
 
@@ -933,6 +1119,28 @@ private fun parseMarkdown(raw: String): List<MarkdownBlock> {
                 val before = trimmed.substring(cursor, match.range.first).trim()
                 if (before.isNotEmpty()) blocks.add(MarkdownBlock.Paragraph(before))
                 blocks.add(MarkdownBlock.Image(match.groupValues[1].trim(), match.groupValues[2].trim()))
+                cursor = match.range.last + 1
+            }
+            val after = trimmed.substring(cursor).trim()
+            if (after.isNotEmpty()) blocks.add(MarkdownBlock.Paragraph(after))
+            continue
+        }
+
+        // Markdown image links: [label](image_path_or_url) -> render directly as image preview card
+        val mdImgLinkMatches = MARKDOWN_IMAGE_LINK_REGEX.findAll(trimmed).filter { match ->
+            val target = match.groupValues[2].trim().removePrefix("<").removeSuffix(">")
+            val ext = target.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+            ext in INLINE_IMAGE_EXTENSIONS
+        }.toList()
+        if (mdImgLinkMatches.isNotEmpty()) {
+            flushParagraph()
+            var cursor = 0
+            mdImgLinkMatches.forEach { match ->
+                val before = trimmed.substring(cursor, match.range.first).trim()
+                if (before.isNotEmpty()) blocks.add(MarkdownBlock.Paragraph(before))
+                val label = match.groupValues[1].trim()
+                val target = match.groupValues[2].trim().removePrefix("<").removeSuffix(">")
+                blocks.add(MarkdownBlock.Image(label.ifBlank { target.substringAfterLast('/') }, target))
                 cursor = match.range.last + 1
             }
             val after = trimmed.substring(cursor).trim()
