@@ -1,6 +1,8 @@
 package com.jarves.mh.ui
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.widget.Toast
@@ -26,25 +28,42 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
+internal data class ReadAloudEntry(
+    val messageId: String,
+    val text: String,
+)
+
 /**
  * Offline bilingual (Tamil + English) Read Aloud controller using Android TextToSpeech.
- * Reads the full cleaned message aloud and finishes with a concise short recap.
+ * Reads the full cleaned message aloud, finishes with a concise short recap,
+ * and automatically advances through queued messages one by one.
  */
 internal object MessageReadAloudController {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var initialized = false
     private var pendingSpeak: (() -> Unit)? = null
+    private var activeQueue: List<ReadAloudEntry> = emptyList()
+    private var activeQueueIndex: Int = 0
+    private var lastAppContext: Context? = null
 
     var speakingMessageId by mutableStateOf<String?>(null)
         private set
 
     fun stop() {
         pendingSpeak = null
+        activeQueue = emptyList()
+        activeQueueIndex = 0
         runCatching { tts?.stop() }
         speakingMessageId = null
     }
 
-    fun toggle(context: Context, messageId: String, rawText: String) {
+    fun toggle(
+        context: Context,
+        messageId: String,
+        rawText: String,
+        queueAfter: List<ReadAloudEntry> = emptyList(),
+    ) {
         if (speakingMessageId == messageId) {
             stop()
             return
@@ -55,6 +74,12 @@ internal object MessageReadAloudController {
             return
         }
         val appContext = context.applicationContext
+        lastAppContext = appContext
+        activeQueue = listOf(ReadAloudEntry(messageId, rawText)) + queueAfter.filter {
+            it.messageId != messageId && cleanForSpeech(it.text).isNotBlank()
+        }
+        activeQueueIndex = 0
+
         val startAction: () -> Unit = {
             val engine = tts
             if (engine != null && initialized) {
@@ -71,17 +96,17 @@ internal object MessageReadAloudController {
                         object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) = Unit
                             override fun onDone(utteranceId: String?) {
-                                // Only clear when the final utterance finishes
+                                // Only advance when the final utterance of the current message finishes
                                 if (utteranceId?.endsWith("_end") == true) {
-                                    speakingMessageId = null
+                                    mainHandler.post { advanceQueue() }
                                 }
                             }
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
-                                speakingMessageId = null
+                                mainHandler.post { stop() }
                             }
                             override fun onError(utteranceId: String?, errorCode: Int) {
-                                speakingMessageId = null
+                                mainHandler.post { stop() }
                             }
                         },
                     )
@@ -91,7 +116,7 @@ internal object MessageReadAloudController {
                 } else {
                     initialized = false
                     pendingSpeak = null
-                    speakingMessageId = null
+                    stop()
                     runCatching {
                         Toast.makeText(appContext, "Voice engine unavailable", Toast.LENGTH_SHORT).show()
                     }
@@ -103,6 +128,25 @@ internal object MessageReadAloudController {
         } else {
             startAction()
         }
+    }
+
+    private fun advanceQueue() {
+        val nextIndex = activeQueueIndex + 1
+        val engine = tts
+        val ctx = lastAppContext
+        if (engine != null && ctx != null && nextIndex < activeQueue.size) {
+            activeQueueIndex = nextIndex
+            val next = activeQueue[nextIndex]
+            val nextClean = cleanForSpeech(next.text)
+            if (nextClean.isNotBlank()) {
+                engine.playSilentUtterance(700L, TextToSpeech.QUEUE_ADD, "${next.messageId}_nextgap")
+                speakWithSummary(ctx, engine, next.messageId, nextClean)
+                return
+            }
+        }
+        activeQueue = emptyList()
+        activeQueueIndex = 0
+        speakingMessageId = null
     }
 
     private fun speakWithSummary(
@@ -204,6 +248,7 @@ internal fun MessageReadAloudButton(
     messageId: String,
     text: String,
     modifier: Modifier = Modifier,
+    queueAfter: List<ReadAloudEntry> = emptyList(),
 ) {
     val context = LocalContext.current
     val isSpeaking = MessageReadAloudController.speakingMessageId == messageId
@@ -212,23 +257,23 @@ internal fun MessageReadAloudButton(
         color = if (isSpeaking) {
             MaterialTheme.colorScheme.primary
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+            Color.Black.copy(alpha = 0.34f)
         },
-        border = if (isSpeaking) {
-            null
-        } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
-        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isSpeaking) Color.White.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.35f),
+        ),
+        shadowElevation = 2.dp,
         modifier = modifier
-            .size(30.dp)
-            .clickable { MessageReadAloudController.toggle(context, messageId, text) },
+            .size(34.dp)
+            .clickable { MessageReadAloudController.toggle(context, messageId, text, queueAfter) },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = if (isSpeaking) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
                 contentDescription = if (isSpeaking) "Stop reading" else "Read aloud",
-                tint = if (isSpeaking) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
             )
         }
     }

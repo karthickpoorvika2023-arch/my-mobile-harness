@@ -617,6 +617,27 @@ private object StandaloneChatBgRunner {
         }
     }
 
+    fun removeMessage(chatId: String, messageId: String) {
+        if (runningChatId == chatId) {
+            snapshotMessages.removeAll { it.id == messageId }
+        }
+        if (lastCompletedChatId == chatId) {
+            lastCompletedMessages = lastCompletedMessages.filterNot { it.id == messageId }
+        }
+    }
+
+    fun replaceMessageText(chatId: String, messageId: String, newText: String) {
+        if (runningChatId == chatId) {
+            val idx = snapshotMessages.indexOfFirst { it.id == messageId }
+            if (idx >= 0) snapshotMessages[idx] = snapshotMessages[idx].copy(text = newText)
+        }
+        if (lastCompletedChatId == chatId) {
+            lastCompletedMessages = lastCompletedMessages.map {
+                if (it.id == messageId) it.copy(text = newText) else it
+            }
+        }
+    }
+
     fun begin(
         appContext: Context,
         chatId: String,
@@ -930,6 +951,8 @@ internal fun ChatGptScreen(
     var showImagesHub by remember { mutableStateOf(false) }
     var showLibraryHub by remember { mutableStateOf(false) }
     var previewChatImageFile by remember { mutableStateOf<File?>(null) }
+    var pendingDeleteMessage by remember { mutableStateOf<StandaloneMessage?>(null) }
+    var confirmDeleteActiveChat by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showModelPickerPopup by remember { mutableStateOf(false) }
     var showNewProjectFolderDialog by remember { mutableStateOf(false) }
@@ -1839,6 +1862,64 @@ internal fun ChatGptScreen(
         )
     }
 
+    // Confirm deleting a single message without deleting the rest of the chat
+    pendingDeleteMessage?.let { targetMsg ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMessage = null },
+            icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Delete this message?") },
+            text = { Text("Only this single message will be removed. The rest of this chat will remain intact.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteMessage = null
+                        messages.removeAll { it.id == targetMsg.id }
+                        StandaloneChatBgRunner.removeMessage(activeChatId, targetMsg.id)
+                        val existed = savedChats.any { it.id == activeChatId }
+                        persistCurrentChat(activeChatFolder, allowEmpty = existed)
+                        Toast.makeText(context, "Message deleted", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMessage = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    // Confirm deleting the entire active chat from the top menu
+    if (confirmDeleteActiveChat) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteActiveChat = false },
+            icon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Delete entire chat?") },
+            text = { Text("This will delete this whole conversation and cannot be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteActiveChat = false
+                        savedChats = savedChats.filterNot { it.id == activeChatId }
+                        store.saveChats(savedChats)
+                        store.removeLockPassword(activeChatId)
+                        startNewChat()
+                        Toast.makeText(context, "Chat deleted", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteActiveChat = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     // Fullscreen preview when tapping a photo thumbnail inside a chat message bubble
     previewChatImageFile?.let { imgFile ->
         var fullBmp by remember(imgFile.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
@@ -2700,11 +2781,7 @@ internal fun ChatGptScreen(
                             text = { Text("Delete", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.error) },
                             onClick = {
                                 showHeaderOptionsMenu = false
-                                savedChats = savedChats.filterNot { it.id == activeChatId }
-                                store.saveChats(savedChats)
-                                store.removeLockPassword(activeChatId)
-                                startNewChat()
-                                Toast.makeText(context, "Chat deleted", Toast.LENGTH_SHORT).show()
+                                confirmDeleteActiveChat = true
                             },
                         )
                     }
@@ -3148,6 +3225,23 @@ internal fun ChatGptScreen(
                             Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
                                 CompositionLocalProvider(
                                     LocalActiveProject provides standaloneProject,
+                                    LocalMarkdownImageDeleter provides { imageSource ->
+                                        val idx = messages.indexOfFirst { it.id == msg.id }
+                                        if (idx >= 0) {
+                                            val currentMsg = messages[idx]
+                                            val updatedText = removeMarkdownImageReference(currentMsg.text, imageSource)
+                                            if (updatedText.isBlank()) {
+                                                messages.removeAt(idx)
+                                                StandaloneChatBgRunner.removeMessage(activeChatId, currentMsg.id)
+                                            } else {
+                                                messages[idx] = currentMsg.copy(text = updatedText)
+                                                StandaloneChatBgRunner.replaceMessageText(activeChatId, currentMsg.id, updatedText)
+                                            }
+                                            val existed = savedChats.any { it.id == activeChatId }
+                                            persistCurrentChat(activeChatFolder, allowEmpty = existed)
+                                            Toast.makeText(context, "Image deleted", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
                                     LocalImageGenerativeEditHandler provides { req ->
                                         val editInstruction = buildString {
                                             appendLine("Edit the attached image inside ONLY the white masked region of the mask image (keep all black areas unchanged).")
@@ -3212,9 +3306,18 @@ internal fun ChatGptScreen(
                                             )
                                         }
                                         if (msg.text.isNotBlank()) {
+                                            val queueAfter = remember(messages.size, msg.id) {
+                                                val idx = messages.indexOfFirst { it.id == msg.id }
+                                                if (idx < 0) emptyList()
+                                                else messages
+                                                    .drop(idx + 1)
+                                                    .filter { !it.fromUser && it.text.isNotBlank() }
+                                                    .map { ReadAloudEntry("cgpt:${it.id}", it.text) }
+                                            }
                                             MessageReadAloudButton(
                                                 messageId = "cgpt:${msg.id}",
                                                 text = msg.text,
+                                                queueAfter = queueAfter,
                                                 modifier = Modifier.padding(top = 2.dp),
                                             )
                                         }
@@ -3309,15 +3412,7 @@ internal fun ChatGptScreen(
                                 Icon(Icons.Default.Share, "Share", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(
-                                onClick = {
-                                    messages.removeAll { it.id == msg.id }
-                                    if (messages.isEmpty()) {
-                                        savedChats = savedChats.filterNot { it.id == activeChatId }
-                                        store.saveChats(savedChats)
-                                    } else {
-                                        persistCurrentChat(activeChatFolder)
-                                    }
-                                },
+                                onClick = { pendingDeleteMessage = msg },
                                 modifier = Modifier.size(28.dp),
                             ) {
                                 Icon(Icons.Default.Delete, "Delete", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -8127,6 +8127,12 @@ private fun ChatTab(
                             message = message,
                             project = project,
                             readOnly = readOnly,
+                            readAloudQueueAfter = remember(filteredMessages, idx) {
+                                filteredMessages
+                                    .drop(idx + 1)
+                                    .filter { !it.fromUser && it.text.isNotBlank() }
+                                    .map { ReadAloudEntry("proj:${it.id}", it.text) }
+                            },
                             onRunInTerminal = onRunInTerminal,
                             onOpenAttachment = { attachment ->
                                 when {
@@ -9592,6 +9598,7 @@ private fun MessageBubble(
     message: ChatMessage,
     project: Project? = null,
     readOnly: Boolean = false,
+    readAloudQueueAfter: List<ReadAloudEntry> = emptyList(),
     onRunInTerminal: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
     onCopy: () -> Unit = {},
@@ -9616,11 +9623,20 @@ private fun MessageBubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.fromUser) Alignment.End else Alignment.Start,
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (message.fromUser) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.Top,
+        ) {
         Surface(
             color = ageTint,
             contentColor = bubbleTextColor,
             shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth(if (message.fromUser) .82f else .92f),
+            modifier = if (message.fromUser) {
+                Modifier.fillMaxWidth(.82f)
+            } else {
+                Modifier.weight(1f)
+            },
         ) {
             Column(Modifier.padding(top = 12.dp)) {
                 if (displayedText.isNotBlank()) {
@@ -9637,24 +9653,15 @@ private fun MessageBubble(
                             )
                         }
                     } else {
-                        Row(
+                        SelectionContainer(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 10.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
                         ) {
-                            SelectionContainer(Modifier.weight(1f)) {
-                                MarkdownText(
-                                    markdown = displayedText,
-                                    color = bubbleTextColor,
-                                    onRunCode = onRunInTerminal,
-                                )
-                            }
-                            MessageReadAloudButton(
-                                messageId = "proj:${message.id}",
-                                text = displayedText,
-                                modifier = Modifier.padding(top = 2.dp),
+                            MarkdownText(
+                                markdown = displayedText,
+                                color = bubbleTextColor,
+                                onRunCode = onRunInTerminal,
                             )
                         }
                     }
@@ -9685,10 +9692,21 @@ private fun MessageBubble(
                 Spacer(Modifier.height(4.dp))
             }
         }
+        if (!message.fromUser && displayedText.isNotBlank()) {
+            Spacer(Modifier.width(6.dp))
+            MessageReadAloudButton(
+                messageId = "proj:${message.id}",
+                text = displayedText,
+                queueAfter = readAloudQueueAfter,
+                modifier = Modifier.padding(top = 6.dp, end = 2.dp),
+            )
+        }
+        }
         MessageActionRow(
             message = message,
             alignEnd = message.fromUser,
             readOnly = readOnly,
+            readAloudQueueAfter = readAloudQueueAfter,
             onCopy = onCopy,
             onEdit = onEdit,
             onReload = onReload,
@@ -9706,6 +9724,7 @@ private fun MessageActionRow(
     message: ChatMessage,
     alignEnd: Boolean,
     readOnly: Boolean,
+    readAloudQueueAfter: List<ReadAloudEntry> = emptyList(),
     onCopy: () -> Unit,
     onEdit: (() -> Unit)? = null,
     onReload: () -> Unit,
@@ -9860,6 +9879,14 @@ private fun MessageActionRow(
                     contentDescription = stringResource(R.string.action_delete),
                     modifier = Modifier.size(18.dp),
                     tint = if (!readOnly) muted else disabledTint,
+                )
+            }
+            if (!message.fromUser && message.text.isNotBlank()) {
+                MessageReadAloudButton(
+                    messageId = "proj:${message.id}",
+                    text = message.text,
+                    queueAfter = readAloudQueueAfter,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
             if (!alignEnd) {
