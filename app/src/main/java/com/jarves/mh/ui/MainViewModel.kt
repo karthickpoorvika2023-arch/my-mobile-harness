@@ -7327,6 +7327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prompt: String,
         chatGptModel: String,
         history: List<ChatMessage>,
+        standaloneChatId: String = "default",
         onUpdate: (delta: String?, status: String?, error: String?, done: Boolean) -> Unit,
     ) {
         val currentState = _state.value
@@ -7342,12 +7343,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             currentState.provider
         }
-        val conversationalPrompt = "Respond conversationally as a helpful assistant (no project editing needed unless asked). Reply in the user's language (Tamil or English).\n\n$prompt"
+        val isFastImageGen = prompt.contains("[FAST_IMAGE_GEN]")
+        val cleanedPrompt = prompt.replace("[FAST_IMAGE_GEN]", "").trim()
+        val conversationalPrompt = if (isFastImageGen) {
+            "Generate the requested styled image RIGHT NOW from the attached reference photo using your image-generator subagent/tool. Do NOT explore the workspace, do NOT write Python/Java/shell scripts, and do NOT run shell commands. Return the generated image path promptly with a very short caption in the user's language (Tamil or English).\n\n$cleanedPrompt"
+        } else {
+            "Respond conversationally as a helpful assistant (no project editing needed unless asked). Reply in the user's language (Tamil or English).\n\n$cleanedPrompt"
+        }
         val targetRuntime = agentRegistry.require(agent).runtime
+        val convKey = standaloneChatId.trim().ifBlank { "default" }
         viewModelScope.launch {
             when (agent) {
                 AgentKind.ANTIGRAVITY -> {
-                    val savedId = preferences.loadAgentConversation(AgentKind.ANTIGRAVITY, projectId, "default")
+                    val savedId = preferences.loadAgentConversation(AgentKind.ANTIGRAVITY, projectId, convKey)
                     antigravityRuntime.startSessionForChat(
                         sessionId = sessionId,
                         projectId = projectId,
@@ -7359,7 +7367,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         selectedSkill = null,
                         initialConversationId = savedId,
                         onConversationId = { id ->
-                            preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, projectId, "default", id)
+                            preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, projectId, convKey, id)
                         },
                     )
                 }

@@ -422,8 +422,11 @@ class AntigravityRuntimeBridge(
             pushForegroundProgress(run, R.string.rt_bridge_starting, "Antigravity")
             val installed = installer.installedRuntime()
             val workspace = checkpoints.ensureWorkspace(projectId)
-            checkpoints.createCheckpoint(projectId, workspace)
-            val before = checkpoints.snapshot(workspace)
+            val isStandaloneChat = projectId == "standalone-chat"
+            if (!isStandaloneChat) {
+                checkpoints.createCheckpoint(projectId, workspace)
+            }
+            val before = if (!isStandaloneChat) checkpoints.snapshot(workspace) else emptyMap()
             val guestWorkspace = "/workspace/$projectSlug"
             skillSession = AgentSkillSession.prepare(context, installed, com.jarves.mh.model.AgentKind.ANTIGRAVITY,
                 projectId, workspace, guestWorkspace, selectedSkill)
@@ -550,10 +553,12 @@ class AntigravityRuntimeBridge(
                     friendlyError(pending.toString().takeLast(1_000).ifBlank { "Antigravity exited with code $exit" })
                 }
             }
-            val paths = checkpoints.changedFiles(workspace, before)
-            checkpoints.saveChangedPaths(projectId, paths)
-            if (paths.isNotEmpty()) {
-                eventBus.emit(RuntimeEvent.FilesChanged(sessionId, checkpoints.buildChangeDetails(projectId, workspace, paths)))
+            if (!isStandaloneChat) {
+                val paths = checkpoints.changedFiles(workspace, before)
+                checkpoints.saveChangedPaths(projectId, paths)
+                if (paths.isNotEmpty()) {
+                    eventBus.emit(RuntimeEvent.FilesChanged(sessionId, checkpoints.buildChangeDetails(projectId, workspace, paths)))
+                }
             }
             emitCompleted(sessionId)
             activeRuns.remove(sessionId)

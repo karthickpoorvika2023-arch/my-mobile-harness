@@ -582,8 +582,9 @@ private object StandaloneChatBgRunner {
     var errorMessage by mutableStateOf<String?>(null)
     var revision by mutableStateOf(0)
 
+    var startedAtMillis by mutableStateOf(0L)
+        private set
     private var assistantMsgId: String? = null
-    private var startedAt: Long = 0L
     private var targetFolder: String = TEMPORARY_FOLDER
     private var isTemporary: Boolean = false
     private var lastPersistAt: Long = 0L
@@ -630,7 +631,7 @@ private object StandaloneChatBgRunner {
         errorChatId = null
         errorMessage = null
         assistantMsgId = assistantMessageId
-        startedAt = startMillis
+        startedAtMillis = startMillis
         targetFolder = cleanFolderDisplayName(folder)
         isTemporary = temporary
         lastPersistAt = 0L
@@ -685,7 +686,7 @@ private object StandaloneChatBgRunner {
                 errorMessage = error
             }
             if (done) {
-                val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(100L)
+                val elapsed = (System.currentTimeMillis() - startedAtMillis).coerceAtLeast(100L)
                 val idx = snapshotMessages.indexOfFirst { it.id == expectedAssistantMsgId }
                 if (idx >= 0) {
                     snapshotMessages[idx] = snapshotMessages[idx].copy(durationMillis = elapsed)
@@ -773,8 +774,9 @@ internal fun ChatGptScreen(
         prompt: String,
         chatGptModel: String,
         history: List<ChatMessage>,
+        standaloneChatId: String,
         onUpdate: (delta: String?, status: String?, error: String?, done: Boolean) -> Unit,
-    ) -> Unit = { _, _, _, _, cb -> cb(null, null, "Agent bridge unavailable", true) },
+    ) -> Unit = { _, _, _, _, _, cb -> cb(null, null, "Agent bridge unavailable", true) },
     onStopAgent: () -> Unit = {},
     pendingIncomingPrompt: String? = null,
     pendingIncomingFilePath: String? = null,
@@ -1245,7 +1247,7 @@ internal fun ChatGptScreen(
         } else {
             text
         }
-        val runtimePrompt = if (guestAttachFile == null) {
+        val baseRuntimePrompt = if (guestAttachFile == null) {
             effectiveText
         } else {
             val requestText = effectiveText.ifBlank { "Please listen to or inspect the attached file and respond directly to the user's request." }
@@ -1257,6 +1259,11 @@ internal fun ChatGptScreen(
                 appendLine("These files were explicitly attached by the user. Inspect them and respond directly to the user's voice message or request.")
                 appendLine("</attached_files>")
             }
+        }
+        val runtimePrompt = if (!hiddenPromptText.isNullOrBlank()) {
+            "[FAST_IMAGE_GEN]\n$baseRuntimePrompt"
+        } else {
+            baseRuntimePrompt
         }
 
         val assistantMsgId = UUID.randomUUID().toString()
@@ -1276,7 +1283,7 @@ internal fun ChatGptScreen(
             startMillis = startedAt,
         )
 
-        onSendWithAgent(standaloneAgent, runtimePrompt, selectedModel, historyForAgent) { delta, status, error, done ->
+        onSendWithAgent(standaloneAgent, runtimePrompt, selectedModel, historyForAgent, targetChatId) { delta, status, error, done ->
             StandaloneChatBgRunner.handleEvent(
                 appContext = appContext,
                 expectedChatId = targetChatId,
@@ -3290,6 +3297,19 @@ internal fun ChatGptScreen(
                 }
                 if (isSending) {
                     item(key = "cgpt-thinking") {
+                        var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(StandaloneChatBgRunner.startedAtMillis, isSending) {
+                            while (isSending) {
+                                nowTick = System.currentTimeMillis()
+                                delay(1000L)
+                            }
+                        }
+                        val elapsedSec = ((nowTick - StandaloneChatBgRunner.startedAtMillis) / 1000L).coerceAtLeast(0L)
+                        val elapsedLabel = if (elapsedSec >= 60L) {
+                            "${elapsedSec / 60L}m ${elapsedSec % 60L}s"
+                        } else {
+                            "${elapsedSec}s"
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3297,7 +3317,7 @@ internal fun ChatGptScreen(
                         ) {
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = chatGptBlue)
                             Text(
-                                liveStatus ?: "யோசிக்கிறேன்…",
+                                "${liveStatus ?: "யோசிக்கிறேன்…"} ($elapsedLabel)",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

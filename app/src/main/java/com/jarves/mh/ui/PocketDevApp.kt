@@ -2838,7 +2838,9 @@ private fun RootScreenHost(
                     getOpenAiApiKey = { viewModel.getSavedApiKey(ProviderKind.OPENAI) },
                     onSaveOpenAiApiKey = { key -> viewModel.addApiKey(ProviderKind.OPENAI, "OpenAI", key) },
                     onToggleTheme = viewModel::toggleTheme,
-                    onSendWithAgent = viewModel::startStandaloneAgentChat,
+                    onSendWithAgent = { agent, prompt, chatGptModel, history, chatId, onUpdate ->
+                        viewModel.startStandaloneAgentChat(agent, prompt, chatGptModel, history, chatId, onUpdate)
+                    },
                     onStopAgent = viewModel::stopStandaloneAgentChat,
                     pendingIncomingPrompt = state.pendingChatGptSharePrompt,
                     pendingIncomingFilePath = state.pendingChatGptShareFilePath,

@@ -609,16 +609,49 @@ internal fun ChatGptImagesHubDialog(
 
     fun saveUriToAttachment(uri: Uri, prefix: String = "img_hub_"): File? = runCatching {
         val dir = File(context.filesDir, "workspaces/standalone-chat/attachments").apply { mkdirs() }
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        val ext = when {
-            mime.contains("png", true) -> "png"
-            mime.contains("webp", true) -> "webp"
-            else -> "jpg"
-        }
-        val dest = File(dir, "${prefix}${System.currentTimeMillis()}.$ext")
+        val tempFile = File(dir, "tmp_${System.currentTimeMillis()}.bin")
         context.contentResolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
+            tempFile.outputStream().use { output -> input.copyTo(output) }
         }
+        if (!tempFile.isFile || tempFile.length() == 0L) return@runCatching null
+        // Resize & compress large camera/gallery photos to max 1024px JPEG (~80-150 KB)
+        // so AI upload and image generation start dramatically faster.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+        val outW = bounds.outWidth
+        val outH = bounds.outHeight
+        if (outW > 0 && outH > 0) {
+            var sample = 1
+            val maxDim = maxOf(outW, outH)
+            while (maxDim / sample > 1400) sample *= 2
+            val decoded = BitmapFactory.decodeFile(
+                tempFile.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+            if (decoded != null) {
+                val scale = minOf(1f, 1024f / maxOf(decoded.width, decoded.height).toFloat())
+                val finalBmp = if (scale < 0.99f) {
+                    Bitmap.createScaledBitmap(
+                        decoded,
+                        (decoded.width * scale).toInt().coerceAtLeast(1),
+                        (decoded.height * scale).toInt().coerceAtLeast(1),
+                        true,
+                    )
+                } else {
+                    decoded
+                }
+                val dest = File(dir, "${prefix}${System.currentTimeMillis()}.jpg")
+                dest.outputStream().use { out ->
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                }
+                if (finalBmp !== decoded) finalBmp.recycle()
+                decoded.recycle()
+                tempFile.delete()
+                if (dest.isFile && dest.length() > 0L) return@runCatching dest
+            }
+        }
+        val dest = File(dir, "${prefix}${System.currentTimeMillis()}.jpg")
+        tempFile.renameTo(dest)
         dest.takeIf { it.isFile && it.length() > 0L }
     }.getOrNull()
 
