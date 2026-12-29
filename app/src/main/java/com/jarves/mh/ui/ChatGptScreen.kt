@@ -2081,6 +2081,10 @@ internal fun ChatGptScreen(
                 enabledPlugins = next
                 customizeStore.saveEnabledPluginIds(next)
             },
+            onSetEnabled = { next ->
+                enabledPlugins = next
+                customizeStore.saveEnabledPluginIds(next)
+            },
             onDismiss = { showPluginsHub = false },
         )
     }

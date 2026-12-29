@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Bundle
 import android.os.SystemClock
 import android.speech.RecognizerIntent
 import android.util.LruCache
@@ -81,6 +82,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,6 +92,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,6 +115,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
@@ -486,6 +490,27 @@ class ChatGptCustomizeStore(context: Context) {
         prefs.edit().putStringSet(KEY_PLUGINS, ids.toSet()).apply()
     }
 
+    fun loadPluginAccounts(): Map<String, String> {
+        val raw = prefs.getString(KEY_PLUGIN_ACCOUNTS, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { key ->
+                    val email = obj.optString(key).trim()
+                    if (email.isNotEmpty()) put(key, email)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun savePluginAccounts(accounts: Map<String, String>) {
+        val obj = JSONObject()
+        accounts.forEach { (key, value) ->
+            if (value.isNotBlank()) obj.put(key, value.trim())
+        }
+        prefs.edit().putString(KEY_PLUGIN_ACCOUNTS, obj.toString()).apply()
+    }
+
     fun loadPersonality(): String =
         prefs.getString(KEY_PERSONALITY, "Default")?.takeIf(String::isNotBlank) ?: "Default"
 
@@ -631,6 +656,7 @@ class ChatGptCustomizeStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "cgpt_customize_prefs"
         private const val KEY_PLUGINS = "enabled_plugins"
+        private const val KEY_PLUGIN_ACCOUNTS = "plugin_accounts_json"
         private const val KEY_PERSONALITY = "personality"
         private const val KEY_MEMORIES = "memories_json"
         private const val KEY_PASSWORDS = "vault_passwords_json"
@@ -844,6 +870,10 @@ fun ChatGptCustomizeDialog(
                 enabledPlugins = next
                 store.saveEnabledPluginIds(next)
             },
+            onSetEnabled = { next ->
+                enabledPlugins = next
+                store.saveEnabledPluginIds(next)
+            },
             onDismiss = { showPlugins = false },
         )
     }
@@ -985,16 +1015,243 @@ private fun CustomizeRowItem(
     }
 }
 
+private val BUILT_IN_TOOL_PLUGIN_IDS: Set<String> = setOf(
+    "web_search",
+    "image_studio",
+    "voice_assistant",
+    "code_runner",
+    "drive_sync",
+    "notes_bridge",
+)
+
+private val GOOGLE_PLUGIN_IDS: List<String> = listOf(
+    "google_drive",
+    "gmail",
+    "google_calendar",
+)
+
+private val PLUGIN_LOGIN_URLS: Map<String, String> = mapOf(
+    // Google Workspace
+    "google_drive" to "https://accounts.google.com/",
+    "google_calendar" to "https://accounts.google.com/",
+    "gmail" to "https://accounts.google.com/",
+    // Popular & New
+    "outlook_email" to "https://login.live.com/",
+    "shop" to "https://shop.app/",
+    "expedia" to "https://www.expedia.com/login",
+    "booking_com" to "https://account.booking.com/sign-in",
+    "icloud_mail" to "https://www.icloud.com/mail",
+    // Small Business
+    "dropbox" to "https://www.dropbox.com/login",
+    "hubspot" to "https://app.hubspot.com/login",
+    "stripe" to "https://dashboard.stripe.com/login",
+    "canva" to "https://www.canva.com/login/",
+    // Real Estate
+    "real_estate_agent" to "https://www.realtor.com/",
+    "follow_up_boss" to "https://app.followupboss.com/login",
+    "cloze" to "https://www.cloze.com/app",
+    "boldtrail" to "https://www.insiderealestate.com/",
+    // Productivity
+    "browser" to "https://www.google.com/",
+    "notion" to "https://www.notion.so/login",
+    "sites" to "https://sites.google.com/",
+    "firecrawl" to "https://www.firecrawl.dev/signin",
+    // Communication
+    "slack" to "https://slack.com/signin",
+    "hostinger_mail" to "https://mail.hostinger.com/",
+    "teams" to "https://teams.microsoft.com/",
+    "zoom" to "https://zoom.us/signin",
+    // Creativity
+    "figma" to "https://www.figma.com/login",
+    "higgsfield" to "https://higgsfield.ai/",
+    "runway" to "https://app.runwayml.com/login",
+    // Developer Tools
+    "supabase" to "https://supabase.com/dashboard/sign-in",
+    "tinyfish" to "https://www.tinyfish.io/",
+    "vercel" to "https://vercel.com/login",
+    "remote_desktop_commander" to "https://remotedesktop.google.com/",
+    // Healthcare
+    "hevy" to "https://hevy.com/login",
+    "coros" to "https://training.coros.com/login",
+    "fitness_ai_connector" to "https://connect.garmin.com/signin/",
+    "tredict" to "https://www.tredict.com/",
+    // Finance
+    "finances" to "https://www.google.com/finance/",
+    "public_equity_investing" to "https://www.morningstar.com/",
+    "interactive_brokers" to "https://www.interactivebrokers.com/sso/Login",
+    "binance" to "https://accounts.binance.com/en/login",
+    // Travel
+    "skyscanner" to "https://www.skyscanner.com/",
+    "trip_com" to "https://www.trip.com/account/signin",
+    // Entertainment
+    "spotify" to "https://accounts.spotify.com/login",
+    "daily_tarot" to "https://labyrinthos.co/",
+    "flaim_fantasy" to "https://www.flaim.ai/",
+    "apple_music" to "https://music.apple.com/",
+    // Education
+    "consensus" to "https://consensus.app/",
+    "scispace" to "https://typeset.io/login",
+    "zotero" to "https://www.zotero.org/user/login/",
+    "scite" to "https://scite.ai/login",
+    // Sales
+    "sales" to "https://www.salesforce.com/login/",
+    "actively" to "https://www.actively.ai/",
+    "zoom_revenue_accelerator" to "https://zoom.us/signin",
+    "apollo_io" to "https://app.apollo.io/#/login",
+    // Marketing
+    "ahrefs" to "https://app.ahrefs.com/user/login",
+    "monday_com" to "https://auth.monday.com/login",
+    "replit" to "https://replit.com/login",
+    "adspirer" to "https://www.adspirer.com/",
+    // Legal
+    "mitratech_legal" to "https://mitratech.com/",
+    "highq" to "https://www.thomsonreuters.com/en/products-services/legal/highq.html",
+    "clio" to "https://app.clio.com/",
+    "relativity" to "https://www.relativity.com/",
+    // Accounting
+    "accounting" to "https://quickbooks.intuit.com/login/",
+    "quickstart" to "https://system.netsuite.com/pages/customerlogin.jsp",
+    "netsuite" to "https://system.netsuite.com/pages/customerlogin.jsp",
+    "xero" to "https://login.xero.com/",
+    // Business & Operations
+    "shopify" to "https://accounts.shopify.com/login",
+    "vidiq" to "https://app.vidiq.com/auth/login",
+    "windsor_ai" to "https://onboard.windsor.ai/",
+    // Data & Analytics
+    "data" to "https://analytics.google.com/",
+    "gsc_wizard" to "https://search.google.com/search-console",
+    "semrush" to "https://www.semrush.com/login/",
+    "posthog" to "https://app.posthog.com/login",
+    // Scientific Research
+    "undermind" to "https://www.undermind.ai/",
+    "life_sciences_literature" to "https://pubmed.ncbi.nlm.nih.gov/",
+    "ngs_analysis_workbench" to "https://usegalaxy.org/",
+    "life_sciences_databases" to "https://www.ncbi.nlm.nih.gov/",
+    // Security
+    "codex_security" to "https://github.com/login",
+    "malwarebytes" to "https://my.malwarebytes.com/login",
+    "daybreak" to "https://www.daybreak.security/",
+    "privacyhawk" to "https://app.privacyhawk.com/",
+    // Other
+    "linkedin" to "https://www.linkedin.com/login",
+    "kleinanzeigen" to "https://www.kleinanzeigen.de/m-einloggen.html",
+    "etsy" to "https://www.etsy.com/signin",
+    "homey" to "https://homey.app/login",
+)
+
+private fun pluginLoginUrl(pluginId: String): String =
+    PLUGIN_LOGIN_URLS[pluginId] ?: "https://www.google.com/"
+
+private fun pluginHostLabel(url: String): String =
+    runCatching { Uri.parse(url).host?.removePrefix("www.").orEmpty() }
+        .getOrDefault("")
+        .ifBlank { url }
+
+private fun openInAppAuthPortal(context: Context, url: String, toolbarColorArgb: Int) {
+    val uri = Uri.parse(url)
+    val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        putExtras(Bundle().apply {
+            putBinder("android.support.customtabs.extra.SESSION", null)
+        })
+        putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", toolbarColorArgb)
+        putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+        putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(customTabIntent) }
+        .onFailure {
+            runCatching { context.startActivity(fallbackIntent) }
+                .onFailure {
+                    Toast.makeText(context, "Could not open login portal: ${pluginHostLabel(url)}", Toast.LENGTH_SHORT).show()
+                }
+        }
+}
+
 @Composable
 fun ChatGptPluginsDialog(
     enabledIds: Set<String>,
     onToggle: (String) -> Unit,
     onDismiss: () -> Unit,
+    onSetEnabled: ((Set<String>) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember(context) { ChatGptCustomizeStore(context) }
+    val defaultSavedEmail = remember(store) { store.loadConnectorValue("email") }
+
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) } // null = All, "__installed__" = Installed
     var categoryMenuOpen by remember { mutableStateOf(false) }
+    var pluginAccounts by remember { mutableStateOf(store.loadPluginAccounts()) }
+    var connectingIds by remember { mutableStateOf(setOf<String>()) }
+    var showGoogleSheet by remember { mutableStateOf(false) }
+    var pendingConnectPlugins by remember { mutableStateOf<List<ChatPluginSpec>>(emptyList()) }
+    var pendingConnectUrl by remember { mutableStateOf("") }
+    var managingPlugin by remember { mutableStateOf<ChatPluginSpec?>(null) }
+
+    val applyEnabledSet: (Set<String>) -> Unit = { next ->
+        if (onSetEnabled != null) {
+            onSetEnabled(next)
+        } else {
+            val toEnable = next - enabledIds
+            val toDisable = enabledIds - next
+            toEnable.forEach(onToggle)
+            toDisable.forEach(onToggle)
+        }
+    }
+
+    val saveConnectedPlugins: (List<ChatPluginSpec>, String) -> Unit = { plugins, emailInput ->
+        val cleanEmail = emailInput.trim()
+        val idsToEnable = plugins.map { it.id }.toSet()
+        applyEnabledSet(enabledIds + idsToEnable)
+        if (cleanEmail.isNotEmpty()) {
+            val updatedAccounts = pluginAccounts.toMutableMap()
+            idsToEnable.forEach { id -> updatedAccounts[id] = cleanEmail }
+            pluginAccounts = updatedAccounts
+            store.savePluginAccounts(updatedAccounts)
+        }
+        val label = if (plugins.size == 1) plugins.first().name else "${plugins.size} plugins"
+        Toast.makeText(context, "$label connected", Toast.LENGTH_SHORT).show()
+    }
+
+    val disconnectPlugin: (ChatPluginSpec) -> Unit = { plugin ->
+        applyEnabledSet(enabledIds - plugin.id)
+        if (plugin.id in pluginAccounts) {
+            val updatedAccounts = pluginAccounts - plugin.id
+            pluginAccounts = updatedAccounts
+            store.savePluginAccounts(updatedAccounts)
+        }
+        managingPlugin = null
+        Toast.makeText(context, "${plugin.name} disconnected", Toast.LENGTH_SHORT).show()
+    }
+
+    val startExternalLogin: (List<ChatPluginSpec>, String) -> Unit = { plugins, url ->
+        val ids = plugins.map { it.id }.toSet()
+        if (ids.none { it in connectingIds }) {
+            connectingIds = connectingIds + ids
+            scope.launch {
+                delay(450L)
+                openInAppAuthPortal(context, url, colors.surface.toArgb())
+                delay(150L)
+                connectingIds = connectingIds - ids
+                pendingConnectUrl = url
+                pendingConnectPlugins = plugins
+            }
+        }
+    }
+
+    val handlePluginTap: (ChatPluginSpec) -> Unit = { plugin ->
+        when {
+            plugin.id in BUILT_IN_TOOL_PLUGIN_IDS -> onToggle(plugin.id)
+            plugin.id in enabledIds -> managingPlugin = plugin
+            plugin.id in GOOGLE_PLUGIN_IDS -> showGoogleSheet = true
+            else -> startExternalLogin(listOf(plugin), pluginLoginUrl(plugin.id))
+        }
+    }
 
     val installedPlugins = remember(enabledIds) {
         BUILT_IN_CHAT_PLUGINS.filter { it.id in enabledIds }
@@ -1240,7 +1497,7 @@ fun ChatGptPluginsDialog(
                                         PluginMonogramBadge(
                                             plugin = plugin,
                                             sizeDp = 36,
-                                            modifier = Modifier.clickable { onToggle(plugin.id) },
+                                            modifier = Modifier.clickable { handlePluginTap(plugin) },
                                         )
                                     }
                                 }
@@ -1296,6 +1553,8 @@ fun ChatGptPluginsDialog(
                         key = { plugin -> "${section.title}_${plugin.id}" },
                     ) { plugin ->
                         val enabled = plugin.id in enabledIds
+                        val isConnecting = plugin.id in connectingIds
+                        val linkedAccount = pluginAccounts[plugin.id].orEmpty()
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = colors.surfaceVariant.copy(alpha = 0.5f),
@@ -1307,7 +1566,7 @@ fun ChatGptPluginsDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable { onToggle(plugin.id) },
+                                .clickable(enabled = !isConnecting) { handlePluginTap(plugin) },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
@@ -1332,22 +1591,41 @@ fun ChatGptPluginsDialog(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (enabled && linkedAccount.isNotBlank()) {
+                                        Text(
+                                            text = "Connected · $linkedAccount",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
                                 }
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (enabled) colors.primary.copy(alpha = 0.16f) else Color.Transparent,
+                                    color = if (enabled && !isConnecting) colors.primary.copy(alpha = 0.16f) else Color.Transparent,
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(CircleShape)
-                                        .clickable { onToggle(plugin.id) },
+                                        .clickable(enabled = !isConnecting) { handlePluginTap(plugin) },
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = if (enabled) Icons.Default.Check else Icons.Default.Add,
-                                            contentDescription = if (enabled) "Remove ${plugin.name}" else "Add ${plugin.name}",
-                                            tint = if (enabled) colors.primary else colors.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp),
-                                        )
+                                        if (isConnecting) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.2.dp,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (enabled) Icons.Default.Check else Icons.Default.Add,
+                                                contentDescription = if (enabled) "Manage ${plugin.name}" else "Connect ${plugin.name}",
+                                                tint = if (enabled) colors.primary else colors.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1419,6 +1697,466 @@ fun ChatGptPluginsDialog(
             }
         }
     }
+
+    // Google multi-plugin connect bottom sheet (matching screenshot 1000130562.jpg)
+    if (showGoogleSheet) {
+        val googleSpecs = remember {
+            GOOGLE_PLUGIN_IDS.mapNotNull { PLUGINS_BY_ID[it] }
+        }
+        GooglePluginsConnectSheet(
+            plugins = googleSpecs,
+            enabledIds = enabledIds,
+            savedEmail = defaultSavedEmail,
+            onConnect = { selectedPlugins ->
+                showGoogleSheet = false
+                if (selectedPlugins.isNotEmpty()) {
+                    startExternalLogin(selectedPlugins, "https://accounts.google.com/")
+                }
+            },
+            onDismiss = { showGoogleSheet = false },
+        )
+    }
+
+    // Post-portal login confirmation dialog (lets user save connected email & mark ✓)
+    if (pendingConnectPlugins.isNotEmpty()) {
+        val pending = pendingConnectPlugins
+        val portalUrl = pendingConnectUrl
+        val prefillEmail = pending
+            .mapNotNull { pluginAccounts[it.id]?.takeIf(String::isNotBlank) }
+            .firstOrNull()
+            ?: defaultSavedEmail
+        PluginLoginConfirmDialog(
+            plugins = pending,
+            portalUrl = portalUrl,
+            initialEmail = prefillEmail,
+            onConfirm = { email ->
+                saveConnectedPlugins(pending, email)
+                pendingConnectPlugins = emptyList()
+            },
+            onRetryLogin = {
+                openInAppAuthPortal(context, portalUrl, colors.surface.toArgb())
+            },
+            onDismiss = {
+                pendingConnectPlugins = emptyList()
+            },
+        )
+    }
+
+    // Manage an already-connected external/Google plugin
+    managingPlugin?.let { plugin ->
+        val url = pluginLoginUrl(plugin.id)
+        PluginManageDialog(
+            plugin = plugin,
+            connectedEmail = pluginAccounts[plugin.id].orEmpty().ifBlank { defaultSavedEmail },
+            hasSavedPluginEmail = !pluginAccounts[plugin.id].isNullOrBlank(),
+            portalHost = pluginHostLabel(url),
+            onOpenPortal = {
+                openInAppAuthPortal(context, url, colors.surface.toArgb())
+            },
+            onRelogin = {
+                managingPlugin = null
+                startExternalLogin(listOf(plugin), url)
+            },
+            onDisconnect = {
+                disconnectPlugin(plugin)
+            },
+            onDismiss = { managingPlugin = null },
+        )
+    }
+}
+
+@Composable
+private fun GoogleGLogoTile(sizeDp: Int = 58) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White,
+        shadowElevation = 4.dp,
+        border = BorderStroke(0.6.dp, Color.Black.copy(alpha = 0.08f)),
+        modifier = Modifier.size(sizeDp.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Canvas(modifier = Modifier.size((sizeDp * 0.62f).dp)) {
+                val strokeWidth = size.minDimension * 0.19f
+                val inset = strokeWidth / 2f + 1f
+                val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                val topLeft = Offset(inset, inset)
+                val strokeStyle = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+
+                // Red (top-left)
+                drawArc(
+                    color = Color(0xFFEA4335),
+                    startAngle = 218f,
+                    sweepAngle = 98f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = strokeStyle,
+                )
+                // Yellow (left)
+                drawArc(
+                    color = Color(0xFFFBBC05),
+                    startAngle = 142f,
+                    sweepAngle = 78f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = strokeStyle,
+                )
+                // Green (bottom)
+                drawArc(
+                    color = Color(0xFF34A853),
+                    startAngle = 52f,
+                    sweepAngle = 92f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = strokeStyle,
+                )
+                // Blue (bottom-right)
+                drawArc(
+                    color = Color(0xFF4285F4),
+                    startAngle = -6f,
+                    sweepAngle = 60f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = strokeStyle,
+                )
+                // Blue horizontal crossbar
+                val cy = size.height / 2f
+                drawLine(
+                    color = Color(0xFF4285F4),
+                    start = Offset(size.width * 0.50f, cy),
+                    end = Offset(size.width - 1f, cy),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Butt,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GooglePluginsConnectSheet(
+    plugins: List<ChatPluginSpec>,
+    enabledIds: Set<String>,
+    savedEmail: String,
+    onConnect: (List<ChatPluginSpec>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var selectedMap by remember(plugins, enabledIds) {
+        mutableStateOf(plugins.associate { it.id to true })
+    }
+    val selectedList = plugins.filter { selectedMap[it.id] == true }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable { onDismiss() },
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = colors.surface,
+                border = BorderStroke(0.6.dp, colors.outlineVariant.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = false) {}
+                    .navigationBarsPadding(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    GoogleGLogoTile(sizeDp = 56)
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "Google plugins",
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Connect to multiple Google plugins at once",
+                        fontSize = 14.sp,
+                        color = colors.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (savedEmail.isNotBlank()) {
+                            "Google Account · $savedEmail"
+                        } else {
+                            "Google Account · Official sign-in portal"
+                        },
+                        fontSize = 12.5.sp,
+                        color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(18.dp))
+
+                    plugins.forEach { plugin ->
+                        val isChecked = selectedMap[plugin.id] == true
+                        val alreadyConnected = plugin.id in enabledIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    selectedMap = selectedMap + (plugin.id to !isChecked)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            PluginMonogramBadge(plugin = plugin, sizeDp = 36)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = plugin.name,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (alreadyConnected) {
+                                    Text(
+                                        text = "Already connected",
+                                        fontSize = 11.5.sp,
+                                        color = colors.primary,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = isChecked,
+                                onCheckedChange = { checked ->
+                                    selectedMap = selectedMap + (plugin.id to checked)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colors.surface,
+                                    checkedTrackColor = colors.onSurface,
+                                    uncheckedThumbColor = colors.surface,
+                                    uncheckedTrackColor = colors.outlineVariant,
+                                    uncheckedBorderColor = Color.Transparent,
+                                ),
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(20.dp))
+                    Button(
+                        onClick = { onConnect(selectedList) },
+                        enabled = selectedList.isNotEmpty(),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.onSurface,
+                            contentColor = colors.surface,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                    ) {
+                        Text(
+                            text = "Connect to Google",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.surfaceVariant.copy(alpha = 0.8f),
+                            contentColor = colors.onSurface,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        Text(
+                            text = "No thanks",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginLoginConfirmDialog(
+    plugins: List<ChatPluginSpec>,
+    portalUrl: String,
+    initialEmail: String,
+    onConfirm: (String) -> Unit,
+    onRetryLogin: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var emailInput by remember(initialEmail) { mutableStateOf(initialEmail) }
+    val host = remember(portalUrl) { pluginHostLabel(portalUrl) }
+    val titleText = if (plugins.size == 1) {
+        "Finish connecting ${plugins.first().name}"
+    } else {
+        "Finish connecting Google plugins"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (plugins.size == 1) {
+                    PluginMonogramBadge(plugin = plugins.first(), sizeDp = 34)
+                } else {
+                    GoogleGLogoTile(sizeDp = 38)
+                }
+                Text(
+                    text = titleText,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Official sign-in portal opened at $host. Complete login there, then tap Confirm to mark ${if (plugins.size == 1) plugins.first().name else "${plugins.size} plugins"} connected in MH Custom.",
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = colors.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = emailInput,
+                    onValueChange = { emailInput = it },
+                    label = { Text("Account email / Gmail (optional)") },
+                    placeholder = { Text("you@gmail.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = onRetryLogin,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Language,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open login portal again ($host)", fontSize = 12.5.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(emailInput) },
+                shape = CircleShape,
+            ) {
+                Text("Confirm connected")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun PluginManageDialog(
+    plugin: ChatPluginSpec,
+    connectedEmail: String,
+    hasSavedPluginEmail: Boolean,
+    portalHost: String,
+    onOpenPortal: () -> Unit,
+    onRelogin: () -> Unit,
+    onDisconnect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                PluginMonogramBadge(plugin = plugin, sizeDp = 40)
+                Column {
+                    Text(
+                        text = plugin.name,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = when {
+                            hasSavedPluginEmail -> "Connected · $connectedEmail"
+                            else -> "Connected in MH Custom"
+                        },
+                        fontSize = 12.sp,
+                        color = colors.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = plugin.description,
+                    fontSize = 13.sp,
+                    color = colors.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = onOpenPortal,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.Language, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open $portalHost")
+                }
+                OutlinedButton(
+                    onClick = onRelogin,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.Person, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Switch account / Re-login")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDisconnect) {
+                Text("Disconnect", color = colors.error, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
 }
 
 private val pluginIconCache = LruCache<String, ImageBitmap>(110)
