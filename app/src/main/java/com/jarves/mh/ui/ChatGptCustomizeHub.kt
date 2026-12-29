@@ -1,11 +1,18 @@
 package com.jarves.mh.ui
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
+import android.speech.RecognizerIntent
 import android.util.LruCache
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -45,10 +52,12 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.DropdownMenu
@@ -72,6 +81,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,9 +93,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,6 +127,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -398,7 +413,24 @@ data class ScheduledTaskEntry(
     val enabled: Boolean = true,
     val status: String = if (enabled) "active" else "paused",
     val emoji: String = "⏰",
+    val language: String = "ta", // "ta" = தமிழ், "en" = English
 )
+
+private fun formatScheduledPromptForRun(prompt: String, language: String): String {
+    val clean = prompt.trim()
+    if (clean.isEmpty()) return clean
+    return when {
+        language.equals("ta", ignoreCase = true) -> {
+            if (clean.contains("தமிழில் பதில்", ignoreCase = true)) clean
+            else "$clean\n\n(தயவுசெய்து இயல்பான, தெளிவான தமிழில் பதில் சொல்லவும்.)"
+        }
+        clean.any { it in '\u0B80'..'\u0BFF' } -> {
+            if (clean.contains("reply in clear English", ignoreCase = true)) clean
+            else "$clean\n\n(Please understand the Tamil request above and reply in clear English.)"
+        }
+        else -> clean
+    }
+}
 
 data class ScheduledTemplateSpec(
     val emoji: String,
@@ -547,6 +579,7 @@ class ChatGptCustomizeStore(context: Context) {
                     enabled = statusVal == "active",
                     status = statusVal,
                     emoji = obj.optString("emoji").ifBlank { "⏰" },
+                    language = obj.optString("language").takeIf { it == "ta" || it == "en" } ?: "ta",
                 )
             }
         }.getOrDefault(emptyList())
@@ -564,7 +597,8 @@ class ChatGptCustomizeStore(context: Context) {
                     .put("repeatLabel", t.repeatLabel)
                     .put("enabled", t.status == "active")
                     .put("status", t.status)
-                    .put("emoji", t.emoji),
+                    .put("emoji", t.emoji)
+                    .put("language", t.language),
             )
         }
         prefs.edit().putString(KEY_SCHEDULED, arr.toString()).apply()
@@ -1699,6 +1733,11 @@ fun ChatGptScheduledDialog(
     var selectedTab by remember { mutableStateOf("active") } // "active", "paused", "completed"
 
     // Task create/edit modal state
+    val scope = rememberCoroutineScope()
+    val voiceRecorder = remember(context) { ChatVoiceRecorder(context) }
+    var isRecordingPrompt by remember { mutableStateOf(false) }
+    var recordPromptSeconds by remember { mutableStateOf(0L) }
+    var isTranscribingPrompt by remember { mutableStateOf(false) }
     var showTaskEditor by remember { mutableStateOf(false) }
     var editingTaskId by remember { mutableStateOf<String?>(null) }
     var emojiDraft by remember { mutableStateOf("⏰") }
@@ -1706,6 +1745,94 @@ fun ChatGptScheduledDialog(
     var promptDraft by remember { mutableStateOf("") }
     var timeDraft by remember { mutableStateOf("09:00 AM") }
     var repeatDraft by remember { mutableStateOf("Daily") }
+    var languageDraft by remember { mutableStateOf("ta") } // "ta" = தமிழ், "en" = English
+
+    DisposableEffect(voiceRecorder) {
+        onDispose { voiceRecorder.cancel() }
+    }
+    LaunchedEffect(isRecordingPrompt) {
+        if (isRecordingPrompt) {
+            val startedAt = SystemClock.elapsedRealtime()
+            recordPromptSeconds = 0L
+            while (isRecordingPrompt) {
+                delay(1_000L)
+                recordPromptSeconds = (SystemClock.elapsedRealtime() - startedAt) / 1_000L
+            }
+        }
+    }
+
+    val startVoiceRecord: () -> Unit = {
+        voiceRecorder.start().onSuccess {
+            isRecordingPrompt = true
+        }.onFailure {
+            Toast.makeText(context, "Could not start voice recording", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val recordPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startVoiceRecord()
+        else Toast.makeText(context, "Microphone permission required", Toast.LENGTH_SHORT).show()
+    }
+
+    val sttLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (spoken.isNotEmpty()) {
+            promptDraft = if (promptDraft.isBlank()) spoken else "$promptDraft $spoken"
+        }
+    }
+
+    val launchSpeakToText: () -> Unit = {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (languageDraft == "ta") "ta-IN" else "en-IN")
+            putExtra(
+                RecognizerIntent.EXTRA_PROMPT,
+                if (languageDraft == "ta") "தமிழில் அல்லது English-இல் பேசுங்கள்…" else "Speak your task prompt…",
+            )
+        }
+        runCatching { sttLauncher.launch(intent) }.onFailure {
+            Toast.makeText(context, "Voice typing unavailable on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val toggleVoiceRecord: () -> Unit = {
+        if (isRecordingPrompt) {
+            val recorded = voiceRecorder.stop()
+            isRecordingPrompt = false
+            if (recorded != null) {
+                isTranscribingPrompt = true
+                val langTag = if (languageDraft == "ta") "ta-IN" else "en-IN"
+                scope.launch {
+                    try {
+                        val transcript = VoiceNoteTranscriber.transcribeAudioFile(context, recorded, langTag)
+                        if (!transcript.isNullOrBlank()) {
+                            promptDraft = if (promptDraft.isBlank()) transcript else "$promptDraft $transcript"
+                        } else {
+                            Toast.makeText(context, "Could not transcribe voice note — try Speak", Toast.LENGTH_SHORT).show()
+                        }
+                    } finally {
+                        runCatching { recorded.delete() }
+                        isTranscribingPrompt = false
+                    }
+                }
+            } else {
+                Toast.makeText(context, "Voice note too short", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val hasPerm = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) startVoiceRecord()
+            else recordPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     fun openNewTask(
         emoji: String = "⏰",
@@ -1713,23 +1840,30 @@ fun ChatGptScheduledDialog(
         prompt: String = "",
         time: String = "09:00 AM",
         repeat: String = "Daily",
+        language: String = "ta",
     ) {
+        voiceRecorder.cancel()
+        isRecordingPrompt = false
         editingTaskId = null
         emojiDraft = emoji
         titleDraft = title
         promptDraft = prompt
         timeDraft = time
         repeatDraft = repeat
+        languageDraft = language
         showTaskEditor = true
     }
 
     fun openEditTask(task: ScheduledTaskEntry) {
+        voiceRecorder.cancel()
+        isRecordingPrompt = false
         editingTaskId = task.id
         emojiDraft = task.emoji
         titleDraft = task.title
         promptDraft = task.prompt
         timeDraft = task.timeLabel
         repeatDraft = task.repeatLabel
+        languageDraft = task.language
         showTaskEditor = true
     }
 
@@ -1861,7 +1995,7 @@ fun ChatGptScheduledDialog(
                                         )
                                         Spacer(Modifier.height(2.dp))
                                         Text(
-                                            text = "${task.timeLabel} · ${task.repeatLabel}",
+                                            text = "${task.timeLabel} · ${task.repeatLabel} · ${if (task.language == "ta") "தமிழ்" else "EN"}",
                                             fontSize = 13.sp,
                                             color = colors.onSurfaceVariant,
                                             maxLines = 1,
@@ -1886,7 +2020,7 @@ fun ChatGptScheduledDialog(
                                                 onClick = {
                                                     menuOpen = false
                                                     onDismiss()
-                                                    onRunPromptNow(task.prompt)
+                                                    onRunPromptNow(formatScheduledPromptForRun(task.prompt, task.language))
                                                 },
                                             )
                                             DropdownMenuItem(
@@ -2046,12 +2180,22 @@ fun ChatGptScheduledDialog(
 
     if (showTaskEditor) {
         AlertDialog(
-            onDismissRequest = { showTaskEditor = false },
+            onDismissRequest = {
+                voiceRecorder.cancel()
+                isRecordingPrompt = false
+                showTaskEditor = false
+            },
             title = {
                 Text(if (editingTaskId == null) "New task" else "Edit task")
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2074,15 +2218,162 @@ fun ChatGptScheduledDialog(
                             shape = RoundedCornerShape(12.dp),
                         )
                     }
+
+                    // Reply language toggle: தமிழ் | English
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Language",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurfaceVariant,
+                        )
+                        listOf("ta" to "தமிழ்", "en" to "English").forEach { (code, label) ->
+                            val isSel = languageDraft == code
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isSel) colors.primary else colors.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (isSel) colors.primary else colors.outlineVariant.copy(alpha = 0.5f),
+                                ),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { languageDraft = code },
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSel) colors.onPrimary else colors.onSurface,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = promptDraft,
                         onValueChange = { promptDraft = it },
-                        label = { Text("Prompt to run") },
+                        label = {
+                            Text(if (languageDraft == "ta") "Prompt (தமிழ் / English)" else "Prompt to run")
+                        },
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                     )
+
+                    // Voice input row: Speak (live voice-to-text) + Voice Note (record & auto-type)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.surfaceVariant.copy(alpha = 0.65f),
+                            border = BorderStroke(0.8.dp, colors.primary.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isRecordingPrompt && !isTranscribingPrompt) {
+                                    launchSpeakToText()
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "Speak prompt",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (languageDraft == "ta") "Speak (தமிழ்)" else "Speak (EN)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isRecordingPrompt) Color(0xFFEF4444).copy(alpha = 0.16f) else colors.surfaceVariant.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (isRecordingPrompt) Color(0xFFEF4444) else colors.outlineVariant.copy(alpha = 0.6f),
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isTranscribingPrompt) {
+                                    toggleVoiceRecord()
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            ) {
+                                when {
+                                    isTranscribingPrompt -> {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.primary,
+                                        )
+                                        Text(
+                                            text = "Typing…",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    isRecordingPrompt -> {
+                                        Icon(
+                                            imageVector = Icons.Default.Stop,
+                                            contentDescription = "Stop recording",
+                                            tint = Color(0xFFEF4444),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "Stop (${recordPromptSeconds}s)",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFEF4444),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    else -> {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Mic,
+                                            contentDescription = "Record voice note",
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "Voice note",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = timeDraft,
@@ -2138,15 +2429,17 @@ fun ChatGptScheduledDialog(
                     if (promptDraft.isNotBlank()) {
                         TextButton(
                             onClick = {
-                                val p = promptDraft.trim()
+                                voiceRecorder.cancel()
+                                isRecordingPrompt = false
+                                val formatted = formatScheduledPromptForRun(promptDraft, languageDraft)
                                 showTaskEditor = false
                                 onDismiss()
-                                onRunPromptNow(p)
+                                onRunPromptNow(formatted)
                             },
                         ) { Text("Run now") }
                     }
                     Button(
-                        enabled = promptDraft.isNotBlank() || titleDraft.isNotBlank(),
+                        enabled = (promptDraft.isNotBlank() || titleDraft.isNotBlank()) && !isRecordingPrompt && !isTranscribingPrompt,
                         onClick = {
                             val resolvedTitle = titleDraft.trim().ifBlank { promptDraft.trim().take(32) }
                             val resolvedPrompt = promptDraft.trim().ifBlank { resolvedTitle }
@@ -2163,6 +2456,7 @@ fun ChatGptScheduledDialog(
                                     enabled = true,
                                     status = "active",
                                     emoji = resolvedEmoji,
+                                    language = languageDraft,
                                 )
                                 updateTasks(listOf(entry) + tasks)
                                 selectedTab = "active"
@@ -2176,6 +2470,7 @@ fun ChatGptScheduledDialog(
                                             timeLabel = resolvedTime,
                                             repeatLabel = resolvedRepeat,
                                             emoji = resolvedEmoji,
+                                            language = languageDraft,
                                         )
                                     } else it
                                 })
@@ -2187,7 +2482,11 @@ fun ChatGptScheduledDialog(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showTaskEditor = false }) { Text("Cancel") }
+                TextButton(onClick = {
+                    voiceRecorder.cancel()
+                    isRecordingPrompt = false
+                    showTaskEditor = false
+                }) { Text("Cancel") }
             },
         )
     }
