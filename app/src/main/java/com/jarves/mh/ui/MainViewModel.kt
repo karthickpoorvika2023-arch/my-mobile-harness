@@ -2521,7 +2521,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var autoInstallOnUpdateReady = false
-    private var appUpdatePollJob: Job? = null
+    private var appUpdatePollJob: kotlinx.coroutines.Job? = null
     @Volatile private var isPreDownloadingUpdate = false
 
     private fun startAppUpdatePolling() {
