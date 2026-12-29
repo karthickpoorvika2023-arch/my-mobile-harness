@@ -7468,7 +7468,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isFastImageGen = prompt.contains("[FAST_IMAGE_GEN]")
         val cleanedPrompt = prompt.replace("[FAST_IMAGE_GEN]", "").trim()
         val conversationalPrompt = if (isFastImageGen) {
-            "Generate the requested styled image RIGHT NOW from the attached reference photo using your image-generator subagent/tool. Do NOT explore the workspace, do NOT write Python/Java/shell scripts, and do NOT run shell commands. Return the generated image path promptly with a very short caption in the user's language (Tamil or English).\n\n$cleanedPrompt"
+            "Generate the requested styled image RIGHT NOW from the attached reference photo using your image-generator subagent/tool. " +
+                "CRITICAL IDENTITY & POSE PRESERVATION (MANDATORY — 100% STRICT): " +
+                "Keep the EXACT SAME person from the attached reference photo — preserve 100% identical face, facial structure, eyes, eyebrows, nose, lips, ears, jawline, beard/mustache, hairline, skin tone, and natural facial expression. " +
+                "Keep the EXACT SAME body proportions, posture, head angle, hand positions, and body language/pose from the reference photo (do NOT invent a different pose or body stance). " +
+                "Do NOT replace, swap, genericize, beautify, or invent a different person's face. " +
+                "Apply ONLY the requested style, clothing, lighting, color grading, and background environment onto the exact preserved subject from the reference photo. " +
+                "Pass the attached reference photo path explicitly to image-generator with this strict face-and-pose-lock instruction. " +
+                "Do NOT explore the workspace or write scripts. After the image is generated, copy it into /workspace/standalone-chat/attachments/ if possible (or keep its exact saved path) and reply with a markdown image embed using `![short caption](/workspace/standalone-chat/attachments/<filename>)` (or the exact full saved path in `![short caption](<path>)`) plus a very short caption in the user's language (Tamil or English).\n\n$cleanedPrompt"
         } else {
             "Respond conversationally as a helpful assistant (no project editing needed unless asked). Reply in the user's language (Tamil or English).\n\n$cleanedPrompt"
         }

@@ -589,6 +589,24 @@ internal val IMAGE_PRESET_PROMPTS_TA: Map<String, String> = mapOf(
     "hyperreal_wallpaper" to "இந்தப் போட்டோவின் வண்ணங்களையும் உணர்வையும் கொண்டு ultra-macro இயற்கை நுணுக்கங்களுடன் hyperrealistic wallpaper உருவாக்கு.",
 )
 
+internal const val IDENTITY_LOCK_SUFFIX_EN =
+    "CRITICAL: Preserve the exact same person from the attached reference photo — 100% identical face, eyes, eyebrows, nose, lips, jawline, beard/mustache, hairline, skin tone, expression, and exact body posture/pose/body language. Do NOT swap or alter the face or pose; change only the requested style, outfit, lighting, and background."
+
+internal const val IDENTITY_LOCK_SUFFIX_TA =
+    "முக்கியம்: போட்டோவில் உள்ள அதே நபரின் முகம் (கண்கள், புருவம், மூக்கு, உதடு, தாடை, தாடி/மீசை, முடி வரிசை, சரும நிறம், முகபாவனை) மற்றும் உடல் அமைப்பு/pose/body language 100% துல்லியமாக மாறாமல் அப்படியே இருக்க வேண்டும். உடை, ஒளி, பின்னணி மற்றும் கலை style மட்டுமே மாற வேண்டும்."
+
+internal fun buildIdentityLockedPromptEn(preset: ImageStylePreset): String =
+    if (preset.id == "childhood_portrait") {
+        "${preset.prompt} CRITICAL: Keep the subject's unmistakable facial identity, eye shape, nose, smile, skin tone, and exact pose/body language recognizable from the reference photo while imagining them younger."
+    } else {
+        "${preset.prompt} $IDENTITY_LOCK_SUFFIX_EN"
+    }
+
+internal fun buildIdentityLockedPromptTa(preset: ImageStylePreset): String? {
+    val baseTa = IMAGE_PRESET_PROMPTS_TA[preset.id] ?: return null
+    return "$baseTa $IDENTITY_LOCK_SUFFIX_TA"
+}
+
 @Composable
 internal fun ChatGptImagesHubDialog(
     onDismiss: () -> Unit,
@@ -669,7 +687,13 @@ internal fun ChatGptImagesHubDialog(
             val saved = withContext(Dispatchers.IO) { saveUriToAttachment(uri, "style_${preset.id}_") }
             if (saved != null) {
                 ChatGptMyImagesStore.record(context, saved, preset.title)
-                onSubmitImagePrompt(preset.prompt, saved, mimeFor(saved), preset.title, IMAGE_PRESET_PROMPTS_TA[preset.id])
+                onSubmitImagePrompt(
+                    buildIdentityLockedPromptEn(preset),
+                    saved,
+                    mimeFor(saved),
+                    preset.title,
+                    buildIdentityLockedPromptTa(preset),
+                )
             } else {
                 Toast.makeText(context, "Could not load selected photo", Toast.LENGTH_SHORT).show()
             }
@@ -684,7 +708,13 @@ internal fun ChatGptImagesHubDialog(
         pendingCameraFile = null
         if (!ok || preset == null || file == null || !file.isFile || file.length() == 0L) return@rememberLauncherForActivityResult
         ChatGptMyImagesStore.record(context, file, preset.title)
-        onSubmitImagePrompt(preset.prompt, file, mimeFor(file), preset.title, IMAGE_PRESET_PROMPTS_TA[preset.id])
+        onSubmitImagePrompt(
+            buildIdentityLockedPromptEn(preset),
+            file,
+            mimeFor(file),
+            preset.title,
+            buildIdentityLockedPromptTa(preset),
+        )
     }
 
     val composerPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
