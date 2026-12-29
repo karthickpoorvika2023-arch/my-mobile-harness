@@ -333,6 +333,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -7408,6 +7409,7 @@ private fun ChatTab(
     var previewIsPending by remember { mutableStateOf(false) }
     var pendingPagerIndex by remember { mutableStateOf<Int?>(null) }
     var messagePagerState by remember { mutableStateOf<Pair<List<ChatAttachment>, Int>?>(null) }
+    var previewQueuedFollowUp by remember { mutableStateOf<QueuedFollowUp?>(null) }
     var videoPreviewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var pendingSaveAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var timingMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -7587,6 +7589,24 @@ private fun ChatTab(
             )
         } else {
             messagePagerState = null
+        }
+    }
+    previewQueuedFollowUp?.let { followUp ->
+        val stillQueued = queuedFollowUps.firstOrNull { it.id == followUp.id }
+        if (stillQueued == null || project == null) {
+            previewQueuedFollowUp = null
+        } else {
+            QueuedFollowUpPreviewDialog(
+                followUp = stillQueued,
+                project = project,
+                onDismiss = { previewQueuedFollowUp = null },
+                onOpenAttachment = { idx ->
+                    messagePagerState = stillQueued.attachments to idx
+                },
+                onSteer = { onSteerFollowUp(stillQueued.id) },
+                onMoveToNote = { onMoveFollowUpToNote(stillQueued.id) },
+                onRemove = { onRemoveFollowUp(stillQueued.id) },
+            )
         }
     }
     videoPreviewAttachment?.let { selectedVideo ->
@@ -8509,6 +8529,7 @@ private fun ChatTab(
                         queuedFollowUps.forEach { followUp ->
                             QueuedFollowUpCard(
                                 followUp = followUp,
+                                onPreview = { previewQueuedFollowUp = followUp },
                                 onSteer = { onSteerFollowUp(followUp.id) },
                                 onRemove = { onRemoveFollowUp(followUp.id) },
                                 onMoveToNote = { onMoveFollowUpToNote(followUp.id) },
@@ -9165,6 +9186,7 @@ private fun ChatTab(
 @Composable
 private fun QueuedFollowUpCard(
     followUp: QueuedFollowUp,
+    onPreview: () -> Unit = {},
     onSteer: () -> Unit,
     onRemove: () -> Unit,
     onMoveToNote: () -> Unit = {},
@@ -9175,7 +9197,7 @@ private fun QueuedFollowUpCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
-                onClick = {},
+                onClick = onPreview,
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onMoveToNote()
@@ -9202,7 +9224,7 @@ private fun QueuedFollowUpCard(
                         append(pluralStringResource(R.plurals.an_attachments, followUp.attachments.size, followUp.attachments.size))
                         append(" · ")
                     }
-                    append("Hold → Note")
+                    append("Tap to preview · Hold → Note")
                 }
                 Text(
                     metaText,
@@ -9218,6 +9240,246 @@ private fun QueuedFollowUpCard(
                     modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueuedFollowUpPreviewDialog(
+    followUp: QueuedFollowUp,
+    project: Project,
+    onDismiss: () -> Unit,
+    onOpenAttachment: (Int) -> Unit,
+    onSteer: () -> Unit,
+    onMoveToNote: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val context = LocalContext.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .heightIn(max = 620.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Queued message preview",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (followUp.attachments.isEmpty()) {
+                                "No attachments"
+                            } else {
+                                pluralStringResource(R.plurals.an_attachments, followUp.attachments.size, followUp.attachments.size)
+                            },
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (followUp.prompt.isNotBlank()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        ) {
+                            Text(
+                                text = followUp.prompt,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+
+                    if (followUp.attachments.isNotEmpty()) {
+                        Text(
+                            text = "Attachments (${followUp.attachments.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        followUp.attachments.forEachIndexed { idx, att ->
+                            val isImg = isImageAttachment(att)
+                            val isVid = isVideoAttachment(att)
+                            val isAud = isAudioAttachment(att)
+                            val resolvedFile = remember(project.id, att.relativePath) {
+                                resolveAttachmentFile(context, project, att.relativePath)
+                            }
+                            val sizeLabel = remember(att.sizeBytes) {
+                                when {
+                                    att.sizeBytes < 1_024L -> "${att.sizeBytes} B"
+                                    att.sizeBytes < 1_048_576L -> "%.1f KB".format(att.sizeBytes / 1_024.0)
+                                    else -> "%.1f MB".format(att.sizeBytes / 1_048_576.0)
+                                }
+                            }
+                            if (isAud) {
+                                InlineAudioPlayer(
+                                    playbackKey = "queued:${followUp.id}:${att.id}",
+                                    audioFile = resolvedFile,
+                                    displayName = "#${idx + 1} · ${att.displayName}",
+                                    sizeLabel = sizeLabel,
+                                    onOpen = { onOpenAttachment(idx) },
+                                )
+                            } else {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onOpenAttachment(idx) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        if (isImg) {
+                                            val thumb = rememberAttachmentImage(
+                                                project = project,
+                                                attachment = att,
+                                                maxDimensionPx = 280,
+                                                useCache = true,
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(58.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (thumb != null) {
+                                                    Image(
+                                                        bitmap = thumb,
+                                                        contentDescription = att.displayName,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        Icons.Default.Image,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(22.dp),
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isVid) Icons.Default.Videocam else Icons.Default.InsertDriveFile,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "#${idx + 1} · ${att.displayName}",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append(sizeLabel)
+                                                    append(" · ")
+                                                    append(
+                                                        when {
+                                                            isImg -> "Tap to view full screen"
+                                                            isVid -> "Tap to play video"
+                                                            else -> "Tap to preview"
+                                                        },
+                                                    )
+                                                },
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TextButton(onClick = {
+                        onDismiss()
+                        onMoveToNote()
+                    }) {
+                        Text("Note", fontSize = 13.sp)
+                    }
+                    TextButton(onClick = {
+                        onDismiss()
+                        onRemove()
+                    }) {
+                        Text("Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onSteer()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text("Send Next", fontSize = 13.sp)
+                    }
+                }
             }
         }
     }
