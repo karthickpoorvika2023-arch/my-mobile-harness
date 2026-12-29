@@ -554,7 +554,7 @@ internal fun ProjectChatsSheet(
             onDismissRequest = { deletingChat = null },
             icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = colors.error) },
             title = { Text(stringResource(R.string.chat_delete_confirm_title)) },
-            text = { Text(stringResource(R.string.chat_delete_confirm_body, chatLabel)) },
+            text = { Text(stringResource(R.string.project_chat_delete_confirm_body, chatLabel)) },
             confirmButton = {
                 TextButton(onClick = {
                     onDeleteChat(chat.id)
