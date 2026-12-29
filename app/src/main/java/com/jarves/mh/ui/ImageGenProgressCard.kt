@@ -49,6 +49,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
@@ -70,15 +71,49 @@ data class MarkdownImageContextMeta(
     val promptText: String? = null,
     val onRefineImage: ((File) -> Unit)? = null,
     val onRegenerate: (() -> Unit)? = null,
+    val onBranchInNewChat: (() -> Unit)? = null,
 )
 
 val LocalMarkdownImageMeta = compositionLocalOf<MarkdownImageContextMeta?> { null }
 
 /**
- * Formats a timestamp with mandatory Time, Date, and Year (e.g. "10:46 PM · 28 Dec 2026").
+ * Formats a timestamp with mandatory Month, Date, Year, and Time (e.g. "Dec 28, 2026 · 10:46 PM").
  */
 fun formatFullImageTimestamp(millis: Long): String =
-    SimpleDateFormat("h:mm a · d MMM yyyy", Locale.getDefault()).format(Date(millis))
+    SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault()).format(Date(millis))
+
+/**
+ * Formats a relative timestamp for the 3-dot popup menu header matching ChatGPT:
+ * - Today -> "Today, 10:46 PM"
+ * - Yesterday -> "Yesterday, 10:46 PM"
+ * - Older -> "Dec 25, 2026, 10:46 PM"
+ */
+fun formatRelativeMenuTimestamp(millis: Long): String {
+    val timeOnly = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(millis))
+    val nowCal = Calendar.getInstance()
+    val targetCal = Calendar.getInstance().apply { timeInMillis = millis }
+    val sameYear = nowCal.get(Calendar.YEAR) == targetCal.get(Calendar.YEAR)
+    val dayDiff = if (sameYear) {
+        nowCal.get(Calendar.DAY_OF_YEAR) - targetCal.get(Calendar.DAY_OF_YEAR)
+    } else {
+        val nowDay = nowCal.clone() as Calendar
+        nowDay.set(Calendar.HOUR_OF_DAY, 0)
+        nowDay.set(Calendar.MINUTE, 0)
+        nowDay.set(Calendar.SECOND, 0)
+        nowDay.set(Calendar.MILLISECOND, 0)
+        val tgtDay = targetCal.clone() as Calendar
+        tgtDay.set(Calendar.HOUR_OF_DAY, 0)
+        tgtDay.set(Calendar.MINUTE, 0)
+        tgtDay.set(Calendar.SECOND, 0)
+        tgtDay.set(Calendar.MILLISECOND, 0)
+        ((nowDay.timeInMillis - tgtDay.timeInMillis) / 86_400_000L).toInt()
+    }
+    return when (dayDiff) {
+        0 -> "Today, $timeOnly"
+        1 -> "Yesterday, $timeOnly"
+        else -> SimpleDateFormat("MMM d, yyyy, h:mm a", Locale.getDefault()).format(Date(millis))
+    }
+}
 
 /**
  * Detects whether a runtime status label indicates image generation tooling is running.

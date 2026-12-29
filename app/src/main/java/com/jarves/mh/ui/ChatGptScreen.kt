@@ -246,7 +246,7 @@ private data class SavedStandaloneChat(
 )
 
 private fun formatChatTime(millis: Long): String =
-    SimpleDateFormat("d MMM yyyy, h:mm a", Locale.getDefault()).format(Date(millis))
+    SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault()).format(Date(millis))
 
 private fun formatElapsedDuration(ms: Long): String {
     val secs = (ms / 1000L).coerceAtLeast(0L)
@@ -1233,6 +1233,47 @@ internal fun ChatGptScreen(
         if (!temporary) {
             store.saveActiveChatId(nextId)
         }
+    }
+
+    fun branchInNewChat(upToMsgId: String) {
+        val cutIdx = messages.indexOfFirst { it.id == upToMsgId }
+        if (cutIdx < 0) return
+        val currentTitle = savedChats.firstOrNull { it.id == activeChatId }?.title
+            ?.takeIf(String::isNotBlank)
+            ?: messages.firstOrNull { it.fromUser }?.text?.trim()?.replace(Regex("\\s+"), " ")?.take(36)
+            ?: "Chat"
+        val branchedMsgs = messages.subList(0, cutIdx + 1).map { m ->
+            m.copy(id = UUID.randomUUID().toString())
+        }
+        val branchId = UUID.randomUUID().toString()
+        val branchFolder = cleanFolderDisplayName(activeChatFolder)
+        if (StandaloneChatBgRunner.runningChatId != null) {
+            onStopAgent()
+            StandaloneChatBgRunner.stopCurrent(appContext)
+        }
+        StandaloneChatBgRunner.clearError(activeChatId)
+        val branchEntry = SavedStandaloneChat(
+            id = branchId,
+            title = "${currentTitle.take(32)} (Branch)",
+            folder = branchFolder,
+            updatedAt = System.currentTimeMillis(),
+            messages = branchedMsgs,
+            isCustomTitle = true,
+        )
+        savedChats = (listOf(branchEntry) + savedChats).sortedByDescending { it.updatedAt }
+        store.saveChats(savedChats)
+        store.saveActiveChatId(branchId)
+        unlockedChatIds.clear()
+        activeChatId = branchId
+        activeChatFolder = branchFolder
+        isTemporaryChatMode = false
+        pendingAttachmentLabel = null
+        pendingAttachmentMime = null
+        pendingAudioFile = null
+        promptDraft = ""
+        messages.clear()
+        messages.addAll(branchedMsgs)
+        Toast.makeText(context, "Branched in new chat", Toast.LENGTH_SHORT).show()
     }
 
     fun sendMessage(
@@ -3301,6 +3342,7 @@ internal fun ChatGptScreen(
                                         Toast.makeText(context, "Image attached — speak or type changes", Toast.LENGTH_SHORT).show()
                                     },
                                     onRegenerate = { reloadMessage(msg) },
+                                    onBranchInNewChat = { branchInNewChat(msg.id) },
                                 )
                             }
                             Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {

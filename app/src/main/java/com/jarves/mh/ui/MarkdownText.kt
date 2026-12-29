@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -693,6 +694,49 @@ private fun InlineMarkdownImageBlock(
                             expanded = moreMenuOpen,
                             onDismissRequest = { moreMenuOpen = false },
                         ) {
+                            imageMeta.timestampMillis?.let { ts ->
+                                Text(
+                                    text = formatRelativeMenuTimestamp(ts),
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                )
+                            }
+                            if (imageMeta.onBranchInNewChat != null) {
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.CallSplit,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    },
+                                    text = { Text("Branch in new chat", fontWeight = FontWeight.Medium) },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        imageMeta.onBranchInNewChat.invoke()
+                                    },
+                                )
+                            }
+                            if (imageMeta.onRegenerate != null) {
+                                if (imageMeta.onBranchInNewChat != null) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(19.dp)) },
+                                    text = { Text("Retry", fontWeight = FontWeight.Medium) },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        imageMeta.onRegenerate.invoke()
+                                    },
+                                )
+                            }
+                            if (imageMeta.onBranchInNewChat != null || imageMeta.onRegenerate != null) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                            }
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.Outlined.Share, null, Modifier.size(18.dp)) },
                                 text = { Text("Share image") },
@@ -751,16 +795,6 @@ private fun InlineMarkdownImageBlock(
                                     onClick = {
                                         moreMenuOpen = false
                                         imageMeta.onPreviewOriginal.invoke(originalSourceFile)
-                                    },
-                                )
-                            }
-                            if (imageMeta.onRegenerate != null) {
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)) },
-                                    text = { Text("Regenerate") },
-                                    onClick = {
-                                        moreMenuOpen = false
-                                        imageMeta.onRegenerate.invoke()
                                     },
                                 )
                             }
