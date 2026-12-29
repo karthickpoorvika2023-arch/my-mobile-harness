@@ -142,6 +142,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -8777,40 +8778,39 @@ private fun ChatTab(
                             }
                         }
                     }
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(bottom = 5.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         AnimatedVisibility(
                             visible = showQueuedFollowUpsExpanded,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.fillMaxWidth(),
                             enter = androidx.compose.animation.fadeIn(
                                 animationSpec = tween(180),
-                            ) + androidx.compose.animation.expandHorizontally(
+                            ) + androidx.compose.animation.expandVertically(
                                 animationSpec = tween(240),
-                                expandFrom = Alignment.End,
-                            ) + androidx.compose.animation.slideInHorizontally(
+                                expandFrom = Alignment.Bottom,
+                            ) + androidx.compose.animation.slideInVertically(
                                 animationSpec = tween(260),
-                                initialOffsetX = { fullWidth -> fullWidth / 2 },
+                                initialOffsetY = { fullHeight -> fullHeight / 2 },
                             ),
                             exit = androidx.compose.animation.fadeOut(
                                 animationSpec = tween(150),
-                            ) + androidx.compose.animation.shrinkHorizontally(
-                                animationSpec = tween(220),
-                                shrinkTowards = Alignment.End,
-                            ) + androidx.compose.animation.slideOutHorizontally(
-                                animationSpec = tween(220),
-                                targetOffsetX = { fullWidth -> fullWidth / 2 },
+                            ) + androidx.compose.animation.shrinkVertically(
+                                animationSpec = tween(200),
+                                shrinkTowards = Alignment.Bottom,
+                            ) + androidx.compose.animation.slideOutVertically(
+                                animationSpec = tween(200),
+                                targetOffsetY = { fullHeight -> fullHeight / 2 },
                             ),
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(end = 6.dp)
-                                    .heightIn(max = 180.dp)
+                                    .heightIn(max = 200.dp)
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -8844,22 +8844,42 @@ private fun ChatTab(
                             ),
                             shadowElevation = 2.dp,
                             modifier = Modifier
-                                .width(28.dp)
-                                .height(34.dp)
                                 .clip(CircleShape)
                                 .clickable { showQueuedFollowUpsExpanded = !showQueuedFollowUpsExpanded },
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.MoreVert,
+                                    imageVector = Icons.Default.MoreHoriz,
                                     contentDescription = if (showQueuedFollowUpsExpanded) {
                                         "Hide queued messages"
                                     } else {
                                         "Show queued messages"
                                     },
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .height(16.dp)
+                                        .widthIn(min = 16.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .padding(horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = queuedFollowUps.size.toString(),
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
