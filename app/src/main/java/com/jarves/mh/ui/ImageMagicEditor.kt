@@ -33,6 +33,7 @@ import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -106,6 +107,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -114,6 +116,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -1420,7 +1423,8 @@ internal fun MagicFullscreenImageViewer(
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 72.dp),
+                        .padding(horizontal = 12.dp, vertical = 72.dp)
+                        .clipToBounds(),
                     contentAlignment = Alignment.Center,
                 ) {
                     val density = LocalDensity.current
@@ -1442,9 +1446,54 @@ internal fun MagicFullscreenImageViewer(
                             (ry * (pixelGrid.height - 1)).roundToInt().coerceIn(0, pixelGrid.height - 1)
                     }
 
+                    var viewZoom by remember(bitmap) { mutableFloatStateOf(1f) }
+                    var viewPan by remember(bitmap) { mutableStateOf(Offset.Zero) }
+                    LaunchedEffect(activeTool) {
+                        if (activeTool != MagicSelectionTool.NONE && (viewZoom != 1f || viewPan != Offset.Zero)) {
+                            viewZoom = 1f
+                            viewPan = Offset.Zero
+                        }
+                    }
+
+                    fun clampViewPan(raw: Offset, curScale: Float): Offset {
+                        if (curScale <= 1f) return Offset.Zero
+                        val maxX = ((containerW * (curScale - 1f)) / 2f).coerceAtLeast(0f)
+                        val maxY = ((containerH * (curScale - 1f)) / 2f).coerceAtLeast(0f)
+                        return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .pointerInput(activeTool, bitmap) {
+                                if (activeTool == MagicSelectionTool.NONE) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            if (viewZoom > 1.05f) {
+                                                viewZoom = 1f
+                                                viewPan = Offset.Zero
+                                            } else {
+                                                viewZoom = 2.6f
+                                                viewPan = Offset.Zero
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            .pointerInput(activeTool, bitmap) {
+                                if (activeTool == MagicSelectionTool.NONE) {
+                                    detectTransformGestures { _, pan, zoom, _ ->
+                                        val nextZoom = (viewZoom * zoom).coerceIn(1f, 6f)
+                                        val nextPan = if (nextZoom <= 1.01f) {
+                                            Offset.Zero
+                                        } else {
+                                            clampViewPan(viewPan + pan, nextZoom)
+                                        }
+                                        viewZoom = nextZoom
+                                        viewPan = nextPan
+                                    }
+                                }
+                            }
                             .pointerInput(activeTool, tolerance, mask) {
                                 if (activeTool == MagicSelectionTool.MAGIC_WAND) {
                                     detectTapGestures { pos ->
@@ -1577,9 +1626,37 @@ internal fun MagicFullscreenImageViewer(
                         Image(
                             bitmap = bitmap,
                             contentDescription = label,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = viewZoom
+                                    scaleY = viewZoom
+                                    translationX = viewPan.x
+                                    translationY = viewPan.y
+                                },
                             contentScale = ContentScale.Fit,
                         )
+                        if (viewZoom > 1.08f && activeTool == MagicSelectionTool.NONE) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.Black.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 14.dp)
+                                    .clickable {
+                                        viewZoom = 1f
+                                        viewPan = Offset.Zero
+                                    },
+                            ) {
+                                Text(
+                                    text = "${"%.1f".format(viewZoom)}x · Reset",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
                         overlayBitmap?.let { overlay ->
                             Image(
                                 bitmap = overlay,

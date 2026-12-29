@@ -1621,10 +1621,9 @@ internal fun ChatGptLibraryDialog(
                     Box(Modifier.weight(1f).fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
                         val bmp = fullBmp
                         if (isImg && bmp != null) {
-                            Image(
+                            ZoomableImageBox(
                                 bitmap = bmp,
                                 contentDescription = item.title,
-                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {

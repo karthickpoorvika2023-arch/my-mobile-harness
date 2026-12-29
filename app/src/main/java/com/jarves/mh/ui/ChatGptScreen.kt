@@ -1946,17 +1946,16 @@ internal fun ChatGptScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.96f))
-                    .statusBarsPadding()
-                    .clickable { previewChatImageFile = null },
+                    .statusBarsPadding(),
                 contentAlignment = Alignment.Center,
             ) {
                 val bmp = fullBmp
                 if (bmp != null) {
-                    Image(
+                    ZoomableImageBox(
                         bitmap = bmp,
                         contentDescription = imgFile.name,
-                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize().padding(12.dp),
+                        onSingleTap = { previewChatImageFile = null },
                     )
                 }
                 Surface(

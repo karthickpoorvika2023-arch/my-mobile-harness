@@ -1173,10 +1173,9 @@ internal fun ChatGptImagesHubDialog(
                     Box(Modifier.weight(1f).fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                         val img = bmp
                         if (img != null) {
-                            Image(
+                            ZoomableImageBox(
                                 bitmap = img,
                                 contentDescription = entry.title,
-                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
