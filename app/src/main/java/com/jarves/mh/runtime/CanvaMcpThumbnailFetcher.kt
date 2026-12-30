@@ -3,6 +3,7 @@ package com.jarves.mh.runtime
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -18,15 +19,19 @@ internal data class CanvaDesignPreview(
     val file: File,
     val bitmap: ImageBitmap,
     val title: String? = null,
+    val editUrl: String? = null,
 )
 
 /**
  * Fetches live preview thumbnails for Canva designs directly through the user's
  * OAuth-connected Canva MCP server (`read-design` with `thumbnails`, falling back
- * to `get-design-thumbnails`), caching results both in memory and in `cacheDir`.
+ * to `get-design-thumbnails`), supporting Streamable HTTP + SSE responses,
+ * `MCP-Protocol-Version` negotiation, `media.canva.com` URLs, and inline base64 PNGs.
  */
 internal object CanvaMcpThumbnailFetcher {
-    private const val HTTP_TIMEOUT_MS = 18_000
+    private const val INITIAL_PROTOCOL_VERSION = "2025-11-25"
+    private const val HTTP_TIMEOUT_MS = 20_000
+    private const val USER_AGENT = "MH-Custom/1.0 (Android)"
     private val memoryCache = LruCache<String, CanvaDesignPreview>(32)
     private val URL_EXTRACT_REGEX = Regex("""https://[^\s"'<>\\]+""")
 
@@ -72,7 +77,7 @@ internal object CanvaMcpThumbnailFetcher {
                     ?.let { hdrs.optString(it) }
             }?.takeIf(String::isNotBlank) ?: return@withContext null
 
-            val sessionId = initializeSession(endpoint, authHeader)
+            val session = initializeSession(endpoint, authHeader)
 
             // Primary: official `read-design` with thumbnails + design_metadata (works for posters, slides, AND docs)
             val primaryArgs = JSONObject()
@@ -80,28 +85,50 @@ internal object CanvaMcpThumbnailFetcher {
                 .put(
                     "filter",
                     JSONObject()
-                        .put("fields", JSONArray().put("thumbnails").put("design_metadata"))
+                        .put("fields", JSONArray().put("design_metadata").put("thumbnails"))
                         .put("thumbnail_pages", JSONArray().put(1)),
                 )
                 .put("user_intent", "Preview Canva design thumbnail inside MH Custom chat")
 
-            var responsePayload = callMcpTool(endpoint, authHeader, sessionId, "read-design", primaryArgs)
-            var (thumbUrl, title) = extractThumbnailAndTitle(responsePayload)
+            var responsePayload = callMcpTool(endpoint, authHeader, session, "read-design", primaryArgs)
+            var parsed = extractPreviewData(responsePayload)
 
             // Fallback: `get-design-thumbnails`
-            if (thumbUrl.isNullOrBlank()) {
+            if (parsed.thumbUrl.isNullOrBlank() && parsed.inlineBytes == null) {
                 val fallbackArgs = JSONObject()
                     .put("design_id", designIdOrUrl)
                     .put("limit", 1)
                     .put("user_intent", "Preview Canva design thumbnail inside MH Custom chat")
-                responsePayload = callMcpTool(endpoint, authHeader, sessionId, "get-design-thumbnails", fallbackArgs)
-                val fallbackPair = extractThumbnailAndTitle(responsePayload)
-                thumbUrl = fallbackPair.first
-                if (title.isNullOrBlank()) title = fallbackPair.second
+                responsePayload = callMcpTool(endpoint, authHeader, session, "get-design-thumbnails", fallbackArgs)
+                val fallback = extractPreviewData(responsePayload)
+                parsed = parsed.copy(
+                    thumbUrl = fallback.thumbUrl ?: parsed.thumbUrl,
+                    inlineBytes = fallback.inlineBytes ?: parsed.inlineBytes,
+                    title = parsed.title ?: fallback.title,
+                    editUrl = parsed.editUrl ?: fallback.editUrl,
+                )
             }
 
-            val finalUrl = thumbUrl?.takeIf { it.startsWith("https://") } ?: return@withContext null
-            val bytes = downloadBytes(finalUrl) ?: return@withContext null
+            // Fallback 2: `get-design-pages`
+            if (parsed.thumbUrl.isNullOrBlank() && parsed.inlineBytes == null) {
+                val pagesArgs = JSONObject()
+                    .put("design_id", designIdOrUrl)
+                    .put("limit", 1)
+                    .put("user_intent", "Preview first page thumbnail of Canva design")
+                responsePayload = callMcpTool(endpoint, authHeader, session, "get-design-pages", pagesArgs)
+                val pagesParsed = extractPreviewData(responsePayload)
+                parsed = parsed.copy(
+                    thumbUrl = pagesParsed.thumbUrl ?: parsed.thumbUrl,
+                    inlineBytes = pagesParsed.inlineBytes ?: parsed.inlineBytes,
+                    title = parsed.title ?: pagesParsed.title,
+                    editUrl = parsed.editUrl ?: pagesParsed.editUrl,
+                )
+            }
+
+            val bytes = parsed.inlineBytes
+                ?: parsed.thumbUrl?.takeIf { it.startsWith("https://") }?.let(::downloadBytes)
+                ?: return@withContext null
+
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
             val scaled = scaleDownIfNeeded(decoded, maxDim = 1280)
             cacheFile.outputStream().use { out ->
@@ -111,14 +138,24 @@ internal object CanvaMcpThumbnailFetcher {
             val preview = CanvaDesignPreview(
                 file = cacheFile,
                 bitmap = scaled.asImageBitmap(),
-                title = title?.takeIf(String::isNotBlank),
+                title = parsed.title?.takeIf(String::isNotBlank),
+                editUrl = parsed.editUrl?.takeIf { it.startsWith("https://") },
             )
             memoryCache.put(safeKey, preview)
             preview
         }.getOrNull()
     }
 
-    private fun initializeSession(endpoint: String, authHeader: String): String? {
+    private data class McpSession(val sessionId: String?, val protocolVersion: String)
+
+    private data class ParsedPreview(
+        val thumbUrl: String? = null,
+        val inlineBytes: ByteArray? = null,
+        val title: String? = null,
+        val editUrl: String? = null,
+    )
+
+    private fun initializeSession(endpoint: String, authHeader: String): McpSession {
         val payload = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 1)
@@ -126,24 +163,36 @@ internal object CanvaMcpThumbnailFetcher {
             .put(
                 "params",
                 JSONObject()
-                    .put("protocolVersion", "2025-03-26")
+                    .put("protocolVersion", INITIAL_PROTOCOL_VERSION)
                     .put("capabilities", JSONObject())
                     .put("clientInfo", JSONObject().put("name", "MH Custom").put("version", "1.0")),
             )
-        val (_, sessionId) = postMcp(endpoint, authHeader, null, payload)
+        val (reply, sessionId) = postMcp(
+            endpoint = endpoint,
+            authHeader = authHeader,
+            session = McpSession(null, INITIAL_PROTOCOL_VERSION),
+            body = payload,
+            expectedId = 1,
+        )
+        val negotiatedVersion = runCatching {
+            JSONObject(reply).optJSONObject("result")?.optString("protocolVersion")
+                ?.takeIf(String::isNotBlank)
+        }.getOrNull() ?: INITIAL_PROTOCOL_VERSION
+
+        val session = McpSession(sessionId, negotiatedVersion)
         runCatching {
             val notify = JSONObject()
                 .put("jsonrpc", "2.0")
                 .put("method", "notifications/initialized")
-            postMcp(endpoint, authHeader, sessionId, notify)
+            postMcp(endpoint, authHeader, session, notify, expectedId = null)
         }
-        return sessionId
+        return session
     }
 
     private fun callMcpTool(
         endpoint: String,
         authHeader: String,
-        sessionId: String?,
+        session: McpSession,
         toolName: String,
         arguments: JSONObject,
     ): String {
@@ -157,14 +206,15 @@ internal object CanvaMcpThumbnailFetcher {
                     .put("name", toolName)
                     .put("arguments", arguments),
             )
-        return postMcp(endpoint, authHeader, sessionId, payload).first
+        return postMcp(endpoint, authHeader, session, payload, expectedId = 2).first
     }
 
     private fun postMcp(
         endpoint: String,
         authHeader: String,
-        sessionId: String?,
+        session: McpSession,
         body: JSONObject,
+        expectedId: Int?,
     ): Pair<String, String?> {
         val bytes = body.toString().toByteArray(Charsets.UTF_8)
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -175,8 +225,10 @@ internal object CanvaMcpThumbnailFetcher {
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json, text/event-stream")
             setRequestProperty("Authorization", authHeader)
-            if (!sessionId.isNullOrBlank()) {
-                setRequestProperty("Mcp-Session-Id", sessionId)
+            setRequestProperty("MCP-Protocol-Version", session.protocolVersion)
+            setRequestProperty("User-Agent", USER_AGENT)
+            if (!session.sessionId.isNullOrBlank()) {
+                setRequestProperty("Mcp-Session-Id", session.sessionId)
             }
             setFixedLengthStreamingMode(bytes.size)
         }
@@ -184,17 +236,17 @@ internal object CanvaMcpThumbnailFetcher {
             conn.outputStream.use { it.write(bytes) }
             val nextSession = conn.getHeaderField("Mcp-Session-Id")
                 ?: conn.getHeaderField("mcp-session-id")
-                ?: sessionId
+                ?: session.sessionId
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            extractSseOrJson(text) to nextSession
+            extractSseOrJson(text, expectedId) to nextSession
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun extractSseOrJson(raw: String): String {
+    private fun extractSseOrJson(raw: String, expectedId: Int?): String {
         val trimmed = raw.trim()
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) return trimmed
         val dataLines = trimmed.lineSequence()
@@ -202,39 +254,68 @@ internal object CanvaMcpThumbnailFetcher {
             .map { it.removePrefix("data:").trim() }
             .filter { it.startsWith("{") || it.startsWith("[") }
             .toList()
+        if (expectedId != null) {
+            dataLines.firstOrNull { line ->
+                runCatching { JSONObject(line).optInt("id", -1) == expectedId }.getOrDefault(false)
+            }?.let { return it }
+        }
         return dataLines.lastOrNull() ?: trimmed
     }
 
-    private fun extractThumbnailAndTitle(rawJson: String): Pair<String?, String?> {
-        if (rawJson.isBlank()) return null to null
+    private fun extractPreviewData(rawJson: String): ParsedPreview {
+        if (rawJson.isBlank()) return ParsedPreview()
         var bestThumb: String? = null
+        var inlineBytes: ByteArray? = null
         var foundTitle: String? = null
+        var foundEditUrl: String? = null
+
+        fun isLikelyImageUrl(url: String, keyHint: String): Boolean {
+            if (!url.startsWith("https://")) return false
+            val low = url.lowercase()
+            return keyHint.contains("thumb", true) ||
+                "media.canva.com" in low ||
+                "canva-usercontent" in low ||
+                "media-public.canva" in low ||
+                "document-export.canva" in low ||
+                "document-image" in low ||
+                "thumbnail" in low ||
+                low.contains(".png") ||
+                low.contains(".jpg") ||
+                low.contains(".jpeg") ||
+                low.contains(".webp")
+        }
 
         fun inspectNode(node: Any?, keyHint: String = "") {
             when (node) {
                 is JSONObject -> {
                     if (foundTitle == null) {
                         val t = node.optString("title").trim()
-                        if (t.isNotBlank() && t.length <= 120) foundTitle = t
+                        if (t.isNotBlank() && t.length <= 140) foundTitle = t
                     }
-                    // Direct thumbnail objects like { "url": "https://...", "width": ... }
-                    val url = node.optString("url").trim()
-                    if (bestThumb == null && url.startsWith("https://") &&
-                        (keyHint.contains("thumb", true) ||
-                            url.contains("canva-usercontent", true) ||
-                            url.contains("media-public.canva", true) ||
-                            url.contains("document-export.canva", true) ||
-                            url.contains("thumbnail", true) ||
-                            node.has("width") || node.has("height"))
-                    ) {
+                    if (foundEditUrl == null) {
+                        val eu = node.optString("edit_url").trim()
+                        if (eu.startsWith("https://")) foundEditUrl = eu
+                    }
+                    // MCP inline image block: { "type": "image", "data": "<base64>", "mimeType": "image/png" }
+                    if (inlineBytes == null && node.optString("type") == "image") {
+                        val b64 = node.optString("data").trim()
+                        if (b64.length > 64) {
+                            runCatching {
+                                val raw = Base64.decode(b64, Base64.DEFAULT)
+                                if (raw.size > 100) inlineBytes = raw
+                            }
+                        }
+                    }
+                    val url = node.optString("url").replace("\\u0026", "&").trim()
+                    if (bestThumb == null && isLikelyImageUrl(url, keyHint)) {
                         bestThumb = url
                     }
-                    val thumbUrl = node.optString("thumbnail_url").trim()
+                    val thumbUrl = node.optString("thumbnail_url").replace("\\u0026", "&").trim()
                     if (bestThumb == null && thumbUrl.startsWith("https://")) {
                         bestThumb = thumbUrl
                     }
                     node.keys().forEach { k ->
-                        inspectNode(node.opt(k), k)
+                        if (k != "data") inspectNode(node.opt(k), k)
                     }
                 }
                 is JSONArray -> {
@@ -249,17 +330,11 @@ internal object CanvaMcpThumbnailFetcher {
                             if (s.startsWith("{")) inspectNode(JSONObject(s), keyHint)
                             else inspectNode(JSONArray(s), keyHint)
                         }
-                    } else if (bestThumb == null) {
-                        val match = URL_EXTRACT_REGEX.findAll(s)
+                    } else if (bestThumb == null && s.contains("https://")) {
+                        val unescaped = s.replace("\\u0026", "&").replace("\\/", "/")
+                        val match = URL_EXTRACT_REGEX.findAll(unescaped)
                             .map { it.value.trimEnd('.', ',', ';', ')', ']') }
-                            .firstOrNull { u ->
-                                u.contains("canva-usercontent", true) ||
-                                    u.contains("document-export.canva", true) ||
-                                    u.contains("thumbnail", true) ||
-                                    u.contains(".png", true) ||
-                                    u.contains(".jpg", true) ||
-                                    u.contains(".webp", true)
-                            }
+                            .firstOrNull { u -> isLikelyImageUrl(u, keyHint) }
                         if (match != null) bestThumb = match
                     }
                 }
@@ -267,7 +342,12 @@ internal object CanvaMcpThumbnailFetcher {
         }
 
         runCatching { inspectNode(JSONObject(rawJson)) }
-        return bestThumb to foundTitle
+        return ParsedPreview(
+            thumbUrl = bestThumb,
+            inlineBytes = inlineBytes,
+            title = foundTitle,
+            editUrl = foundEditUrl,
+        )
     }
 
     private fun downloadBytes(url: String): ByteArray? {
@@ -276,6 +356,8 @@ internal object CanvaMcpThumbnailFetcher {
             instanceFollowRedirects = true
             connectTimeout = HTTP_TIMEOUT_MS
             readTimeout = HTTP_TIMEOUT_MS
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", "image/*,*/*")
         }
         return try {
             if (conn.responseCode in 200..299) conn.inputStream.use { it.readBytes() } else null

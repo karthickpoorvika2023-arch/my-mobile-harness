@@ -635,6 +635,37 @@ class ChatGptCustomizeStore(context: Context) {
     fun loadRemoteHostUrl(): String = prefs.getString(KEY_REMOTE_URL, "")?.trim().orEmpty()
     fun saveRemoteHostUrl(url: String) { prefs.edit().putString(KEY_REMOTE_URL, url.trim()).apply() }
 
+    fun loadCustomRefSites(): List<CustomRefSite> {
+        val raw = prefs.getString(KEY_CUSTOM_REF_SITES, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val url = obj.optString("url").trim()
+                if (url.isBlank()) return@mapNotNull null
+                val name = obj.optString("name").trim().ifBlank { deriveRefSiteName(url) }
+                CustomRefSite(
+                    id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                    name = name,
+                    url = url,
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCustomRefSites(sites: List<CustomRefSite>) {
+        val arr = JSONArray()
+        sites.forEach { s ->
+            arr.put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("name", s.name)
+                    .put("url", s.url),
+            )
+        }
+        prefs.edit().putString(KEY_CUSTOM_REF_SITES, arr.toString()).apply()
+    }
+
     fun buildContextPrefix(): String {
         val personality = loadPersonality()
         val memories = loadMemories()
@@ -663,7 +694,22 @@ class ChatGptCustomizeStore(context: Context) {
         private const val KEY_SCHEDULED = "scheduled_tasks_json"
         private const val KEY_REMOTE_ENABLED = "remote_enabled"
         private const val KEY_REMOTE_URL = "remote_url"
+        private const val KEY_CUSTOM_REF_SITES = "custom_ref_sites_json"
     }
+}
+
+data class CustomRefSite(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val url: String,
+)
+
+internal fun deriveRefSiteName(url: String): String {
+    val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+        .removePrefix("www.")
+        .substringBefore('.')
+    return host.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        .ifBlank { "Site" }
 }
 
 private fun formatMemoryAge(memories: List<MemoryEntry>): String {
@@ -1766,7 +1812,7 @@ fun ChatGptPluginsDialog(
 }
 
 @Composable
-private fun GoogleGLogoTile(sizeDp: Int = 58) {
+internal fun GoogleGLogoTile(sizeDp: Int = 58) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = Color.White,

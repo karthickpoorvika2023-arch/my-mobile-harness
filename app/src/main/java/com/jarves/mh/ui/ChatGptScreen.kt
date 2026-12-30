@@ -1152,6 +1152,8 @@ internal fun ChatGptScreen(
     var pendingLinkUrl by remember { mutableStateOf<String?>(null) }
     var showEmbeddedBrowser by remember { mutableStateOf(false) }
     var showRefSideDock by remember { mutableStateOf(false) }
+    var customRefSites by remember { mutableStateOf(customizeStore.loadCustomRefSites()) }
+    var showAddRefSiteDialog by remember { mutableStateOf(false) }
     val browserController = rememberInAppBrowserController(prefsName = STANDALONE_BROWSER_PREFS_NAME)
     var apiKeyDraft by remember { mutableStateOf(getOpenAiApiKey()) }
     var saveFolderDraft by remember { mutableStateOf("") }
@@ -4479,6 +4481,7 @@ internal fun ChatGptScreen(
                 QuickRefSidePanel(
                     surfaceColor = surfaceColor,
                     accentColor = chatGptBlue,
+                    customSites = customRefSites,
                     onUpload = {
                         showRefSideDock = false
                         runCatching {
@@ -4522,9 +4525,47 @@ internal fun ChatGptScreen(
                         browserController.openLinkInPersistentTab("https://images.google.com/")
                         showEmbeddedBrowser = true
                     },
+                    onOpenCustomSite = { site ->
+                        showRefSideDock = false
+                        browserController.openLinkInPersistentTab(site.url)
+                        showEmbeddedBrowser = true
+                    },
+                    onAddCustomSite = {
+                        showRefSideDock = false
+                        showAddRefSiteDialog = true
+                    },
+                    onRemoveCustomSite = { site ->
+                        val updated = customRefSites.filterNot { it.id == site.id }
+                        customRefSites = updated
+                        customizeStore.saveCustomRefSites(updated)
+                    },
                     onClose = { showRefSideDock = false },
                 )
             }
+        }
+
+        if (showAddRefSiteDialog) {
+            AddCustomRefSiteDialog(
+                onAdd = { name, rawUrl ->
+                    val normalized = rawUrl.trim().let {
+                        when {
+                            it.startsWith("https://", true) || it.startsWith("http://", true) -> it
+                            else -> "https://$it"
+                        }
+                    }
+                    val finalName = name.trim().ifBlank { deriveRefSiteName(normalized) }
+                    val existing = customRefSites.any { it.url.equals(normalized, ignoreCase = true) }
+                    if (!existing) {
+                        val updated = customRefSites + CustomRefSite(name = finalName, url = normalized)
+                        customRefSites = updated
+                        customizeStore.saveCustomRefSites(updated)
+                    }
+                    showAddRefSiteDialog = false
+                    showRefSideDock = true
+                    Toast.makeText(context, "$finalName added", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showAddRefSiteDialog = false },
+            )
         }
 
         // Left slide-out Chats & Folders drawer (with Rename + Save to Folder + Delete)
@@ -5531,26 +5572,85 @@ private fun openUrlInCanvaApp(context: Context, url: String, fallbackDesignId: S
     return false
 }
 
+private val refSiteFaviconCache = android.util.LruCache<String, ImageBitmap>(40)
+
+@Composable
+private fun rememberRefSiteFavicon(context: Context, siteUrl: String): ImageBitmap? {
+    val host = remember(siteUrl) {
+        runCatching { Uri.parse(siteUrl).host?.lowercase(Locale.US)?.removePrefix("www.").orEmpty() }
+            .getOrDefault("")
+            .replace(Regex("[^a-z0-9.-]"), "")
+    }
+    var bmp by remember(host) { mutableStateOf(if (host.isNotBlank()) refSiteFaviconCache.get(host) else null) }
+    LaunchedEffect(host) {
+        if (host.isBlank() || bmp != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "ref_favicons").apply { mkdirs() }
+            val cacheFile = File(dir, "$host.png")
+            if (cacheFile.isFile && cacheFile.length() > 0L) {
+                runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath)?.asImageBitmap() }
+                    .getOrNull()
+                    ?.also { return@withContext it }
+            }
+            runCatching {
+                val faviconUrl = "https://www.google.com/s2/favicons?domain=$host&sz=128"
+                val conn = (java.net.URL(faviconUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    instanceFollowRedirects = true
+                }
+                try {
+                    if (conn.responseCode in 200..299) {
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (decoded != null) {
+                            cacheFile.outputStream().use { out ->
+                                decoded.compress(Bitmap.CompressFormat.PNG, 95, out)
+                            }
+                            decoded.asImageBitmap()
+                        } else null
+                    } else null
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            refSiteFaviconCache.put(host, loaded)
+            bmp = loaded
+        }
+    }
+    return bmp
+}
+
 @Composable
 private fun QuickRefSidePanel(
     surfaceColor: Color,
     accentColor: Color,
+    customSites: List<CustomRefSite>,
     onUpload: () -> Unit,
     onPinterest: () -> Unit,
     onBehance: () -> Unit,
     onGoogle: () -> Unit,
+    onOpenCustomSite: (CustomRefSite) -> Unit,
+    onAddCustomSite: () -> Unit,
+    onRemoveCustomSite: (CustomRefSite) -> Unit,
     onClose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     Surface(
         shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
         color = surfaceColor,
         border = BorderStroke(0.8.dp, colors.outlineVariant.copy(alpha = 0.6f)),
         shadowElevation = 10.dp,
-        modifier = Modifier.width(182.dp),
+        modifier = Modifier.width(204.dp),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            modifier = Modifier
+                .padding(horizontal = 10.dp, vertical = 12.dp)
+                .heightIn(max = 380.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
@@ -5575,40 +5675,172 @@ private fun QuickRefSidePanel(
                 )
             }
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
-            QuickRefDockRow(
-                icon = Icons.Outlined.PhotoLibrary,
-                label = "Upload",
-                tint = accentColor,
-                onClick = onUpload,
+            QuickRefBrandRow(label = "Upload", onClick = onUpload) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = accentColor.copy(alpha = 0.16f),
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Outlined.PhotoLibrary,
+                            contentDescription = "Upload",
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+            QuickRefBrandRow(label = "Pinterest", onClick = onPinterest) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFFE60023),
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "P",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        )
+                    }
+                }
+            }
+            QuickRefBrandRow(label = "Behance", onClick = onBehance) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = Color(0xFF1769FF),
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Bē",
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                }
+            }
+            QuickRefBrandRow(label = "Google", onClick = onGoogle) {
+                GoogleGLogoTile(sizeDp = 30)
+            }
+
+            if (customSites.isNotEmpty()) {
+                HorizontalDivider(
+                    color = colors.outlineVariant.copy(alpha = 0.3f),
+                    modifier = Modifier.padding(vertical = 2.dp),
+                )
+                customSites.forEach { site ->
+                    val favicon = rememberRefSiteFavicon(context, site.url)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenCustomSite(site) }
+                            .padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (favicon != null) {
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = Color.White,
+                                border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.08f)),
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Image(
+                                    bitmap = favicon,
+                                    contentDescription = site.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().padding(3.dp),
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = accentColor.copy(alpha = 0.2f),
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = site.name.take(1).uppercase(Locale.US),
+                                        color = accentColor,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = site.name,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { onRemoveCustomSite(site) },
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remove ${site.name}",
+                                tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                color = colors.outlineVariant.copy(alpha = 0.3f),
+                modifier = Modifier.padding(vertical = 2.dp),
             )
-            QuickRefDockRow(
-                icon = Icons.Default.Search,
-                label = "Pinterest",
-                tint = Color(0xFFE60023),
-                onClick = onPinterest,
-            )
-            QuickRefDockRow(
-                icon = Icons.Default.Search,
-                label = "Behance",
-                tint = Color(0xFF1769FF),
-                onClick = onBehance,
-            )
-            QuickRefDockRow(
-                icon = Icons.Default.Language,
-                label = "Google",
-                tint = Color(0xFF34A853),
-                onClick = onGoogle,
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onAddCustomSite)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.onSurface.copy(alpha = 0.1f),
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add site",
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = "Add site",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun QuickRefDockRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun QuickRefBrandRow(
     label: String,
-    tint: Color,
     onClick: () -> Unit,
+    badge: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
@@ -5616,19 +5848,11 @@ private fun QuickRefDockRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Surface(
-            shape = CircleShape,
-            color = tint.copy(alpha = 0.14f),
-            modifier = Modifier.size(30.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
-            }
-        }
+        badge()
         Text(
             text = label,
             fontSize = 13.5.sp,
@@ -5638,6 +5862,78 @@ private fun QuickRefDockRow(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddCustomRefSiteDialog(
+    onAdd: (name: String, url: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var urlDraft by remember { mutableStateOf("") }
+    var nameDraft by remember { mutableStateOf("") }
+    val suggestions = remember {
+        listOf(
+            "Dribbble" to "https://dribbble.com/",
+            "Freepik" to "https://www.freepik.com/",
+            "Unsplash" to "https://unsplash.com/",
+            "Mobbin" to "https://mobbin.com/",
+            "Figma" to "https://www.figma.com/community",
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add reference site", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Site logo is fetched automatically from its domain.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    suggestions.forEach { (label, presetUrl) ->
+                        FilterChip(
+                            selected = urlDraft.equals(presetUrl, ignoreCase = true),
+                            onClick = {
+                                nameDraft = label
+                                urlDraft = presetUrl
+                            },
+                            label = { Text(label, fontSize = 12.sp) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = urlDraft,
+                    onValueChange = { urlDraft = it },
+                    label = { Text("Website URL (e.g. dribbble.com)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    label = { Text("Display name (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = urlDraft.trim().contains('.'),
+                onClick = { onAdd(nameDraft, urlDraft) },
+            ) {
+                Text("Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
@@ -5716,10 +6012,15 @@ private fun CanvaDesignActionCard(
                     trackColor = Color.Transparent,
                 )
             }
+            val openTarget: () -> Unit = {
+                val targetUrl = preview?.editUrl ?: canvaUrl
+                val opened = openUrlInCanvaApp(context, targetUrl, designId)
+                if (!opened) onOpenApp()
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpenApp)
+                    .clickable(onClick = openTarget)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -5770,7 +6071,7 @@ private fun CanvaDesignActionCard(
                     color = Color(0xFF00C4CC),
                     modifier = Modifier
                         .clip(CircleShape)
-                        .clickable(onClick = onOpenApp),
+                        .clickable(onClick = openTarget),
                 ) {
                     Text(
                         text = "Open App",
