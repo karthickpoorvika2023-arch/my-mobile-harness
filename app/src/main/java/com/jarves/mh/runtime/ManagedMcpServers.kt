@@ -167,6 +167,8 @@ internal fun decodeMcpServers(json: String): List<ManagedMcpServer> {
 
 internal fun nativeMcpConfig(kind: AgentKind, config: JSONObject): JSONObject? {
     val result = JSONObject(config.toString())
+    // Strip internal OAuth metadata so native agent CLIs only receive standard MCP config keys.
+    result.remove("oauth")
     val transport = mcpTransport(config)
     if (transport == null) return result.takeIf { kind == AgentKind.CLAUDE_CODE }
     if (kind == AgentKind.DEEPSEEK_HARNESS) {

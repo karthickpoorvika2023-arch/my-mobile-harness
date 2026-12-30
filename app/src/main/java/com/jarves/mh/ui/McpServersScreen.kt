@@ -5,6 +5,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -66,6 +69,7 @@ import com.jarves.mh.R
 import com.jarves.mh.model.AgentKind
 import com.jarves.mh.runtime.ManagedMcpServer
 import com.jarves.mh.runtime.ManagedMcpServers
+import com.jarves.mh.runtime.McpOAuthClient
 import com.jarves.mh.runtime.McpTransport
 import com.jarves.mh.runtime.importMcpServers
 import com.jarves.mh.runtime.mcpTransport
@@ -82,6 +86,7 @@ private data class McpEditor(val server: ManagedMcpServer? = null, val importJso
 
 private sealed interface McpTestStatus {
     data object Running : McpTestStatus
+    data class OAuthRunning(val step: String) : McpTestStatus
     data class Connected(val tools: List<String>) : McpTestStatus
     data class Failed(val message: String) : McpTestStatus
 }
@@ -92,6 +97,7 @@ internal fun McpServersScreen(onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { ManagedMcpServers(context) }
     val scope = rememberCoroutineScope()
+    val toolbarArgb = MaterialTheme.colorScheme.surface.toArgb()
     var servers by remember { mutableStateOf<List<ManagedMcpServer>?>(null) }
     var editor by remember { mutableStateOf<McpEditor?>(null) }
     var remove by remember { mutableStateOf<ManagedMcpServer?>(null) }
@@ -103,15 +109,87 @@ internal fun McpServersScreen(onBack: () -> Unit) {
     val failure = stringResource(R.string.mcp_operation_failed)
 
     fun test(server: ManagedMcpServer) {
-        if (testStatuses[server.name] == McpTestStatus.Running) return
+        if (testStatuses[server.name] == McpTestStatus.Running ||
+            testStatuses[server.name] is McpTestStatus.OAuthRunning
+        ) return
         testStatuses[server.name] = McpTestStatus.Running
         scope.launch {
             try {
-                testStatuses[server.name] = McpTestStatus.Connected(testMcpConnection(context, server))
+                val refreshed = McpOAuthClient.refreshIfExpired(server)
+                val target = if (refreshed != null) {
+                    withContext(Dispatchers.IO) { store.put(listOf(refreshed), replacing = server.name) }
+                    servers = withContext(Dispatchers.IO) { store.list() }
+                    refreshed
+                } else {
+                    server
+                }
+                testStatuses[server.name] = McpTestStatus.Connected(testMcpConnection(context, target))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failed: Exception) {
                 testStatuses[server.name] = McpTestStatus.Failed(failed.localizedMessage ?: failure)
+            }
+        }
+    }
+
+    fun signInOAuth(server: ManagedMcpServer) {
+        if (testStatuses[server.name] == McpTestStatus.Running ||
+            testStatuses[server.name] is McpTestStatus.OAuthRunning
+        ) return
+        testStatuses[server.name] = McpTestStatus.OAuthRunning("Starting OAuth sign-in…")
+        error = null
+        scope.launch {
+            try {
+                val updated = McpOAuthClient.authorizeAndSave(
+                    context = context,
+                    server = server,
+                    toolbarColorArgb = toolbarArgb,
+                    onStatus = { step ->
+                        scope.launch(Dispatchers.Main) {
+                            testStatuses[server.name] = McpTestStatus.OAuthRunning(step)
+                        }
+                    },
+                )
+                withContext(Dispatchers.IO) { store.put(listOf(updated), replacing = server.name) }
+                servers = withContext(Dispatchers.IO) { store.list() }
+                testStatuses[server.name] = McpTestStatus.Running
+                val tools = testMcpConnection(context, updated)
+                testStatuses[server.name] = McpTestStatus.Connected(tools)
+            } catch (cancelled: CancellationException) {
+                testStatuses.remove(server.name)
+                throw cancelled
+            } catch (failed: Exception) {
+                testStatuses[server.name] = McpTestStatus.Failed(failed.localizedMessage ?: "OAuth sign-in failed.")
+            }
+        }
+    }
+
+    fun connectCanvaPreset() {
+        scope.launch {
+            try {
+                val current = withContext(Dispatchers.IO) { store.list() }
+                val existing = current.firstOrNull { McpOAuthClient.isCanvaServer(it) }
+                val target = if (existing != null) {
+                    existing
+                } else {
+                    val created = ManagedMcpServer(
+                        name = "canva",
+                        config = JSONObject()
+                            .put("type", "http")
+                            .put("url", "https://mcp.canva.com/mcp")
+                            .put("headers", JSONObject()),
+                        agents = AgentKind.entries.toSet(),
+                        enabled = true,
+                    )
+                    withContext(Dispatchers.IO) { store.put(listOf(created)) }
+                    servers = withContext(Dispatchers.IO) { store.list() }
+                    created
+                }
+                signInOAuth(target)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failed: Exception) {
+                error = failed.localizedMessage ?: failure
             }
         }
     }
@@ -157,6 +235,10 @@ internal fun McpServersScreen(onBack: () -> Unit) {
                         }
                         DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
                             DropdownMenuItem(
+                                text = { Text("Connect Canva (OAuth)") },
+                                onClick = { addMenu = false; connectCanvaPreset() },
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.mcp_add_server)) },
                                 onClick = { addMenu = false; editor = McpEditor(); editorError = null },
                             )
@@ -200,6 +282,7 @@ internal fun McpServersScreen(onBack: () -> Unit) {
                             busy = busy,
                             testStatus = testStatuses[server.name],
                             onTest = { test(server) },
+                            onOAuthSignIn = { signInOAuth(server) },
                             onEdit = { editor = McpEditor(server); editorError = null },
                             onToggle = { operation { withContext(Dispatchers.IO) { store.toggle(server.name) } } },
                             onRemove = { remove = server },
@@ -238,18 +321,23 @@ internal fun McpServersScreen(onBack: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun McpServerCard(
     server: ManagedMcpServer,
     busy: Boolean,
     testStatus: McpTestStatus?,
     onTest: () -> Unit,
+    onOAuthSignIn: () -> Unit,
     onEdit: () -> Unit,
     onToggle: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val transport = mcpTransport(server.config)
-    val testing = testStatus == McpTestStatus.Running
+    val oauthRunning = testStatus is McpTestStatus.OAuthRunning
+    val testing = testStatus == McpTestStatus.Running || oauthRunning
+    val oauthConnected = McpOAuthClient.hasOAuthTokens(server)
+    val isHttp = transport == McpTransport.HTTP
     var menu by remember { mutableStateOf(false) }
     Surface(
         Modifier.fillMaxWidth(),
@@ -275,6 +363,14 @@ private fun McpServerCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (oauthConnected) {
+                        Text(
+                            text = "OAuth connected",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
                 Box {
                     IconButton(enabled = !busy && !testing, onClick = { menu = true }) {
@@ -298,19 +394,48 @@ private fun McpServerCard(
                 }
             }
             if (transport != null) {
-                OutlinedButton(enabled = !busy && !testing, onClick = onTest) {
-                    if (testing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isHttp) {
+                        Button(enabled = !busy && !testing, onClick = onOAuthSignIn) {
+                            if (oauthRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(
+                                when {
+                                    oauthRunning -> "Signing in…"
+                                    oauthConnected -> "Reconnect OAuth"
+                                    else -> "Sign in with OAuth"
+                                },
+                            )
+                        }
                     }
-                    Text(stringResource(if (testing) R.string.mcp_testing else R.string.mcp_connection_test))
+                    OutlinedButton(enabled = !busy && !testing, onClick = onTest) {
+                        if (testStatus == McpTestStatus.Running) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(stringResource(if (testStatus == McpTestStatus.Running) R.string.mcp_testing else R.string.mcp_connection_test))
+                    }
                 }
             }
             when (testStatus) {
+                is McpTestStatus.OAuthRunning -> Text(
+                    testStatus.step,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 is McpTestStatus.Connected -> {
                     val tools = testStatus.tools
                     Text(stringResource(R.string.mcp_tools_found, tools.size), style = MaterialTheme.typography.labelLarge)
@@ -436,6 +561,7 @@ private fun McpEditorDialog(
                         )
                         OutlinedTextField(
                             bearer, { bearer = it }, label = { Text(stringResource(R.string.mcp_bearer)) },
+                            supportingText = { Text("Leave blank for OAuth servers (like Canva) — save, then tap Sign in with OAuth.") },
                             singleLine = true, visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
