@@ -18,6 +18,7 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <package android:name="com.canva.editor" />
     </queries>
 
     <application

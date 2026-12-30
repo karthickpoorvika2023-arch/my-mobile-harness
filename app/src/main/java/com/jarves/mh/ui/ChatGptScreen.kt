@@ -1991,6 +1991,26 @@ internal fun ChatGptScreen(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (isCanvaLink(clickedUrl)) {
+                        Button(
+                            onClick = {
+                                val opened = openUrlInCanvaApp(context, clickedUrl)
+                                if (!opened) {
+                                    Toast.makeText(context, "Canva app not found — opening in browser", Toast.LENGTH_SHORT).show()
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(clickedUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                }
+                                pendingLinkUrl = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Open in Canva App")
+                        }
+                    }
                     Button(
                         onClick = {
                             browserController.openLinkInPersistentTab(clickedUrl)
@@ -3877,9 +3897,35 @@ internal fun ChatGptScreen(
                                             MarkdownText(
                                                 markdown = msg.text,
                                                 color = MaterialTheme.colorScheme.onBackground,
-                                                onOpenUrl = { url -> pendingLinkUrl = url },
+                                                onOpenUrl = { url ->
+                                                    if (isCanvaLink(url) && openUrlInCanvaApp(context, url)) {
+                                                        // Opened directly in the Canva Android app!
+                                                    } else {
+                                                        pendingLinkUrl = url
+                                                    }
+                                                },
                                                 project = standaloneProject,
                                             )
+                                            val canvaTarget = remember(msg.id, msg.text) {
+                                                extractFirstCanvaActionTarget(msg.text)
+                                            }
+                                            if (canvaTarget != null) {
+                                                Spacer(Modifier.height(10.dp))
+                                                CanvaDesignActionCard(
+                                                    canvaUrl = canvaTarget.first,
+                                                    designId = canvaTarget.second,
+                                                    onOpenApp = {
+                                                        val opened = openUrlInCanvaApp(context, canvaTarget.first, canvaTarget.second)
+                                                        if (!opened) {
+                                                            Toast.makeText(context, "Canva app not installed — opening browser", Toast.LENGTH_SHORT).show()
+                                                            pendingLinkUrl = canvaTarget.first
+                                                        }
+                                                    },
+                                                    onOpenBrowser = {
+                                                        pendingLinkUrl = canvaTarget.first
+                                                    },
+                                                )
+                                            }
                                         }
                                         if (msg.text.isNotBlank()) {
                                             val queueAfter = remember(messages.size, msg.id) {
@@ -5298,6 +5344,164 @@ private fun PendingAttachmentPreviewCard(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+private const val CANVA_ANDROID_PACKAGE = "com.canva.editor"
+private val CANVA_URL_REGEX = Regex("""https?://[^\s)\]>]+""")
+private val CANVA_DESIGN_URL_ID_REGEX = Regex("""canva\.com/design/(DA[A-Za-z0-9_-]{6,})""", RegexOption.IGNORE_CASE)
+private val CANVA_DESIGN_ID_REGEX = Regex("""\b(DA[A-Za-z0-9_-]{8,16})\b""")
+
+private fun isCanvaLink(url: String): Boolean {
+    val host = runCatching { Uri.parse(url).host?.lowercase(Locale.US).orEmpty() }.getOrDefault("")
+    return host == "canva.com" || host.endsWith(".canva.com") ||
+        host == "canva.link" || host.endsWith(".canva.link")
+}
+
+private fun extractCanvaDesignId(urlOrText: String): String? =
+    CANVA_DESIGN_URL_ID_REGEX.find(urlOrText)?.groupValues?.getOrNull(1)
+        ?: CANVA_DESIGN_ID_REGEX.find(urlOrText)?.groupValues?.getOrNull(1)
+
+private fun extractFirstCanvaActionTarget(text: String): Pair<String, String?>? {
+    if (!text.contains("canva", ignoreCase = true) && !text.contains("canva.link", ignoreCase = true)) {
+        return null
+    }
+    val urls = CANVA_URL_REGEX.findAll(text)
+        .map { it.value.trimEnd('.', ',', ';', ')', ']', '"', '\'') }
+        .filter(::isCanvaLink)
+        .toList()
+    val preferredUrl = urls.firstOrNull { it.contains("/design/", ignoreCase = true) || it.contains("canva.link", ignoreCase = true) }
+        ?: urls.firstOrNull()
+    val designId = preferredUrl?.let { CANVA_DESIGN_URL_ID_REGEX.find(it)?.groupValues?.getOrNull(1) }
+        ?: CANVA_DESIGN_ID_REGEX.find(text)?.groupValues?.getOrNull(1)
+    return when {
+        preferredUrl != null -> preferredUrl to designId
+        designId != null -> "https://www.canva.com/design/$designId/edit" to designId
+        else -> null
+    }
+}
+
+private fun openUrlInCanvaApp(context: Context, url: String, fallbackDesignId: String? = null): Boolean {
+    val candidates = buildList {
+        add(url)
+        val id = extractCanvaDesignId(url) ?: fallbackDesignId
+        if (!id.isNullOrBlank()) {
+            val editUrl = "https://www.canva.com/design/$id/edit"
+            if (editUrl != url) add(editUrl)
+        }
+    }
+    for (candidate in candidates) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(candidate)).apply {
+            setPackage(CANVA_ANDROID_PACKAGE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (launched) return true
+    }
+    return false
+}
+
+@Composable
+private fun CanvaDesignActionCard(
+    canvaUrl: String,
+    designId: String?,
+    onOpenApp: () -> Unit,
+    onOpenBrowser: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val canvaIcon = remember(context) {
+        runCatching {
+            context.assets.open("plugin_icons/canva.png").use { input ->
+                BitmapFactory.decodeStream(input)?.asImageBitmap()
+            }
+        }.getOrNull()
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(0.8.dp, Color(0xFF00C4CC).copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpenApp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (canvaIcon != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Image(
+                        bitmap = canvaIcon,
+                        contentDescription = "Canva",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF00C4CC),
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("Ca", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Open in Canva App",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = designId?.let { "Design ID · $it" } ?: "Tap to edit directly in Canva",
+                    fontSize = 11.sp,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFF00C4CC),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenApp),
+            ) {
+                Text(
+                    text = "Open App",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+            IconButton(
+                onClick = onOpenBrowser,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = "Open in browser",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
