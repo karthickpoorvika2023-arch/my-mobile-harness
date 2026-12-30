@@ -290,6 +290,7 @@ internal fun ChatFloatingJumpControls(
     compactMode: Boolean = false,
     onToggleCompact: (() -> Unit)? = null,
     extraContent: (@Composable () -> Unit)? = null,
+    alignStart: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -298,36 +299,42 @@ internal fun ChatFloatingJumpControls(
     val handleFill = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.44f)
     val handleBorder = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
     val iconTint = MaterialTheme.colorScheme.onSurface
+    val edgeAlignment = if (alignStart) Alignment.CenterStart else Alignment.CenterEnd
+    val handleShape = if (alignStart) {
+        RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 8.dp, bottomEnd = 8.dp)
+    } else {
+        RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 3.dp, bottomEnd = 3.dp)
+    }
 
     Box(
         modifier = modifier,
-        contentAlignment = Alignment.CenterEnd,
+        contentAlignment = edgeAlignment,
     ) {
-        // Visible sleek right-edge Smart Sidebar handle pill (swipe left or tap to open smoothly!)
+        // Visible sleek edge Smart Sidebar handle pill (swipe inward or tap to open smoothly!)
         AnimatedVisibility(
             visible = !expanded,
-            enter = fadeIn() + slideInHorizontally { it / 2 },
-            exit = fadeOut() + slideOutHorizontally { it / 2 },
+            enter = fadeIn() + slideInHorizontally { if (alignStart) -it / 2 else it / 2 },
+            exit = fadeOut() + slideOutHorizontally { if (alignStart) -it / 2 else it / 2 },
         ) {
             Box(
                 modifier = Modifier
                     .width(26.dp)
                     .height(86.dp)
-                    .pointerInput(Unit) {
+                    .pointerInput(alignStart) {
                         detectHorizontalDragGestures { _, dragAmount ->
-                            if (dragAmount < -6f) expanded = true
+                            if (if (alignStart) dragAmount > 6f else dragAmount < -6f) expanded = true
                         }
                     }
                     .clickable { expanded = true },
-                contentAlignment = Alignment.CenterEnd,
+                contentAlignment = edgeAlignment,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 3.dp, bottomEnd = 3.dp),
+                    shape = handleShape,
                     color = handleFill,
                     border = BorderStroke(0.8.dp, handleBorder),
                     shadowElevation = 3.dp,
                     modifier = Modifier
-                        .padding(end = 1.dp)
+                        .padding(start = if (alignStart) 1.dp else 0.dp, end = if (alignStart) 0.dp else 1.dp)
                         .width(6.dp)
                         .height(62.dp),
                 ) {}
@@ -337,8 +344,8 @@ internal fun ChatFloatingJumpControls(
         // Smooth vertical Smart Sidebar card — uses MaterialTheme colors so icons are ALWAYS crisp in both Light & Dark app themes!
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn() + slideInHorizontally { it },
-            exit = fadeOut() + slideOutHorizontally { it },
+            enter = fadeIn() + slideInHorizontally { if (alignStart) -it else it },
+            exit = fadeOut() + slideOutHorizontally { if (alignStart) -it else it },
         ) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
@@ -346,10 +353,10 @@ internal fun ChatFloatingJumpControls(
                 shadowElevation = 10.dp,
                 border = BorderStroke(1.dp, panelBorder),
                 modifier = Modifier
-                    .padding(end = 8.dp)
-                    .pointerInput(Unit) {
+                    .padding(start = if (alignStart) 8.dp else 0.dp, end = if (alignStart) 0.dp else 8.dp)
+                    .pointerInput(alignStart) {
                         detectHorizontalDragGestures { _, dragAmount ->
-                            if (dragAmount > 10f) expanded = false
+                            if (if (alignStart) dragAmount < -10f else dragAmount > 10f) expanded = false
                         }
                     },
             ) {

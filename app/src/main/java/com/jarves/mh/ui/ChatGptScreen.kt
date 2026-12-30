@@ -66,6 +66,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -154,6 +156,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -1168,10 +1171,32 @@ internal fun ChatGptScreen(
     BackHandler(enabled = showMenuDialog) { showMenuDialog = false }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length, isSending) {
+    var userScrolledUp by remember(activeChatId) { mutableStateOf(false) }
+    val chatDragged by listState.interactionSource.collectIsDraggedAsState()
+    val readerAtBottom by remember { derivedStateOf { !listState.canScrollForward } }
+    LaunchedEffect(activeChatId) {
+        userScrolledUp = false
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+            listState.scrollToItem(messages.size - 1)
+            listState.scrollBy(100_000f)
         }
+    }
+    LaunchedEffect(chatDragged) {
+        if (chatDragged) userScrolledUp = true
+    }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress && !listState.canScrollForward) {
+            userScrolledUp = false
+        }
+    }
+    LaunchedEffect(isSending) {
+        if (isSending) userScrolledUp = false
+    }
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length, isSending) {
+        if (messages.isEmpty() || userScrolledUp || chatDragged) return@LaunchedEffect
+        val targetLast = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(messages.size - 1)
+        listState.scrollToItem(targetLast)
+        listState.scrollBy(100_000f)
     }
 
     // Open specific chat when launched from a pinned Android Home Screen shortcut
@@ -3554,21 +3579,27 @@ internal fun ChatGptScreen(
                 }
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            val visibleMessages = messages.filter {
+                val q = findInChatQuery.trim()
+                !showFindInChat || q.isEmpty() ||
+                    it.text.contains(q, ignoreCase = true) ||
+                    it.attachmentLabel.orEmpty().contains(q, ignoreCase = true)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
-            items(
-                items = messages.filter {
-                    val q = findInChatQuery.trim()
-                    !showFindInChat || q.isEmpty() ||
-                        it.text.contains(q, ignoreCase = true) ||
-                        it.attachmentLabel.orEmpty().contains(q, ignoreCase = true)
-                },
-                key = { it.id },
-            ) { msg ->
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                items(
+                    items = visibleMessages,
+                    key = { it.id },
+                ) { msg ->
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = if (msg.fromUser) Alignment.End else Alignment.Start,
@@ -4148,6 +4179,85 @@ internal fun ChatGptScreen(
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+                }
+                }
+                if (visibleMessages.size > 1 && !showMenuDialog && !showEmbeddedBrowser && !isRecordingVoice) {
+                    ChatFloatingJumpControls(
+                        onJumpTop = {
+                            userScrolledUp = true
+                            scope.launch { listState.animateScrollToItem(0) }
+                        },
+                        onJumpPrevTurn = {
+                            userScrolledUp = true
+                            val currentPos = listState.firstVisibleItemIndex
+                            val userIndices = visibleMessages.indices.filter { visibleMessages[it].fromUser }
+                            val prev = userIndices.lastOrNull { it < currentPos }
+                                ?: (currentPos - 1).coerceAtLeast(0)
+                            scope.launch { listState.animateScrollToItem(prev) }
+                        },
+                        onJumpNextTurn = {
+                            val currentPos = listState.firstVisibleItemIndex
+                            val userIndices = visibleMessages.indices.filter { visibleMessages[it].fromUser }
+                            val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            val next = userIndices.firstOrNull { it > currentPos } ?: lastIdx
+                            scope.launch {
+                                listState.animateScrollToItem(next)
+                                if (next >= lastIdx) {
+                                    listState.scrollBy(100_000f)
+                                    userScrolledUp = false
+                                } else {
+                                    userScrolledUp = true
+                                }
+                            }
+                        },
+                        onJumpBottom = {
+                            userScrolledUp = false
+                            scope.launch {
+                                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                listState.animateScrollToItem(lastIdx)
+                                listState.scrollBy(100_000f)
+                            }
+                        },
+                        alignStart = true,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                }
+                if (!readerAtBottom && visibleMessages.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                            .clickable {
+                                userScrolledUp = false
+                                scope.launch {
+                                    val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    listState.animateScrollToItem(lastIdx)
+                                    listState.scrollBy(100_000f)
+                                }
+                            },
+                        shape = CircleShape,
+                        shadowElevation = 4.dp,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Row(
+                            Modifier.padding(start = 13.dp, end = 15.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                stringResource(R.string.ws_latest),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                         }
                     }
