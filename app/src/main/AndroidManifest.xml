@@ -19,6 +19,8 @@
             <action android:name="android.speech.RecognitionService" />
         </intent>
         <package android:name="com.canva.editor" />
+        <package android:name="com.pinterest" />
+        <package android:name="com.behance.behance" />
     </queries>
 
     <application

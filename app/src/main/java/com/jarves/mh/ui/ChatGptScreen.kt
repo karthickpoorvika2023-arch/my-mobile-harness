@@ -77,6 +77,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -141,6 +142,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -156,6 +158,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarves.mh.model.Project
+import com.jarves.mh.runtime.CanvaDesignPreview
+import com.jarves.mh.runtime.CanvaMcpThumbnailFetcher
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -1147,6 +1151,7 @@ internal fun ChatGptScreen(
     var showKeyDialog by remember { mutableStateOf(false) }
     var pendingLinkUrl by remember { mutableStateOf<String?>(null) }
     var showEmbeddedBrowser by remember { mutableStateOf(false) }
+    var showRefSideDock by remember { mutableStateOf(false) }
     val browserController = rememberInAppBrowserController(prefsName = STANDALONE_BROWSER_PREFS_NAME)
     var apiKeyDraft by remember { mutableStateOf(getOpenAiApiKey()) }
     var saveFolderDraft by remember { mutableStateOf("") }
@@ -3945,6 +3950,9 @@ internal fun ChatGptScreen(
                                                 onOpenBrowser = {
                                                     pendingLinkUrl = canvaTarget.first
                                                 },
+                                                onPreviewImage = { thumbFile ->
+                                                    previewChatImageFile = thumbFile
+                                                },
                                             )
                                         }
                                     }
@@ -4405,6 +4413,119 @@ internal fun ChatGptScreen(
             }
         }
     }
+
+        // Right-edge collapsible Quick Reference Dock (Upload, Pinterest, Behance, Google — matching ImageMagicEditor menu)
+        if (!showMenuDialog && !showEmbeddedBrowser && !isRecordingVoice) {
+            AnimatedVisibility(
+                visible = !showRefSideDock,
+                enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+                exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(bottom = 36.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
+                    color = surfaceColor.copy(alpha = 0.94f),
+                    border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    shadowElevation = 5.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp))
+                        .clickable { showRefSideDock = true },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Open quick references",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = null,
+                            tint = chatGptBlue,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = showRefSideDock,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { showRefSideDock = false },
+                        ),
+                )
+            }
+            AnimatedVisibility(
+                visible = showRefSideDock,
+                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(bottom = 36.dp),
+            ) {
+                QuickRefSidePanel(
+                    surfaceColor = surfaceColor,
+                    accentColor = chatGptBlue,
+                    onUpload = {
+                        showRefSideDock = false
+                        runCatching {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                            )
+                        }.onFailure {
+                            imagePicker.launch("image/*")
+                        }
+                    },
+                    onPinterest = {
+                        showRefSideDock = false
+                        val launched = runCatching {
+                            val appIntent = context.packageManager.getLaunchIntentForPackage("com.pinterest")
+                            if (appIntent != null) {
+                                context.startActivity(appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                true
+                            } else false
+                        }.getOrDefault(false)
+                        if (!launched) {
+                            browserController.openLinkInPersistentTab("https://www.pinterest.com/")
+                            showEmbeddedBrowser = true
+                        }
+                    },
+                    onBehance = {
+                        showRefSideDock = false
+                        val launched = runCatching {
+                            val appIntent = context.packageManager.getLaunchIntentForPackage("com.behance.behance")
+                            if (appIntent != null) {
+                                context.startActivity(appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                true
+                            } else false
+                        }.getOrDefault(false)
+                        if (!launched) {
+                            browserController.openLinkInPersistentTab("https://www.behance.net/")
+                            showEmbeddedBrowser = true
+                        }
+                    },
+                    onGoogle = {
+                        showRefSideDock = false
+                        browserController.openLinkInPersistentTab("https://images.google.com/")
+                        showEmbeddedBrowser = true
+                    },
+                    onClose = { showRefSideDock = false },
+                )
+            }
+        }
 
         // Left slide-out Chats & Folders drawer (with Rename + Save to Folder + Delete)
         AnimatedVisibility(
@@ -5411,11 +5532,121 @@ private fun openUrlInCanvaApp(context: Context, url: String, fallbackDesignId: S
 }
 
 @Composable
+private fun QuickRefSidePanel(
+    surfaceColor: Color,
+    accentColor: Color,
+    onUpload: () -> Unit,
+    onPinterest: () -> Unit,
+    onBehance: () -> Unit,
+    onGoogle: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+        color = surfaceColor,
+        border = BorderStroke(0.8.dp, colors.outlineVariant.copy(alpha = 0.6f)),
+        shadowElevation = 10.dp,
+        modifier = Modifier.width(182.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Quick Ref",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurfaceVariant,
+                )
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClose),
+                )
+            }
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+            QuickRefDockRow(
+                icon = Icons.Outlined.PhotoLibrary,
+                label = "Upload",
+                tint = accentColor,
+                onClick = onUpload,
+            )
+            QuickRefDockRow(
+                icon = Icons.Default.Search,
+                label = "Pinterest",
+                tint = Color(0xFFE60023),
+                onClick = onPinterest,
+            )
+            QuickRefDockRow(
+                icon = Icons.Default.Search,
+                label = "Behance",
+                tint = Color(0xFF1769FF),
+                onClick = onBehance,
+            )
+            QuickRefDockRow(
+                icon = Icons.Default.Language,
+                label = "Google",
+                tint = Color(0xFF34A853),
+                onClick = onGoogle,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickRefDockRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = tint.copy(alpha = 0.14f),
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
+            }
+        }
+        Text(
+            text = label,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun CanvaDesignActionCard(
     canvaUrl: String,
     designId: String?,
     onOpenApp: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onPreviewImage: (File) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -5426,86 +5657,140 @@ private fun CanvaDesignActionCard(
             }
         }.getOrNull()
     }
+    val previewKey = designId ?: canvaUrl
+    var previewState by remember(previewKey) { mutableStateOf<CanvaDesignPreview?>(null) }
+    var loadingPreview by remember(previewKey) { mutableStateOf(true) }
+    LaunchedEffect(previewKey) {
+        loadingPreview = true
+        previewState = CanvaMcpThumbnailFetcher.fetchPreview(context, previewKey)
+        loadingPreview = false
+    }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = colors.surfaceVariant.copy(alpha = 0.65f),
         border = BorderStroke(0.8.dp, Color(0xFF00C4CC).copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpenApp),
+            .clip(RoundedCornerShape(16.dp)),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (canvaIcon != null) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.White,
-                    modifier = Modifier.size(38.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val preview = previewState
+            if (preview != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 260.dp)
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .clickable { onPreviewImage(preview.file) },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Image(
-                        bitmap = canvaIcon,
-                        contentDescription = "Canva",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        bitmap = preview.bitmap,
+                        contentDescription = preview.title ?: "Canva design preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp, max = 260.dp),
                     )
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF00C4CC),
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("Ca", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.58f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = "Tap to zoom",
+                            fontSize = 10.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
                     }
                 }
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Open in Canva",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = designId ?: "Tap to edit in Canva app",
-                    fontSize = 11.sp,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            } else if (loadingPreview) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = Color(0xFF00C4CC),
+                    trackColor = Color.Transparent,
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = Color(0xFF00C4CC),
+            Row(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenApp),
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenApp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "Open App",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                )
-            }
-            IconButton(
-                onClick = onOpenBrowser,
-                modifier = Modifier.size(32.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Language,
-                    contentDescription = "Open in browser",
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+                if (canvaIcon != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Image(
+                            bitmap = canvaIcon,
+                            contentDescription = "Canva",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF00C4CC),
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("Ca", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = preview?.title?.takeIf(String::isNotBlank) ?: "Open in Canva",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = designId ?: "Tap to edit in Canva app",
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF00C4CC),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenApp),
+                ) {
+                    Text(
+                        text = "Open App",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onOpenBrowser,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Language,
+                        contentDescription = "Open in browser",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
