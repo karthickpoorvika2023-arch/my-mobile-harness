@@ -39,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
@@ -336,6 +337,12 @@ internal fun ImageRedactEditorDialog(
     var brushWidthFraction by remember { mutableFloatStateOf(0.045f) }
     val operations = remember { mutableStateListOf<RedactOperation>() }
     val cropSlices = remember { mutableStateListOf<NormalizedCropRect>() }
+    val undoStack = remember { mutableStateListOf<Pair<List<RedactOperation>, List<NormalizedCropRect>>>() }
+    val redoStack = remember { mutableStateListOf<Pair<List<RedactOperation>, List<NormalizedCropRect>>>() }
+
+    val hasAnyEdits = operations.isNotEmpty() || cropSlices.isNotEmpty()
+    val canUndo = undoStack.isNotEmpty()
+    val canRedo = redoStack.isNotEmpty()
 
     var draftRect by remember { mutableStateOf<NormalizedCropRect?>(null) }
     var draftStart by remember { mutableStateOf<Pair<Float, Float>?>(null) }
@@ -343,6 +350,48 @@ internal fun ImageRedactEditorDialog(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var working by remember { mutableStateOf(false) }
     var showSaveChooser by remember { mutableStateOf(false) }
+
+    fun captureState(): Pair<List<RedactOperation>, List<NormalizedCropRect>> =
+        operations.toList() to cropSlices.toList()
+
+    fun applyState(snapshot: Pair<List<RedactOperation>, List<NormalizedCropRect>>) {
+        operations.clear()
+        operations.addAll(snapshot.first)
+        cropSlices.clear()
+        cropSlices.addAll(snapshot.second)
+        draftRect = null
+        draftStart = null
+        draftStroke = emptyList()
+    }
+
+    fun recordUndoPoint() {
+        undoStack.add(captureState())
+        redoStack.clear()
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        redoStack.add(captureState())
+        val previous = undoStack.removeAt(undoStack.lastIndex)
+        applyState(previous)
+    }
+
+    fun performRedo() {
+        if (redoStack.isEmpty()) return
+        undoStack.add(captureState())
+        val next = redoStack.removeAt(redoStack.lastIndex)
+        applyState(next)
+    }
+
+    fun performClearAll() {
+        if (!hasAnyEdits && draftRect == null && draftStroke.isEmpty()) return
+        recordUndoPoint()
+        operations.clear()
+        cropSlices.clear()
+        draftRect = null
+        draftStart = null
+        draftStroke = emptyList()
+    }
 
     val baseName = remember(defaultFileName) {
         val stem = defaultFileName.substringAfterLast('/').substringBeforeLast('.').ifBlank { "edited" }
@@ -420,34 +469,33 @@ internal fun ImageRedactEditorDialog(
                         )
                     }
                     IconButton(
-                        enabled = !working && (operations.isNotEmpty() || cropSlices.isNotEmpty()),
-                        onClick = {
-                            if (activeTool == RedactTool.MULTI_CROP && cropSlices.isNotEmpty()) {
-                                cropSlices.removeAt(cropSlices.lastIndex)
-                            } else if (operations.isNotEmpty()) {
-                                operations.removeAt(operations.lastIndex)
-                            } else if (cropSlices.isNotEmpty()) {
-                                cropSlices.removeAt(cropSlices.lastIndex)
-                            }
-                        },
+                        enabled = !working && canUndo,
+                        onClick = { performUndo() },
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.Undo,
                             contentDescription = "Undo",
-                            tint = if (operations.isNotEmpty() || cropSlices.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.3f),
+                            tint = if (canUndo) Color.White else Color.White.copy(alpha = 0.3f),
                         )
                     }
                     IconButton(
-                        enabled = !working && (operations.isNotEmpty() || cropSlices.isNotEmpty()),
-                        onClick = {
-                            operations.clear()
-                            cropSlices.clear()
-                        },
+                        enabled = !working && canRedo,
+                        onClick = { performRedo() },
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = "Redo",
+                            tint = if (canRedo) Color.White else Color.White.copy(alpha = 0.3f),
+                        )
+                    }
+                    IconButton(
+                        enabled = !working && hasAnyEdits,
+                        onClick = { performClearAll() },
                     ) {
                         Icon(
                             Icons.Default.DeleteOutline,
                             contentDescription = "Clear",
-                            tint = if (operations.isNotEmpty() || cropSlices.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.3f),
+                            tint = if (hasAnyEdits) Color.White else Color.White.copy(alpha = 0.3f),
                         )
                     }
                 }
@@ -499,6 +547,7 @@ internal fun ImageRedactEditorDialog(
                                     onDragEnd = {
                                         if (activeTool == RedactTool.BRUSH) {
                                             if (draftStroke.size >= 2) {
+                                                recordUndoPoint()
                                                 operations += RedactOperation.BrushStroke(
                                                     points = draftStroke,
                                                     colorArgb = selectedColor.toArgb(),
@@ -510,9 +559,18 @@ internal fun ImageRedactEditorDialog(
                                             val r = draftRect
                                             if (r != null && r.width >= 0.02f && r.height >= 0.02f) {
                                                 when (activeTool) {
-                                                    RedactTool.MULTI_CROP -> cropSlices += r
-                                                    RedactTool.SOLID_BOX -> operations += RedactOperation.SolidRect(r, selectedColor.toArgb())
-                                                    RedactTool.BLUR -> operations += RedactOperation.PixelateRect(r)
+                                                    RedactTool.MULTI_CROP -> {
+                                                        recordUndoPoint()
+                                                        cropSlices += r
+                                                    }
+                                                    RedactTool.SOLID_BOX -> {
+                                                        recordUndoPoint()
+                                                        operations += RedactOperation.SolidRect(r, selectedColor.toArgb())
+                                                    }
+                                                    RedactTool.BLUR -> {
+                                                        recordUndoPoint()
+                                                        operations += RedactOperation.PixelateRect(r)
+                                                    }
                                                     else -> Unit
                                                 }
                                             }
@@ -615,44 +673,91 @@ internal fun ImageRedactEditorDialog(
                 // Bottom tool controls
                 Surface(color = Color(0xFF141418), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Color palette + brush width when relevant
-                        if (activeTool == RedactTool.SOLID_BOX || activeTool == RedactTool.BRUSH || activeTool == RedactTool.EYEDROPPER) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                presetColors.forEach { c ->
-                                    val isSel = c == selectedColor
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(c)
-                                            .border(if (isSel) 2.5.dp else 1.dp, if (isSel) Color(0xFFFF9800) else Color.White.copy(alpha = 0.4f), CircleShape)
-                                            .clickable { selectedColor = c },
-                                    )
+                        // Color palette + pinned Clear button on the right
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (activeTool == RedactTool.SOLID_BOX || activeTool == RedactTool.BRUSH || activeTool == RedactTool.EYEDROPPER) {
+                                Row(
+                                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    presetColors.forEach { c ->
+                                        val isSel = c == selectedColor
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(c)
+                                                .border(if (isSel) 2.5.dp else 1.dp, if (isSel) Color(0xFFFF9800) else Color.White.copy(alpha = 0.4f), CircleShape)
+                                                .clickable { selectedColor = c },
+                                        )
+                                    }
+                                    if (presetColors.none { it == selectedColor }) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(selectedColor)
+                                                .border(2.5.dp, Color(0xFFFF9800), CircleShape),
+                                        )
+                                    }
                                 }
-                                if (presetColors.none { it == selectedColor }) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(selectedColor)
-                                            .border(2.5.dp, Color(0xFFFF9800), CircleShape),
+                            } else {
+                                Text(
+                                    text = if (activeTool == RedactTool.MULTI_CROP) {
+                                        if (cropSlices.isEmpty()) "Original image" else "${cropSlices.size} crop slice(s)"
+                                    } else {
+                                        "Drag to blur / pixelate"
+                                    },
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.weight(1f).padding(start = 2.dp),
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (hasAnyEdits) Color(0xFFE53935).copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    0.8.dp,
+                                    if (hasAnyEdits) Color(0xFFEF5350).copy(alpha = 0.7f) else Color.White.copy(alpha = 0.18f),
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable(enabled = !working && hasAnyEdits) { performClearAll() },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = "Clear all edits",
+                                        tint = if (hasAnyEdits) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.3f),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        "Clear",
+                                        color = if (hasAnyEdits) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.3f),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                 }
                             }
-                            if (activeTool == RedactTool.BRUSH) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Size", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
-                                    Slider(
-                                        value = brushWidthFraction,
-                                        onValueChange = { brushWidthFraction = it },
-                                        valueRange = 0.015f..0.12f,
-                                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp).height(24.dp),
-                                    )
-                                }
+                        }
+                        if (activeTool == RedactTool.BRUSH) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Size", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                                Slider(
+                                    value = brushWidthFraction,
+                                    onValueChange = { brushWidthFraction = it },
+                                    valueRange = 0.015f..0.12f,
+                                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp).height(24.dp),
+                                )
                             }
                         }
 
@@ -688,51 +793,93 @@ internal fun ImageRedactEditorDialog(
                             }
                         }
 
-                        // Save / Share actions
+                        // Folder / Share / Undo / Redo / Save actions
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TextButton(
-                                enabled = !working,
-                                onClick = { saveToFolderLauncher.launch(baseName) },
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !working) { saveToFolderLauncher.launch(baseName) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Icon(Icons.Default.FolderOpen, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Folder", color = Color.White, fontSize = 12.sp)
+                                Icon(Icons.Default.FolderOpen, contentDescription = "Folder", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Text("Folder", color = Color.White, fontSize = 10.sp)
                             }
-                            TextButton(
-                                enabled = !working,
-                                onClick = {
-                                    working = true
-                                    scope.launch {
-                                        val ok = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                val merged = renderEditedBitmap(androidSource, operations.toList(), cropSlices.toList())
-                                                val outDir = File(context.cacheDir, "camera").apply { mkdirs() }
-                                                val outFile = File(outDir, baseName)
-                                                FileOutputStream(outFile).use { merged.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", outFile)
-                                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "image/png"
-                                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                withContext(Dispatchers.Main) {
-                                                    context.startActivity(Intent.createChooser(intent, "Share edited image"))
-                                                }
-                                                true
-                                            }.getOrDefault(false)
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !working) {
+                                        working = true
+                                        scope.launch {
+                                            val ok = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val merged = renderEditedBitmap(androidSource, operations.toList(), cropSlices.toList())
+                                                    val outDir = File(context.cacheDir, "camera").apply { mkdirs() }
+                                                    val outFile = File(outDir, baseName)
+                                                    FileOutputStream(outFile).use { merged.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", outFile)
+                                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "image/png"
+                                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    withContext(Dispatchers.Main) {
+                                                        context.startActivity(Intent.createChooser(intent, "Share edited image"))
+                                                    }
+                                                    true
+                                                }.getOrDefault(false)
+                                            }
+                                            working = false
+                                            if (!ok) Toast.makeText(context, "Share failed", Toast.LENGTH_SHORT).show()
                                         }
-                                        working = false
-                                        if (!ok) Toast.makeText(context, "Share failed", Toast.LENGTH_SHORT).show()
                                     }
-                                },
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Icon(Icons.Default.Share, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Share", color = Color.White, fontSize = 12.sp)
+                                Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Text("Share", color = Color.White, fontSize = 10.sp)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !working && canUndo) { performUndo() }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Undo,
+                                    contentDescription = "Undo",
+                                    tint = if (canUndo) Color.White else Color.White.copy(alpha = 0.3f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    "Undo",
+                                    color = if (canUndo) Color.White else Color.White.copy(alpha = 0.3f),
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !working && canRedo) { performRedo() }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Redo,
+                                    contentDescription = "Redo",
+                                    tint = if (canRedo) Color.White else Color.White.copy(alpha = 0.3f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    "Redo",
+                                    color = if (canRedo) Color.White else Color.White.copy(alpha = 0.3f),
+                                    fontSize = 10.sp,
+                                )
                             }
                             Spacer(Modifier.weight(1f))
                             Button(
