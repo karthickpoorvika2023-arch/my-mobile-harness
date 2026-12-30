@@ -3888,59 +3888,63 @@ internal fun ChatGptScreen(
                                         )
                                     },
                                 ) {
-                                    Row(
+                                    val canvaTarget = remember(msg.id, msg.text) {
+                                        extractFirstCanvaActionTarget(msg.text)
+                                    }
+                                    Column(
                                         modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Box(Modifier.weight(1f)) {
-                                            MarkdownText(
-                                                markdown = msg.text,
-                                                color = MaterialTheme.colorScheme.onBackground,
-                                                onOpenUrl = { url ->
-                                                    if (isCanvaLink(url) && openUrlInCanvaApp(context, url)) {
-                                                        // Opened directly in the Canva Android app!
-                                                    } else {
-                                                        pendingLinkUrl = url
-                                                    }
-                                                },
-                                                project = standaloneProject,
-                                            )
-                                            val canvaTarget = remember(msg.id, msg.text) {
-                                                extractFirstCanvaActionTarget(msg.text)
-                                            }
-                                            if (canvaTarget != null) {
-                                                Spacer(Modifier.height(10.dp))
-                                                CanvaDesignActionCard(
-                                                    canvaUrl = canvaTarget.first,
-                                                    designId = canvaTarget.second,
-                                                    onOpenApp = {
-                                                        val opened = openUrlInCanvaApp(context, canvaTarget.first, canvaTarget.second)
-                                                        if (!opened) {
-                                                            Toast.makeText(context, "Canva app not installed — opening browser", Toast.LENGTH_SHORT).show()
-                                                            pendingLinkUrl = canvaTarget.first
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(Modifier.weight(1f)) {
+                                                MarkdownText(
+                                                    markdown = msg.text,
+                                                    color = MaterialTheme.colorScheme.onBackground,
+                                                    onOpenUrl = { url ->
+                                                        if (isCanvaLink(url) && openUrlInCanvaApp(context, url)) {
+                                                            // Opened directly in the Canva Android app!
+                                                        } else {
+                                                            pendingLinkUrl = url
                                                         }
                                                     },
-                                                    onOpenBrowser = {
-                                                        pendingLinkUrl = canvaTarget.first
-                                                    },
+                                                    project = standaloneProject,
+                                                )
+                                            }
+                                            if (msg.text.isNotBlank()) {
+                                                val queueAfter = remember(messages.size, msg.id) {
+                                                    val idx = messages.indexOfFirst { it.id == msg.id }
+                                                    if (idx < 0) emptyList()
+                                                    else messages
+                                                        .drop(idx + 1)
+                                                        .filter { !it.fromUser && it.text.isNotBlank() }
+                                                        .map { ReadAloudEntry("cgpt:${it.id}", it.text) }
+                                                }
+                                                MessageReadAloudButton(
+                                                    messageId = "cgpt:${msg.id}",
+                                                    text = msg.text,
+                                                    queueAfter = queueAfter,
+                                                    modifier = Modifier.padding(top = 2.dp),
                                                 )
                                             }
                                         }
-                                        if (msg.text.isNotBlank()) {
-                                            val queueAfter = remember(messages.size, msg.id) {
-                                                val idx = messages.indexOfFirst { it.id == msg.id }
-                                                if (idx < 0) emptyList()
-                                                else messages
-                                                    .drop(idx + 1)
-                                                    .filter { !it.fromUser && it.text.isNotBlank() }
-                                                    .map { ReadAloudEntry("cgpt:${it.id}", it.text) }
-                                            }
-                                            MessageReadAloudButton(
-                                                messageId = "cgpt:${msg.id}",
-                                                text = msg.text,
-                                                queueAfter = queueAfter,
-                                                modifier = Modifier.padding(top = 2.dp),
+                                        if (canvaTarget != null) {
+                                            CanvaDesignActionCard(
+                                                canvaUrl = canvaTarget.first,
+                                                designId = canvaTarget.second,
+                                                onOpenApp = {
+                                                    val opened = openUrlInCanvaApp(context, canvaTarget.first, canvaTarget.second)
+                                                    if (!opened) {
+                                                        Toast.makeText(context, "Canva app not installed — opening browser", Toast.LENGTH_SHORT).show()
+                                                        pendingLinkUrl = canvaTarget.first
+                                                    }
+                                                },
+                                                onOpenBrowser = {
+                                                    pendingLinkUrl = canvaTarget.first
+                                                },
                                             )
                                         }
                                     }
@@ -5462,7 +5466,7 @@ private fun CanvaDesignActionCard(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = "Open in Canva App",
+                    text = "Open in Canva",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface,
@@ -5470,7 +5474,7 @@ private fun CanvaDesignActionCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = designId?.let { "Design ID · $it" } ?: "Tap to edit directly in Canva",
+                    text = designId ?: "Tap to edit in Canva app",
                     fontSize = 11.sp,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
@@ -5486,10 +5490,10 @@ private fun CanvaDesignActionCard(
             ) {
                 Text(
                     text = "Open App",
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                 )
             }
             IconButton(
