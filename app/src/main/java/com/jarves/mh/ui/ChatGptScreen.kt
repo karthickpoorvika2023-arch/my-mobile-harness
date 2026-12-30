@@ -1564,10 +1564,24 @@ internal fun ChatGptScreen(
                 appendLine("</attached_files>")
             }
         }
+        val isCanvaContext = text.contains("canva", ignoreCase = true) ||
+            text.contains("கேன்வா") ||
+            messages.any { !it.fromUser && extractFirstCanvaActionTarget(it.text) != null }
+        val canvaPromptPrefix = if (isCanvaContext) {
+            """
+            [Canva Workflow Rules]
+            - For posters, flyers, social media posts, thumbnails, presentations, infographics, or anything the user wants to edit in Canva, use `create-design` (not `generate-image`) so the result is an editable Canva design with a `DA...` ID.
+            - For follow-up edits in chat, call `edit-design` on the existing `DA...` design ID so edits update that same Canva design.
+            - Always include the exact editable URL (`https://www.canva.com/design/<DA...>/edit`) in your reply so the app displays the live inline preview card and opens straight into the Canva Android app editor.
+            - Never reply with only a bare "Open generated image" link; if `generate-image` must be used for a standalone photo/illustration, include its exact `https://www.canva.com/M/<mediaId>` URL so the app renders its inline preview.
+            """.trimIndent() + "\n\n"
+        } else {
+            ""
+        }
         val runtimePrompt = if (!hiddenPromptText.isNullOrBlank()) {
             "[FAST_IMAGE_GEN]\n$baseRuntimePrompt"
         } else {
-            customizeStore.buildContextPrefix() + baseRuntimePrompt
+            customizeStore.buildContextPrefix() + canvaPromptPrefix + baseRuntimePrompt
         }
 
         val assistantMsgId = UUID.randomUUID().toString()
@@ -2001,14 +2015,29 @@ internal fun ChatGptScreen(
                     if (isCanvaLink(clickedUrl)) {
                         Button(
                             onClick = {
-                                val opened = openUrlInCanvaApp(context, clickedUrl)
-                                if (!opened) {
-                                    Toast.makeText(context, "Canva app not found — opening in browser", Toast.LENGTH_SHORT).show()
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(clickedUrl))
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
+                                when (openUrlInCanvaApp(context, clickedUrl)) {
+                                    CanvaOpenResult.OPENED_IN_APP -> Unit
+                                    CanvaOpenResult.APP_INSTALLED_UNSUPPORTED_LINK -> {
+                                        Toast.makeText(
+                                            context,
+                                            "Canva app doesn't open image asset links directly — opening browser",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(clickedUrl))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    }
+                                    CanvaOpenResult.APP_NOT_INSTALLED -> {
+                                        Toast.makeText(context, "Canva app not installed — opening browser", Toast.LENGTH_SHORT).show()
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(clickedUrl))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
                                     }
                                 }
                                 pendingLinkUrl = null
@@ -3898,6 +3927,9 @@ internal fun ChatGptScreen(
                                     val canvaTarget = remember(msg.id, msg.text) {
                                         extractFirstCanvaActionTarget(msg.text)
                                     }
+                                    val isLatestAssistantMsg = remember(messages.size, msg.id) {
+                                        messages.lastOrNull { !it.fromUser }?.id == msg.id
+                                    }
                                     Column(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -3912,7 +3944,7 @@ internal fun ChatGptScreen(
                                                     markdown = msg.text,
                                                     color = MaterialTheme.colorScheme.onBackground,
                                                     onOpenUrl = { url ->
-                                                        if (isCanvaLink(url) && openUrlInCanvaApp(context, url)) {
+                                                        if (isCanvaLink(url) && openUrlInCanvaApp(context, url) == CanvaOpenResult.OPENED_IN_APP) {
                                                             // Opened directly in the Canva Android app!
                                                         } else {
                                                             pendingLinkUrl = url
@@ -3942,15 +3974,26 @@ internal fun ChatGptScreen(
                                             CanvaDesignActionCard(
                                                 canvaUrl = canvaTarget.first,
                                                 designId = canvaTarget.second,
-                                                onOpenApp = {
-                                                    val opened = openUrlInCanvaApp(context, canvaTarget.first, canvaTarget.second)
-                                                    if (!opened) {
-                                                        Toast.makeText(context, "Canva app not installed — opening browser", Toast.LENGTH_SHORT).show()
-                                                        pendingLinkUrl = canvaTarget.first
+                                                preferFresh = isLatestAssistantMsg,
+                                                onOpenApp = { resolvedUrl ->
+                                                    when (openUrlInCanvaApp(context, resolvedUrl, canvaTarget.second)) {
+                                                        CanvaOpenResult.OPENED_IN_APP -> Unit
+                                                        CanvaOpenResult.APP_INSTALLED_UNSUPPORTED_LINK -> {
+                                                            Toast.makeText(
+                                                                context,
+                                                                "Canva app doesn't open image asset links directly — choose browser",
+                                                                Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                            pendingLinkUrl = resolvedUrl
+                                                        }
+                                                        CanvaOpenResult.APP_NOT_INSTALLED -> {
+                                                            Toast.makeText(context, "Canva app not installed — opening browser", Toast.LENGTH_SHORT).show()
+                                                            pendingLinkUrl = resolvedUrl
+                                                        }
                                                     }
                                                 },
-                                                onOpenBrowser = {
-                                                    pendingLinkUrl = canvaTarget.first
+                                                onOpenBrowser = { resolvedUrl ->
+                                                    pendingLinkUrl = resolvedUrl
                                                 },
                                                 onPreviewImage = { thumbFile ->
                                                     previewChatImageFile = thumbFile
@@ -5519,6 +5562,13 @@ private const val CANVA_ANDROID_PACKAGE = "com.canva.editor"
 private val CANVA_URL_REGEX = Regex("""https?://[^\s)\]>]+""")
 private val CANVA_DESIGN_URL_ID_REGEX = Regex("""canva\.com/design/(DA[A-Za-z0-9_-]{6,})""", RegexOption.IGNORE_CASE)
 private val CANVA_DESIGN_ID_REGEX = Regex("""\b(DA[A-Za-z0-9_-]{8,16})\b""")
+private val CANVA_MEDIA_URL_ID_REGEX = Regex("""canva\.com/M/(M[A-Za-z0-9_-]{6,})""", RegexOption.IGNORE_CASE)
+
+private enum class CanvaOpenResult {
+    OPENED_IN_APP,
+    APP_INSTALLED_UNSUPPORTED_LINK,
+    APP_NOT_INSTALLED,
+}
 
 private fun isCanvaLink(url: String): Boolean {
     val host = runCatching { Uri.parse(url).host?.lowercase(Locale.US).orEmpty() }.getOrDefault("")
@@ -5526,9 +5576,17 @@ private fun isCanvaLink(url: String): Boolean {
         host == "canva.link" || host.endsWith(".canva.link")
 }
 
+private fun isCanvaAppInstalled(context: Context): Boolean = runCatching {
+    context.packageManager.getPackageInfo(CANVA_ANDROID_PACKAGE, 0)
+    true
+}.getOrDefault(false)
+
 private fun extractCanvaDesignId(urlOrText: String): String? =
     CANVA_DESIGN_URL_ID_REGEX.find(urlOrText)?.groupValues?.getOrNull(1)
         ?: CANVA_DESIGN_ID_REGEX.find(urlOrText)?.groupValues?.getOrNull(1)
+
+private fun extractCanvaMediaId(urlOrText: String): String? =
+    CANVA_MEDIA_URL_ID_REGEX.find(urlOrText)?.groupValues?.getOrNull(1)
 
 private fun extractFirstCanvaActionTarget(text: String): Pair<String, String?>? {
     if (!text.contains("canva", ignoreCase = true) && !text.contains("canva.link", ignoreCase = true)) {
@@ -5538,7 +5596,9 @@ private fun extractFirstCanvaActionTarget(text: String): Pair<String, String?>? 
         .map { it.value.trimEnd('.', ',', ';', ')', ']', '"', '\'') }
         .filter(::isCanvaLink)
         .toList()
-    val preferredUrl = urls.firstOrNull { it.contains("/design/", ignoreCase = true) || it.contains("canva.link", ignoreCase = true) }
+    val preferredUrl = urls.firstOrNull { it.contains("/design/", ignoreCase = true) }
+        ?: urls.firstOrNull { it.contains("/M/", ignoreCase = true) }
+        ?: urls.firstOrNull { it.contains("canva.link", ignoreCase = true) }
         ?: urls.firstOrNull()
     val designId = preferredUrl?.let { CANVA_DESIGN_URL_ID_REGEX.find(it)?.groupValues?.getOrNull(1) }
         ?: CANVA_DESIGN_ID_REGEX.find(text)?.groupValues?.getOrNull(1)
@@ -5549,13 +5609,29 @@ private fun extractFirstCanvaActionTarget(text: String): Pair<String, String?>? 
     }
 }
 
-private fun openUrlInCanvaApp(context: Context, url: String, fallbackDesignId: String? = null): Boolean {
+private fun openUrlInCanvaApp(
+    context: Context,
+    url: String,
+    fallbackDesignId: String? = null,
+): CanvaOpenResult {
+    if (!isCanvaAppInstalled(context)) {
+        return CanvaOpenResult.APP_NOT_INSTALLED
+    }
     val candidates = buildList {
-        add(url)
         val id = extractCanvaDesignId(url) ?: fallbackDesignId
         if (!id.isNullOrBlank()) {
-            val editUrl = "https://www.canva.com/design/$id/edit"
-            if (editUrl != url) add(editUrl)
+            add("https://www.canva.com/design/$id/edit")
+        }
+        val mediaId = extractCanvaMediaId(url)
+        if (!mediaId.isNullOrBlank()) {
+            add("https://www.canva.com/M/$mediaId")
+        }
+        val cleanNoQuery = url.substringBefore('?').substringBefore('#')
+        if (cleanNoQuery.isNotBlank() && cleanNoQuery !in this) {
+            add(cleanNoQuery)
+        }
+        if (url.isNotBlank() && url !in this) {
+            add(url)
         }
     }
     for (candidate in candidates) {
@@ -5567,9 +5643,9 @@ private fun openUrlInCanvaApp(context: Context, url: String, fallbackDesignId: S
             context.startActivity(intent)
             true
         }.getOrDefault(false)
-        if (launched) return true
+        if (launched) return CanvaOpenResult.OPENED_IN_APP
     }
-    return false
+    return CanvaOpenResult.APP_INSTALLED_UNSUPPORTED_LINK
 }
 
 private val refSiteFaviconCache = android.util.LruCache<String, ImageBitmap>(40)
@@ -5940,8 +6016,9 @@ private fun AddCustomRefSiteDialog(
 private fun CanvaDesignActionCard(
     canvaUrl: String,
     designId: String?,
-    onOpenApp: () -> Unit,
-    onOpenBrowser: () -> Unit,
+    preferFresh: Boolean = false,
+    onOpenApp: (resolvedUrl: String) -> Unit,
+    onOpenBrowser: (resolvedUrl: String) -> Unit,
     onPreviewImage: (File) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -5953,12 +6030,18 @@ private fun CanvaDesignActionCard(
             }
         }.getOrNull()
     }
-    val previewKey = designId ?: canvaUrl
-    var previewState by remember(previewKey) { mutableStateOf<CanvaDesignPreview?>(null) }
-    var loadingPreview by remember(previewKey) { mutableStateOf(true) }
-    LaunchedEffect(previewKey) {
+    val mediaId = remember(canvaUrl) { extractCanvaMediaId(canvaUrl) }
+    val previewKey = designId ?: mediaId ?: canvaUrl
+    var previewState by remember(previewKey, preferFresh) { mutableStateOf<CanvaDesignPreview?>(null) }
+    var loadingPreview by remember(previewKey, preferFresh) { mutableStateOf(true) }
+    LaunchedEffect(previewKey, preferFresh) {
         loadingPreview = true
-        previewState = CanvaMcpThumbnailFetcher.fetchPreview(context, previewKey)
+        previewState = CanvaMcpThumbnailFetcher.fetchPreview(
+            context = context,
+            designIdOrUrl = canvaUrl,
+            fallbackDesignId = designId,
+            preferFresh = preferFresh,
+        )
         loadingPreview = false
     }
 
@@ -6012,10 +6095,12 @@ private fun CanvaDesignActionCard(
                     trackColor = Color.Transparent,
                 )
             }
-            val openTarget: () -> Unit = {
-                val targetUrl = preview?.editUrl ?: canvaUrl
-                val opened = openUrlInCanvaApp(context, targetUrl, designId)
-                if (!opened) onOpenApp()
+            val resolvedTargetUrl = preview?.editUrl ?: canvaUrl
+            val openTarget: () -> Unit = { onOpenApp(resolvedTargetUrl) }
+            val subtitleText = when {
+                !designId.isNullOrBlank() -> "Editable design • $designId"
+                !mediaId.isNullOrBlank() -> "Generated image • $mediaId"
+                else -> "Tap to edit in Canva app"
             }
             Row(
                 modifier = Modifier
@@ -6059,7 +6144,7 @@ private fun CanvaDesignActionCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = designId ?: "Tap to edit in Canva app",
+                        text = subtitleText,
                         fontSize = 11.sp,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
@@ -6082,7 +6167,7 @@ private fun CanvaDesignActionCard(
                     )
                 }
                 IconButton(
-                    onClick = onOpenBrowser,
+                    onClick = { onOpenBrowser(resolvedTargetUrl) },
                     modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
