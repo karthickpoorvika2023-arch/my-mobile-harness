@@ -2037,6 +2037,29 @@ internal fun ChatGptScreen(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (isFacebookLink(clickedUrl)) {
+                        Button(
+                            onClick = {
+                                if (!openUrlInFacebookApp(context, clickedUrl)) {
+                                    Toast.makeText(
+                                        context,
+                                        "Facebook app not installed — opening browser",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(clickedUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                }
+                                pendingLinkUrl = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Open in Facebook App")
+                        }
+                    }
                     if (isCanvaLink(clickedUrl)) {
                         Button(
                             onClick = {
@@ -3975,10 +3998,14 @@ internal fun ChatGptScreen(
                                                     markdown = msg.text,
                                                     color = MaterialTheme.colorScheme.onBackground,
                                                     onOpenUrl = { url ->
-                                                        if (isCanvaLink(url) && openUrlInCanvaApp(context, url) == CanvaOpenResult.OPENED_IN_APP) {
-                                                            // Opened directly in the Canva Android app!
-                                                        } else {
-                                                            pendingLinkUrl = url
+                                                        when {
+                                                            isFacebookLink(url) && openUrlInFacebookApp(context, url) -> {
+                                                                // Opened directly in the Facebook Android app!
+                                                            }
+                                                            isCanvaLink(url) && openUrlInCanvaApp(context, url) == CanvaOpenResult.OPENED_IN_APP -> {
+                                                                // Opened directly in the Canva Android app!
+                                                            }
+                                                            else -> pendingLinkUrl = url
                                                         }
                                                     },
                                                     project = standaloneProject,

@@ -6,8 +6,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
@@ -40,36 +45,51 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +99,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
@@ -90,6 +111,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -99,13 +121,72 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal const val DEFAULT_BROWSER_HOME_URL = "https://www.google.com"
 private const val BROWSER_PREFS_NAME = "in_app_browser_tabs"
+private const val DOWNLOAD_HISTORY_PREFS = "in_app_browser_downloads"
+private const val KEY_DOWNLOAD_HISTORY = "history_json"
 private const val KEY_TABS = "tabs_json"
 private const val KEY_ACTIVE_TAB_ID = "active_tab_id"
+
+private val FACEBOOK_ANDROID_PACKAGES = listOf("com.facebook.katana", "com.facebook.lite")
+
+internal fun isFacebookLink(url: String): Boolean {
+    val host = runCatching { Uri.parse(url).host?.lowercase(Locale.US).orEmpty() }.getOrDefault("")
+    return host == "facebook.com" ||
+        host.endsWith(".facebook.com") ||
+        host == "fb.com" ||
+        host.endsWith(".fb.com") ||
+        host == "fb.watch" ||
+        host == "fb.me" ||
+        host == "fb.gg"
+}
+
+internal fun openUrlInFacebookApp(context: Context, rawUrl: String): Boolean {
+    val cleanUrl = sanitizeClickableUrl(rawUrl) ?: rawUrl.trim().takeIf { it.startsWith("http", true) } ?: return false
+    val installedPackage = FACEBOOK_ANDROID_PACKAGES.firstOrNull { pkg ->
+        runCatching {
+            context.packageManager.getPackageInfo(pkg, 0)
+            true
+        }.getOrDefault(false)
+    } ?: return false
+
+    val parsed = runCatching { Uri.parse(cleanUrl) }.getOrNull()
+    val unwrapped = if (parsed?.host?.equals("l.facebook.com", ignoreCase = true) == true) {
+        parsed.getQueryParameter("u")?.let(::sanitizeClickableUrl)
+    } else {
+        null
+    }
+    if (unwrapped != null && !isFacebookLink(unwrapped)) {
+        return false
+    }
+    val targetUrl = unwrapped ?: cleanUrl
+    val candidates = buildList {
+        add(targetUrl)
+        val encoded = runCatching { URLEncoder.encode(targetUrl, "UTF-8") }.getOrNull()
+        if (!encoded.isNullOrBlank()) {
+            add("fb://facewebmodal/f?href=$encoded")
+        }
+    }
+    for (candidate in candidates) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(candidate)).apply {
+            setPackage(installedPackage)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (launched) return true
+    }
+    return false
+}
 
 /**
  * Provides a callback to open an HTTP(S) URL inside the in-app Browser tab
@@ -291,8 +372,104 @@ internal data class BrowserDownloadState(
     val isExtracting: Boolean = false,
     val completedApkFile: File? = null,
     val savedFile: File? = null,
+    val savedUriString: String? = null,
+    val locationLabel: String = "App Downloads",
     val error: String? = null,
 )
+
+@Stable
+internal data class PendingBrowserDownload(
+    val url: String,
+    val fileName: String,
+    val userAgent: String,
+    val contentDisposition: String?,
+    val mimeType: String?,
+)
+
+@Stable
+internal data class BrowserDownloadHistoryEntry(
+    val id: String,
+    val fileName: String,
+    val url: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val savedUriString: String? = null,
+    val savedFilePath: String? = null,
+    val locationLabel: String = "App Downloads",
+    val timestampMillis: Long = System.currentTimeMillis(),
+)
+
+private object BrowserDownloadHistoryStore {
+    val entries = mutableStateListOf<BrowserDownloadHistoryEntry>()
+    private var loaded = false
+
+    fun ensureLoaded(context: Context) {
+        if (loaded) return
+        loaded = true
+        val prefs = context.applicationContext.getSharedPreferences(DOWNLOAD_HISTORY_PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_DOWNLOAD_HISTORY, null) ?: return
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                entries.add(
+                    BrowserDownloadHistoryEntry(
+                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        fileName = obj.optString("fileName").ifBlank { "download" },
+                        url = obj.optString("url"),
+                        mimeType = obj.optString("mimeType").ifBlank { "*/*" },
+                        sizeBytes = obj.optLong("sizeBytes", 0L),
+                        savedUriString = obj.optString("savedUri").takeIf(String::isNotBlank),
+                        savedFilePath = obj.optString("savedPath").takeIf(String::isNotBlank),
+                        locationLabel = obj.optString("locationLabel").ifBlank { "App Downloads" },
+                        timestampMillis = obj.optLong("ts", System.currentTimeMillis()),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun add(context: Context, entry: BrowserDownloadHistoryEntry) {
+        ensureLoaded(context)
+        entries.add(0, entry)
+        while (entries.size > 200) entries.removeAt(entries.lastIndex)
+        persist(context)
+    }
+
+    fun remove(context: Context, id: String) {
+        ensureLoaded(context)
+        entries.removeAll { it.id == id }
+        persist(context)
+    }
+
+    fun clear(context: Context) {
+        ensureLoaded(context)
+        entries.clear()
+        persist(context)
+    }
+
+    private fun persist(context: Context) {
+        val arr = JSONArray()
+        entries.forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("id", e.id)
+                    .put("fileName", e.fileName)
+                    .put("url", e.url)
+                    .put("mimeType", e.mimeType)
+                    .put("sizeBytes", e.sizeBytes)
+                    .put("savedUri", e.savedUriString.orEmpty())
+                    .put("savedPath", e.savedFilePath.orEmpty())
+                    .put("locationLabel", e.locationLabel)
+                    .put("ts", e.timestampMillis),
+            )
+        }
+        context.applicationContext.getSharedPreferences(DOWNLOAD_HISTORY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DOWNLOAD_HISTORY, arr.toString())
+            .apply()
+    }
+}
 
 @Stable
 internal class PersistentBrowserTab(
@@ -494,6 +671,9 @@ internal class PersistentBrowserTab(
         onDownloadRequest: (url: String, userAgent: String, contentDisposition: String?, mimeType: String?) -> Unit,
     ): Boolean {
         if (isInAppAllowedScheme(scheme)) {
+            if (isFacebookLink(targetUrl) && !isFacebookLink(url) && openUrlInFacebookApp(targetView.context, targetUrl)) {
+                return true
+            }
             if (looksLikeDirectApkUrl(targetUrl)) {
                 onDownloadRequest(
                     targetUrl,
@@ -536,7 +716,12 @@ internal class InAppBrowserController(
         private set
     var downloadState by mutableStateOf<BrowserDownloadState?>(null)
         private set
+    var pendingDownload by mutableStateOf<PendingBrowserDownload?>(null)
+        private set
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    val downloadHistory: List<BrowserDownloadHistoryEntry>
+        get() = BrowserDownloadHistoryStore.entries
 
     val activeTab: PersistentBrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
@@ -560,6 +745,7 @@ internal class InAppBrowserController(
     private val externalBlockedMessage = appContext.getString(R.string.ws_browser_external_blocked)
 
     init {
+        BrowserDownloadHistoryStore.ensureLoaded(appContext)
         restoreTabs()
         if (tabs.isEmpty()) {
             val first = PersistentBrowserTab(UUID.randomUUID().toString(), DEFAULT_BROWSER_HOME_URL)
@@ -577,8 +763,71 @@ internal class InAppBrowserController(
             externalBlockedMessage = externalBlockedMessage,
             backgroundColor = backgroundColor,
             onStateChanged = ::persistTabs,
-            onDownloadRequest = { url, ua, cd, mime -> startDownload(url, ua, cd, mime) },
+            onDownloadRequest = { url, ua, cd, mime -> requestDownload(url, ua, cd, mime) },
         )
+    }
+
+    fun requestDownload(
+        url: String,
+        userAgent: String = activeTab?.webView?.settings?.userAgentString.orEmpty(),
+        contentDisposition: String? = null,
+        mimeType: String? = null,
+    ) {
+        val sanitized = sanitizeClickableUrl(url) ?: return
+        val fileName = resolveDownloadFileName(sanitized, contentDisposition, mimeType)
+        pendingDownload = PendingBrowserDownload(
+            url = sanitized,
+            fileName = fileName,
+            userAgent = userAgent,
+            contentDisposition = contentDisposition,
+            mimeType = mimeType,
+        )
+    }
+
+    fun dismissPendingDownload() {
+        pendingDownload = null
+    }
+
+    fun openDownloadHistoryEntry(entry: BrowserDownloadHistoryEntry) {
+        val uri = when {
+            !entry.savedUriString.isNullOrBlank() -> runCatching { Uri.parse(entry.savedUriString) }.getOrNull()
+            !entry.savedFilePath.isNullOrBlank() -> {
+                val file = File(entry.savedFilePath)
+                if (!file.isFile) {
+                    Toast.makeText(appContext, "File no longer exists", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (file.name.lowercase(Locale.US).endsWith(".apk")) {
+                    installApk(file)
+                    return
+                }
+                runCatching {
+                    FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", file)
+                }.getOrNull()
+            }
+            else -> null
+        }
+        if (uri == null) {
+            Toast.makeText(appContext, "Could not open file", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, entry.mimeType.ifBlank { "*/*" })
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            appContext.startActivity(Intent.createChooser(intent, "Open ${entry.fileName}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            Toast.makeText(appContext, "No app found to open this file", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun removeDownloadHistoryEntry(id: String) {
+        BrowserDownloadHistoryStore.remove(appContext, id)
+    }
+
+    fun clearDownloadHistory() {
+        BrowserDownloadHistoryStore.clear(appContext)
     }
 
     fun dismissDownload() {
@@ -624,10 +873,12 @@ internal class InAppBrowserController(
         userAgent: String = "",
         contentDisposition: String? = null,
         mimeType: String? = null,
+        targetUri: Uri? = null,
+        locationLabel: String = "App Downloads",
     ) {
         val sanitized = sanitizeClickableUrl(url) ?: return
         val fileName = resolveDownloadFileName(sanitized, contentDisposition, mimeType)
-        downloadState = BrowserDownloadState(fileName = fileName, isDownloading = true)
+        downloadState = BrowserDownloadState(fileName = fileName, isDownloading = true, locationLabel = locationLabel)
         Toast.makeText(
             appContext,
             appContext.getString(R.string.ws_browser_downloading, fileName),
@@ -639,6 +890,7 @@ internal class InAppBrowserController(
             val destFile = File(updatesDir, fileName)
             var displayFileName = fileName
             var responseContentDisposition: String? = null
+            var detectedMime = mimeType.orEmpty().ifBlank { "*/*" }
             try {
                 var currentUrl = sanitized
                 val initialHost = runCatching { URL(sanitized).host }.getOrNull()
@@ -668,10 +920,14 @@ internal class InAppBrowserController(
                     break
                 }
                 val finalConn = conn ?: throw IllegalStateException("Too many redirects")
+                var bytesWritten = 0L
                 try {
                     val status = finalConn.responseCode
                     if (status !in 200..299) {
                         throw IllegalStateException("HTTP $status")
+                    }
+                    finalConn.contentType?.substringBefore(';')?.trim()?.takeIf(String::isNotBlank)?.let {
+                        detectedMime = it
                     }
                     responseContentDisposition = finalConn.getHeaderField("Content-Disposition")
                     if (displayFileName.lowercase(Locale.US).endsWith(".bin")) {
@@ -681,20 +937,25 @@ internal class InAppBrowserController(
                         }
                     }
                     val total = finalConn.contentLengthLong
-                    var downloaded = 0L
                     var lastReportAt = 0L
+                    val outputStream = if (targetUri != null) {
+                        appContext.contentResolver.openOutputStream(targetUri)
+                            ?: throw IllegalStateException("Could not open selected save location")
+                    } else {
+                        FileOutputStream(destFile)
+                    }
                     finalConn.inputStream.buffered().use { input ->
-                        FileOutputStream(destFile).use { output ->
+                        outputStream.use { output ->
                             val buffer = ByteArray(16 * 1024)
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 output.write(buffer, 0, read)
-                                downloaded += read
+                                bytesWritten += read
                                 val now = System.currentTimeMillis()
                                 if (now - lastReportAt >= 200L) {
                                     lastReportAt = now
-                                    val snapshot = downloaded
+                                    val snapshot = bytesWritten
                                     val nameNow = displayFileName
                                     mainHandler.post {
                                         downloadState = BrowserDownloadState(
@@ -702,6 +963,7 @@ internal class InAppBrowserController(
                                             bytesDownloaded = snapshot,
                                             totalBytes = total,
                                             isDownloading = true,
+                                            locationLabel = locationLabel,
                                         )
                                     }
                                 }
@@ -712,7 +974,44 @@ internal class InAppBrowserController(
                     finalConn.disconnect()
                 }
 
-                // Detect APK directly OR inspect ZIP archives (including application/octet-stream / .bin)
+                // If the user picked a custom SAF folder/location, record history and finish cleanly!
+                if (targetUri != null) {
+                    val savedName = displayFileName
+                    val savedSize = bytesWritten
+                    val savedMime = detectedMime
+                    val savedUriStr = targetUri.toString()
+                    mainHandler.post {
+                        BrowserDownloadHistoryStore.add(
+                            appContext,
+                            BrowserDownloadHistoryEntry(
+                                id = UUID.randomUUID().toString(),
+                                fileName = savedName,
+                                url = sanitized,
+                                mimeType = savedMime,
+                                sizeBytes = savedSize,
+                                savedUriString = savedUriStr,
+                                savedFilePath = null,
+                                locationLabel = locationLabel,
+                            ),
+                        )
+                        downloadState = BrowserDownloadState(
+                            fileName = savedName,
+                            bytesDownloaded = savedSize,
+                            totalBytes = savedSize,
+                            isDownloading = false,
+                            savedUriString = savedUriStr,
+                            locationLabel = locationLabel,
+                        )
+                        Toast.makeText(
+                            appContext,
+                            appContext.getString(R.string.ws_browser_download_complete, savedName),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    return@Thread
+                }
+
+                // Local app storage path: detect APK directly OR inspect ZIP archives
                 var apkToInstall: File? = null
                 var finalSavedFile = destFile
                 val lowerDisplay = displayFileName.lowercase(Locale.US)
@@ -723,11 +1022,11 @@ internal class InAppBrowserController(
                     }
                 }
                 if (lowerDisplay.endsWith(".apk") ||
-                    mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+                    detectedMime.equals("application/vnd.android.package-archive", ignoreCase = true)
                 ) {
                     apkToInstall = finalSavedFile
                 } else if (lowerDisplay.endsWith(".zip") ||
-                    mimeType.equals("application/zip", ignoreCase = true) ||
+                    detectedMime.equals("application/zip", ignoreCase = true) ||
                     looksLikeZipArchive(finalSavedFile)
                 ) {
                     mainHandler.post {
@@ -737,6 +1036,7 @@ internal class InAppBrowserController(
                             totalBytes = finalSavedFile.length(),
                             isDownloading = false,
                             isExtracting = true,
+                            locationLabel = locationLabel,
                         )
                     }
                     runCatching {
@@ -769,9 +1069,24 @@ internal class InAppBrowserController(
                 }
 
                 val readyApk = apkToInstall
-                val finalSize = finalSavedFile.length()
-                val shownName = readyApk?.name ?: finalSavedFile.name
+                val savedTarget = readyApk ?: finalSavedFile
+                val finalSize = savedTarget.length()
+                val shownName = savedTarget.name
+                val savedMime = if (readyApk != null) "application/vnd.android.package-archive" else detectedMime
                 mainHandler.post {
+                    BrowserDownloadHistoryStore.add(
+                        appContext,
+                        BrowserDownloadHistoryEntry(
+                            id = UUID.randomUUID().toString(),
+                            fileName = shownName,
+                            url = sanitized,
+                            mimeType = savedMime,
+                            sizeBytes = finalSize,
+                            savedUriString = null,
+                            savedFilePath = savedTarget.absolutePath,
+                            locationLabel = locationLabel,
+                        ),
+                    )
                     downloadState = BrowserDownloadState(
                         fileName = shownName,
                         bytesDownloaded = finalSize,
@@ -780,6 +1095,7 @@ internal class InAppBrowserController(
                         isExtracting = false,
                         completedApkFile = readyApk,
                         savedFile = finalSavedFile,
+                        locationLabel = locationLabel,
                     )
                     if (readyApk != null) {
                         installApk(readyApk)
@@ -792,7 +1108,7 @@ internal class InAppBrowserController(
                     }
                 }
             } catch (err: Exception) {
-                runCatching { destFile.delete() }
+                if (targetUri == null) runCatching { destFile.delete() }
                 mainHandler.post {
                     val reason = err.localizedMessage ?: err.javaClass.simpleName
                     downloadState = BrowserDownloadState(
@@ -813,7 +1129,7 @@ internal class InAppBrowserController(
     fun openUrl(url: String) {
         val target = normalizeBrowserInput(url)
         if (looksLikeDirectApkUrl(target)) {
-            startDownload(target, activeTab?.webView?.settings?.userAgentString.orEmpty(), null, "application/vnd.android.package-archive")
+            requestDownload(target, activeTab?.webView?.settings?.userAgentString.orEmpty(), null, "application/vnd.android.package-archive")
             return
         }
         val tab = activeTab ?: run {
@@ -827,7 +1143,7 @@ internal class InAppBrowserController(
     fun openLinkInPersistentTab(url: String) {
         val target = normalizeBrowserInput(url)
         if (looksLikeDirectApkUrl(target)) {
-            startDownload(target, activeTab?.webView?.settings?.userAgentString.orEmpty(), null, "application/vnd.android.package-archive")
+            requestDownload(target, activeTab?.webView?.settings?.userAgentString.orEmpty(), null, "application/vnd.android.package-archive")
             return
         }
         val existing = tabs.firstOrNull { it.url == target }
@@ -888,6 +1204,11 @@ internal class InAppBrowserController(
 
     fun goForward() {
         activeTab?.webView?.takeIf { it.canGoForward() }?.goForward()
+    }
+
+    fun reload() {
+        val tab = activeTab ?: return
+        tab.webView?.reload()
     }
 
     fun reloadOrStop() {
@@ -957,6 +1278,64 @@ internal fun rememberInAppBrowserController(
     }
 }
 
+private class PullToRefreshWebContainer(
+    context: Context,
+    private val onPullChanged: (Float) -> Unit,
+    private val onTriggerRefresh: () -> Unit,
+) : FrameLayout(context) {
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val triggerDistancePx = context.resources.displayMetrics.density * 100f
+    private var startX = 0f
+    private var startY = 0f
+    private var isPulling = false
+    private var currentFraction = 0f
+
+    private fun isWebViewAtTop(): Boolean {
+        val wv = (0 until childCount).asSequence().map { getChildAt(it) }.filterIsInstance<WebView>().firstOrNull()
+            ?: return false
+        return wv.scrollY == 0 && !wv.canScrollVertically(-1)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = ev.rawX
+                startY = ev.rawY
+                isPulling = false
+                currentFraction = 0f
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = ev.rawX - startX
+                val dy = ev.rawY - startY
+                if (!isPulling && dy > touchSlop * 2f && dy > abs(dx) * 1.5f && isWebViewAtTop()) {
+                    isPulling = true
+                }
+                if (isPulling) {
+                    if (dy <= 0f) {
+                        currentFraction = 0f
+                        onPullChanged(0f)
+                    } else {
+                        currentFraction = (dy / triggerDistancePx).coerceIn(0f, 1.25f)
+                        onPullChanged(currentFraction)
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isPulling) {
+                    val shouldRefresh = ev.actionMasked == MotionEvent.ACTION_UP && currentFraction >= 1f
+                    isPulling = false
+                    currentFraction = 0f
+                    onPullChanged(0f)
+                    if (shouldRefresh) {
+                        onTriggerRefresh()
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+}
+
 @Composable
 internal fun InAppBrowserTab(
     controller: InAppBrowserController,
@@ -970,6 +1349,206 @@ internal fun InAppBrowserTab(
     var addressDraft by remember(activeTab?.id) { mutableStateOf(controller.currentUrl) }
     var showLocalPreviewDialog by remember { mutableStateOf(false) }
     var customPortDraft by remember { mutableStateOf("3000") }
+    var showDownloadsDialog by remember { mutableStateOf(false) }
+    var manualDownloadUrl by remember { mutableStateOf("") }
+    var pullFraction by remember { mutableFloatStateOf(0f) }
+    var pendingForSaf by remember { mutableStateOf<PendingBrowserDownload?>(null) }
+
+    val saveAsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*"),
+    ) { destUri ->
+        val req = pendingForSaf
+        pendingForSaf = null
+        if (destUri != null && req != null) {
+            controller.startDownload(
+                url = req.url,
+                userAgent = req.userAgent,
+                contentDisposition = req.contentDisposition,
+                mimeType = req.mimeType,
+                targetUri = destUri,
+                locationLabel = "Selected folder",
+            )
+        }
+    }
+
+    controller.pendingDownload?.let { req ->
+        AlertDialog(
+            onDismissRequest = { controller.dismissPendingDownload() },
+            title = { Text("Save download") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = req.fileName,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = req.url,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Button(
+                        onClick = {
+                            pendingForSaf = req
+                            controller.dismissPendingDownload()
+                            saveAsLauncher.launch(req.fileName)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Choose Folder / Location…")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            controller.dismissPendingDownload()
+                            controller.startDownload(
+                                url = req.url,
+                                userAgent = req.userAgent,
+                                contentDisposition = req.contentDisposition,
+                                mimeType = req.mimeType,
+                                targetUri = null,
+                                locationLabel = "App Downloads",
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save to App Downloads")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { controller.dismissPendingDownload() }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    if (showDownloadsDialog) {
+        val history = controller.downloadHistory
+        val timeFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
+        AlertDialog(
+            onDismissRequest = { showDownloadsDialog = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Default.History, null, modifier = Modifier.size(20.dp))
+                    Text("Downloads & History", modifier = Modifier.weight(1f))
+                    if (history.isNotEmpty()) {
+                        TextButton(onClick = { controller.clearDownloadHistory() }) {
+                            Text("Clear", fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = manualDownloadUrl,
+                            onValueChange = { manualDownloadUrl = it },
+                            placeholder = { Text("Paste file URL to download…", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            enabled = sanitizeClickableUrl(manualDownloadUrl) != null,
+                            onClick = {
+                                val u = manualDownloadUrl.trim()
+                                manualDownloadUrl = ""
+                                showDownloadsDialog = false
+                                controller.requestDownload(u)
+                            },
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = "Download URL")
+                        }
+                    }
+                    HorizontalDivider()
+                    if (history.isEmpty()) {
+                        Text(
+                            text = "No downloads yet. Files you download will appear here with their saved location.",
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    } else {
+                        history.forEach { entry ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { controller.openDownloadHistoryEntry(entry) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.fileName,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${formatByteCount(entry.sizeBytes)} • ${entry.locationLabel} • ${timeFmt.format(Date(entry.timestampMillis))}",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { controller.removeDownloadHistoryEntry(entry.id) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DeleteOutline,
+                                            contentDescription = "Remove from history",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDownloadsDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
+    }
 
     if (showLocalPreviewDialog) {
         androidx.compose.material3.AlertDialog(
@@ -1319,15 +1898,38 @@ internal fun InAppBrowserTab(
                         }
                     }
                     IconButton(
+                        onClick = { showDownloadsDialog = true },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Downloads & history",
+                                tint = if (controller.downloadState?.isDownloading == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            if (controller.downloadHistory.isNotEmpty() || controller.downloadState?.isDownloading == true) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 2.dp, y = (-2).dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
                         onClick = { controller.reloadOrStop() },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             imageVector = if (controller.isLoading) Icons.Default.Close else Icons.Default.Refresh,
                             contentDescription = stringResource(
                                 if (controller.isLoading) R.string.ws_browser_stop else R.string.ws_browser_refresh,
                             ),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                     IconButton(
@@ -1335,12 +1937,12 @@ internal fun InAppBrowserTab(
                             focusManager.clearFocus()
                             controller.goHome()
                         },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             Icons.Default.Home,
                             contentDescription = stringResource(R.string.ws_browser_home),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
@@ -1431,7 +2033,11 @@ internal fun InAppBrowserTab(
             if (activeTab != null) {
                 AndroidView(
                     factory = { ctx ->
-                        FrameLayout(ctx).apply {
+                        PullToRefreshWebContainer(
+                            context = ctx,
+                            onPullChanged = { pullFraction = it },
+                            onTriggerRefresh = { controller.reload() },
+                        ).apply {
                             setBackgroundColor(bgColorArgb)
                             controller.ensureActiveWebView(ctx, bgColorArgb)?.let { view ->
                                 (view.parent as? ViewGroup)?.removeView(view)
@@ -1462,6 +2068,29 @@ internal fun InAppBrowserTab(
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+            if (pullFraction > 0.05f) {
+                val ready = pullFraction >= 1f
+                Surface(
+                    shape = CircleShape,
+                    shadowElevation = 6.dp,
+                    color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset { IntOffset(0, (pullFraction * 54f).roundToInt() - 18) }
+                        .size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Release to refresh",
+                            tint = if (ready) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .rotate(pullFraction * 270f),
+                        )
+                    }
+                }
             }
         }
     }

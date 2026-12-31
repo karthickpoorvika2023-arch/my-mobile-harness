@@ -21,6 +21,9 @@
         <package android:name="com.canva.editor" />
         <package android:name="com.pinterest" />
         <package android:name="com.behance.behance" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.facebook.lite" />
+        <package android:name="com.facebook.orca" />
     </queries>
 
     <application
