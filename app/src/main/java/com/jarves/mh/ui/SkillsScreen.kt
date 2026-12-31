@@ -1,9 +1,14 @@
 package com.jarves.mh.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,12 +20,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,9 +44,12 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +74,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,6 +110,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 
 private const val CATALOG_BATCH_SIZE = 20
@@ -132,6 +146,11 @@ internal fun SkillsScreen(
     var deletingFolder by remember { mutableStateOf<String?>(null) }
     var movingSkill by remember { mutableStateOf<InstalledSkill?>(null) }
     var moveNewFolderName by remember { mutableStateOf("") }
+    var notesTargetSkill by remember { mutableStateOf<InstalledSkill?>(null) }
+    val activityContext = LocalContext.current
+    LaunchedEffect(context) {
+        SkillNotesStore.ensureLoaded(context)
+    }
     var runtimeAgents by remember { mutableStateOf(emptySet<AgentKind>()) }
     var reaAgents by remember { mutableStateOf(emptySet<AgentKind>()) }
     var reaReady by remember { mutableStateOf(false) }
@@ -669,25 +688,58 @@ internal fun SkillsScreen(
                                 onExpand = toggleDetails,
                                 expanded = expanded,
                                 action = {
-                                    InstalledSkillMenu(
-                                        title = title,
-                                        expanded = expanded,
-                                        enabled = !busy,
-                                        skillEnabled = skill.enabled,
-                                        onToggleDetails = toggleDetails,
-                                        onMoveFolder = {
-                                            moveNewFolderName = skill.folder.orEmpty()
-                                            movingSkill = skill
-                                        },
-                                        onToggleEnabled = {
-                                            operation {
-                                                withContext(Dispatchers.IO) {
-                                                    library.configure(skill, skill.projectId, !skill.enabled)
+                                    val savedNote = SkillNotesStore.notes[skill.name]
+                                    val hasSavedNote = savedNote != null &&
+                                        (savedNote.tamilNote.isNotBlank() || savedNote.referenceUrl.isNotBlank())
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            enabled = !busy,
+                                            onClick = { notesTargetSkill = skill },
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Info,
+                                                    contentDescription = "Tamil notes & link for $title",
+                                                    tint = if (hasSavedNote) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                if (hasSavedNote) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .offset(x = 2.dp, y = (-2).dp)
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.primary),
+                                                    )
                                                 }
                                             }
-                                        },
-                                        onUninstall = { pendingRemoval = skill },
-                                    )
+                                        }
+                                        InstalledSkillMenu(
+                                            title = title,
+                                            expanded = expanded,
+                                            enabled = !busy,
+                                            skillEnabled = skill.enabled,
+                                            onToggleDetails = toggleDetails,
+                                            onMoveFolder = {
+                                                moveNewFolderName = skill.folder.orEmpty()
+                                                movingSkill = skill
+                                            },
+                                            onToggleEnabled = {
+                                                operation {
+                                                    withContext(Dispatchers.IO) {
+                                                        library.configure(skill, skill.projectId, !skill.enabled)
+                                                    }
+                                                }
+                                            },
+                                            onUninstall = { pendingRemoval = skill },
+                                        )
+                                    }
                                 },
                             ) {
                                 Text(
@@ -935,6 +987,264 @@ internal fun SkillsScreen(
             },
         )
     }
+
+    notesTargetSkill?.let { skill ->
+        val feature = featuredSkills.find { it.name == skill.name }
+        val displayTitle = feature?.title ?: skill.name
+        val existingNote = SkillNotesStore.notes[skill.name] ?: SkillNote()
+        SkillNotesDialog(
+            skillName = displayTitle,
+            initialNote = existingNote,
+            onSave = { updated ->
+                SkillNotesStore.save(context, skill.name, updated)
+                Toast.makeText(activityContext, "Saved notes for $displayTitle", Toast.LENGTH_SHORT).show()
+            },
+            onOpenLink = { rawUrl ->
+                val safeUrl = sanitizeClickableUrl(rawUrl)
+                    ?: if (!rawUrl.trim().startsWith("http", ignoreCase = true)) sanitizeClickableUrl("https://${rawUrl.trim()}") else null
+                if (safeUrl == null) {
+                    Toast.makeText(activityContext, "Invalid link", Toast.LENGTH_SHORT).show()
+                } else if (isFacebookLink(safeUrl)) {
+                    if (!openUrlInFacebookApp(activityContext, safeUrl)) {
+                        Toast.makeText(activityContext, "Facebook app not installed — opening browser", Toast.LENGTH_SHORT).show()
+                        runCatching {
+                            activityContext.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }
+                } else {
+                    runCatching {
+                        uriHandler.openUri(safeUrl)
+                    }.onFailure {
+                        runCatching {
+                            activityContext.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }
+                }
+            },
+            onDismiss = { notesTargetSkill = null },
+        )
+    }
+}
+
+private data class SkillNote(
+    val tamilNote: String = "",
+    val referenceUrl: String = "",
+)
+
+private object SkillNotesStore {
+    private const val PREFS_NAME = "skill_custom_notes"
+    private const val KEY_NOTES = "notes_json"
+    val notes = mutableStateMapOf<String, SkillNote>()
+    private var loaded = false
+
+    fun ensureLoaded(context: Context) {
+        if (loaded) return
+        loaded = true
+        val raw = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_NOTES, null) ?: return
+        runCatching {
+            val root = JSONObject(raw)
+            root.keys().forEach { key ->
+                val obj = root.optJSONObject(key) ?: return@forEach
+                notes[key] = SkillNote(
+                    tamilNote = obj.optString("tamilNote"),
+                    referenceUrl = obj.optString("referenceUrl"),
+                )
+            }
+        }
+    }
+
+    fun save(context: Context, skillName: String, note: SkillNote) {
+        ensureLoaded(context)
+        val clean = SkillNote(
+            tamilNote = note.tamilNote.trim(),
+            referenceUrl = note.referenceUrl.trim(),
+        )
+        if (clean.tamilNote.isBlank() && clean.referenceUrl.isBlank()) {
+            notes.remove(skillName)
+        } else {
+            notes[skillName] = clean
+        }
+        val root = JSONObject()
+        notes.forEach { (k, v) ->
+            root.put(
+                k,
+                JSONObject()
+                    .put("tamilNote", v.tamilNote)
+                    .put("referenceUrl", v.referenceUrl),
+            )
+        }
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_NOTES, root.toString())
+            .apply()
+    }
+}
+
+@Composable
+private fun SkillNotesDialog(
+    skillName: String,
+    initialNote: SkillNote,
+    onSave: (SkillNote) -> Unit,
+    onOpenLink: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val hasContent = initialNote.tamilNote.isNotBlank() || initialNote.referenceUrl.isNotBlank()
+    var isEditing by remember(skillName) { mutableStateOf(!hasContent) }
+    var tamilDraft by remember(skillName, initialNote) { mutableStateOf(initialNote.tamilNote) }
+    var urlDraft by remember(skillName, initialNote) { mutableStateOf(initialNote.referenceUrl) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = skillName,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (isEditing) {
+                    OutlinedTextField(
+                        value = tamilDraft,
+                        onValueChange = { tamilDraft = it },
+                        label = { Text("தமிழ் விளக்கம் (எதுக்கு யூஸ் ஆகும்)") },
+                        placeholder = { Text("எ.கா: நீங்கள் என்ன project build பண்றீங்கன்னு சொன்னா best skills-ஐ தேடி install பண்ண உதவும்.") },
+                        minLines = 3,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = urlDraft,
+                        onValueChange = { urlDraft = it },
+                        label = { Text("Facebook / Reference Link") },
+                        placeholder = { Text("https://www.facebook.com/...") },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    if (initialNote.tamilNote.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "தமிழ் விளக்கம்",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = initialNote.tamilNote,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                    if (initialNote.referenceUrl.isNotBlank()) {
+                        val isFb = isFacebookLink(initialNote.referenceUrl)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenLink(initialNote.referenceUrl) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Link,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isFb) "Open in Facebook App" else "Open Reference Link",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = initialNote.referenceUrl,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (isEditing) {
+                Button(
+                    onClick = {
+                        onSave(SkillNote(tamilDraft, urlDraft))
+                        isEditing = false
+                        if (tamilDraft.isBlank() && urlDraft.isBlank()) {
+                            onDismiss()
+                        }
+                    },
+                ) {
+                    Text("Save")
+                }
+            } else {
+                TextButton(onClick = { isEditing = true }) {
+                    Text("Edit")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    )
 }
 
 @Composable
