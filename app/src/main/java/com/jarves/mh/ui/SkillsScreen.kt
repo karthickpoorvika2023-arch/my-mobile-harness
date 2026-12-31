@@ -3,6 +3,8 @@ package com.jarves.mh.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -688,7 +690,7 @@ internal fun SkillsScreen(
                                 onExpand = toggleDetails,
                                 expanded = expanded,
                                 action = {
-                                    val savedNote = SkillNotesStore.notes[skill.name]
+                                    val savedNote = SkillNotesStore.lookup(skill.name, skill.source)
                                     val hasSavedNote = savedNote != null &&
                                         (savedNote.tamilNote.isNotBlank() || savedNote.referenceUrl.isNotBlank())
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -991,12 +993,12 @@ internal fun SkillsScreen(
     notesTargetSkill?.let { skill ->
         val feature = featuredSkills.find { it.name == skill.name }
         val displayTitle = feature?.title ?: skill.name
-        val existingNote = SkillNotesStore.notes[skill.name] ?: SkillNote()
+        val existingNote = SkillNotesStore.lookup(skill.name, skill.source) ?: SkillNote()
         SkillNotesDialog(
             skillName = displayTitle,
             initialNote = existingNote,
             onSave = { updated ->
-                SkillNotesStore.save(context, skill.name, updated)
+                SkillNotesStore.save(context, skill.name, updated.copy(sourceUrl = skill.source, autoCaptured = false))
                 Toast.makeText(activityContext, "Saved notes for $displayTitle", Toast.LENGTH_SHORT).show()
             },
             onOpenLink = { rawUrl ->
@@ -1032,53 +1034,105 @@ internal fun SkillsScreen(
     }
 }
 
-private data class SkillNote(
+internal data class SkillNote(
     val tamilNote: String = "",
     val referenceUrl: String = "",
+    val sourceUrl: String = "",
+    val autoCaptured: Boolean = false,
 )
 
-private object SkillNotesStore {
+internal object SkillNotesStore {
     private const val PREFS_NAME = "skill_custom_notes"
     private const val KEY_NOTES = "notes_json"
+    private val mainHandler = Handler(Looper.getMainLooper())
     val notes = mutableStateMapOf<String, SkillNote>()
-    private var loaded = false
+    private val backingNotes = linkedMapOf<String, SkillNote>()
+    @Volatile private var loaded = false
+
+    private val NUMBERED_SKILL_HEADING_REGEX = Regex(
+        """^\s*(?:#{1,4}\s*)?\d{1,2}[.)]\s+\**([A-Za-z][A-Za-z0-9 _.-]{1,48})""",
+    )
+    private val HASH_SKILL_HEADING_REGEX = Regex(
+        """^\s*#{2,4}\s+\**([A-Za-z][A-Za-z0-9 _.-]{1,48})""",
+    )
+    private val GITHUB_URL_REGEX = Regex(
+        """https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/tree/[^\s)\]>,"'`]+)?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val URL_ANY_REGEX = Regex(
+        """https?://[^\s)\]>,"'`]+""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TAMIL_CHAR_REGEX = Regex("""[\u0B80-\u0BFF]""")
+    private val TAMIL_LABEL_REGEX = Regex(
+        """(?:எதுக்கு|பயன்|விளக்கம்|எதற்காக|பயன்பாடு|முக்கியம்)\s*[:\-–]\s*(.+)""",
+    )
+    private val IGNORED_HEADINGS = setOf(
+        "step", "steps", "note", "notes", "summary", "result", "results",
+        "next", "nextsteps", "why", "how", "option", "options", "fix", "fixes",
+        "change", "changes", "update", "updates", "install", "installing",
+        "overview", "conclusion", "tips", "tip", "important", "warning",
+        "reporoot", "directlink", "source", "release", "build", "files",
+    )
+
+    private fun normalizeKey(raw: String): String =
+        raw.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]"), "")
+
+    private fun slugify(raw: String): String =
+        raw.trim().lowercase(java.util.Locale.US)
+            .replace(Regex("[^a-z0-9_-]+"), "-")
+            .trim('-')
+
+    private fun cleanUrl(raw: String): String =
+        raw.trim().trimEnd('.', ',', ';', ')', ']', '"', '\'', '/')
 
     fun ensureLoaded(context: Context) {
         if (loaded) return
-        loaded = true
-        val raw = context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_NOTES, null) ?: return
-        runCatching {
-            val root = JSONObject(raw)
-            root.keys().forEach { key ->
-                val obj = root.optJSONObject(key) ?: return@forEach
-                notes[key] = SkillNote(
-                    tamilNote = obj.optString("tamilNote"),
-                    referenceUrl = obj.optString("referenceUrl"),
-                )
+        synchronized(this) {
+            if (loaded) return
+            loaded = true
+            val raw = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_NOTES, null) ?: return
+            runCatching {
+                val root = JSONObject(raw)
+                root.keys().forEach { key ->
+                    val obj = root.optJSONObject(key) ?: return@forEach
+                    backingNotes[key] = SkillNote(
+                        tamilNote = obj.optString("tamilNote"),
+                        referenceUrl = obj.optString("referenceUrl"),
+                        sourceUrl = obj.optString("sourceUrl"),
+                        autoCaptured = obj.optBoolean("autoCaptured", false),
+                    )
+                }
+            }
+            publishToUiState()
+        }
+    }
+
+    private fun publishToUiState() {
+        val snapshot = synchronized(this) { backingNotes.toMap() }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            notes.clear()
+            notes.putAll(snapshot)
+        } else {
+            mainHandler.post {
+                notes.clear()
+                notes.putAll(snapshot)
             }
         }
     }
 
-    fun save(context: Context, skillName: String, note: SkillNote) {
-        ensureLoaded(context)
-        val clean = SkillNote(
-            tamilNote = note.tamilNote.trim(),
-            referenceUrl = note.referenceUrl.trim(),
-        )
-        if (clean.tamilNote.isBlank() && clean.referenceUrl.isBlank()) {
-            notes.remove(skillName)
-        } else {
-            notes[skillName] = clean
-        }
+    private fun persistLocked(context: Context) {
         val root = JSONObject()
-        notes.forEach { (k, v) ->
+        backingNotes.forEach { (k, v) ->
             root.put(
                 k,
                 JSONObject()
                     .put("tamilNote", v.tamilNote)
-                    .put("referenceUrl", v.referenceUrl),
+                    .put("referenceUrl", v.referenceUrl)
+                    .put("sourceUrl", v.sourceUrl)
+                    .put("autoCaptured", v.autoCaptured),
             )
         }
         context.applicationContext
@@ -1086,6 +1140,214 @@ private object SkillNotesStore {
             .edit()
             .putString(KEY_NOTES, root.toString())
             .apply()
+    }
+
+    fun lookup(skillName: String, skillSource: String = ""): SkillNote? {
+        notes[skillName]?.let { return it }
+        val targetNorm = normalizeKey(skillName)
+        if (targetNorm.isNotEmpty()) {
+            notes.entries.firstOrNull { normalizeKey(it.key) == targetNorm }?.value?.let { return it }
+        }
+        val cleanSource = cleanUrl(skillSource).lowercase(java.util.Locale.US)
+        if (cleanSource.startsWith("https://github.com/")) {
+            notes.values.firstOrNull { n ->
+                val stored = cleanUrl(n.sourceUrl).lowercase(java.util.Locale.US)
+                stored.isNotEmpty() && (stored == cleanSource || cleanSource.startsWith("$stored/") || stored.startsWith("$cleanSource/"))
+            }?.let { return it }
+        }
+        return null
+    }
+
+    fun save(context: Context, skillName: String, note: SkillNote) {
+        ensureLoaded(context)
+        val clean = SkillNote(
+            tamilNote = note.tamilNote.trim(),
+            referenceUrl = note.referenceUrl.trim(),
+            sourceUrl = note.sourceUrl.trim(),
+            autoCaptured = note.autoCaptured,
+        )
+        synchronized(this) {
+            // Also clear any duplicate normalized alias key if user manually saves/clears.
+            val norm = normalizeKey(skillName)
+            val staleKeys = backingNotes.keys.filter { it != skillName && normalizeKey(it) == norm }
+            staleKeys.forEach { backingNotes.remove(it) }
+            if (clean.tamilNote.isBlank() && clean.referenceUrl.isBlank()) {
+                backingNotes.remove(skillName)
+            } else {
+                backingNotes[skillName] = clean
+            }
+            persistLocked(context)
+        }
+        publishToUiState()
+    }
+
+    /**
+     * Automatically scans chat messages (fromUser to text) for Facebook links followed by
+     * structured skill explanations in Tamil (e.g. "2. Find Skills ... எதுக்கு: ... https://github.com/..."),
+     * and stores each skill's Tamil explanation + shared Facebook link without overwriting manual edits.
+     */
+    fun autoCaptureFromChatMessages(
+        context: Context,
+        messages: List<Pair<Boolean, String>>,
+    ) {
+        if (messages.isEmpty()) return
+        ensureLoaded(context)
+        var latestFbUrl: String? = null
+        val extracted = mutableListOf<Pair<String, SkillNote>>()
+
+        for ((_, rawText) in messages) {
+            if (rawText.isBlank()) continue
+            val fbUrls = URL_ANY_REGEX.findAll(rawText)
+                .map { cleanUrl(it.value) }
+                .filter(::isFacebookLink)
+                .toList()
+            if (fbUrls.isNotEmpty()) {
+                latestFbUrl = fbUrls.last()
+            }
+            val parsedSkills = parseSkillsFromAssistantText(rawText, latestFbUrl)
+            extracted.addAll(parsedSkills)
+        }
+        if (extracted.isEmpty()) return
+
+        var changed = false
+        synchronized(this) {
+            for ((key, incoming) in extracted) {
+                val targetNorm = normalizeKey(key)
+                if (targetNorm.isEmpty()) continue
+                val existingKey = backingNotes.keys.firstOrNull { normalizeKey(it) == targetNorm } ?: key
+                val existing = backingNotes[existingKey]
+                val merged = if (existing == null) {
+                    incoming
+                } else {
+                    val nextTamil = when {
+                        existing.tamilNote.isBlank() -> incoming.tamilNote
+                        existing.autoCaptured && incoming.tamilNote.length > existing.tamilNote.length -> incoming.tamilNote
+                        else -> existing.tamilNote
+                    }
+                    val nextRef = when {
+                        existing.referenceUrl.isBlank() -> incoming.referenceUrl
+                        existing.autoCaptured && incoming.referenceUrl.isNotBlank() && isFacebookLink(incoming.referenceUrl) -> incoming.referenceUrl
+                        else -> existing.referenceUrl
+                    }
+                    val nextSource = existing.sourceUrl.ifBlank { incoming.sourceUrl }
+                    SkillNote(
+                        tamilNote = nextTamil,
+                        referenceUrl = nextRef,
+                        sourceUrl = nextSource,
+                        autoCaptured = existing.autoCaptured,
+                    )
+                }
+                if (merged != existing && (merged.tamilNote.isNotBlank() || merged.referenceUrl.isNotBlank())) {
+                    backingNotes[existingKey] = merged
+                    changed = true
+                }
+            }
+            if (changed) {
+                persistLocked(context)
+            }
+        }
+        if (changed) {
+            publishToUiState()
+        }
+    }
+
+    private fun parseSkillsFromAssistantText(
+        text: String,
+        activeFbUrl: String?,
+    ): List<Pair<String, SkillNote>> {
+        // Quick exit if text has neither Tamil chars nor GitHub links.
+        if (!TAMIL_CHAR_REGEX.containsMatchIn(text)) return emptyList()
+        if (activeFbUrl.isNullOrBlank() && !text.contains("github.com/", ignoreCase = true)) return emptyList()
+
+        val lines = text.lines()
+        val sections = mutableListOf<Pair<String, MutableList<String>>>()
+        var currentHeading: String? = null
+        var currentLines = mutableListOf<String>()
+
+        fun flushSection() {
+            val h = currentHeading
+            if (h != null && currentLines.isNotEmpty()) {
+                sections.add(h to currentLines)
+            }
+        }
+
+        for (line in lines) {
+            val numbered = NUMBERED_SKILL_HEADING_REGEX.find(line)?.groupValues?.getOrNull(1)
+            val hashed = if (numbered == null) HASH_SKILL_HEADING_REGEX.find(line)?.groupValues?.getOrNull(1) else null
+            val candidate = (numbered ?: hashed)
+                ?.trim()
+                ?.trimEnd('*', ':', '-', '.', ' ')
+            if (candidate != null && candidate.length in 2..48) {
+                val norm = normalizeKey(candidate)
+                if (norm.isNotEmpty() && norm !in IGNORED_HEADINGS &&
+                    !candidate.contains("http", ignoreCase = true)
+                ) {
+                    flushSection()
+                    currentHeading = candidate
+                    currentLines = mutableListOf()
+                    continue
+                }
+            }
+            if (currentHeading != null) {
+                currentLines.add(line)
+            }
+        }
+        flushSection()
+
+        val results = mutableListOf<Pair<String, SkillNote>>()
+        for ((heading, bodyLines) in sections) {
+            val bodyText = bodyLines.joinToString("\n")
+            val githubUrls = GITHUB_URL_REGEX.findAll(bodyText)
+                .map { cleanUrl(it.value) }
+                .toList()
+            val singleSkillUrl = githubUrls.firstOrNull { it.contains("/tree/", ignoreCase = true) }
+                ?: githubUrls.firstOrNull()
+            val hasTamil = TAMIL_CHAR_REGEX.containsMatchIn(bodyText)
+            if (!hasTamil) continue
+            // Require a GitHub URL or an explicit Tamil purpose label when linked to a Facebook post.
+            val labeledTamil = TAMIL_LABEL_REGEX.find(bodyText)?.groupValues?.getOrNull(1)?.trim()
+                ?.trim('*', '`', ' ')
+            if (singleSkillUrl == null && labeledTamil.isNullOrBlank()) continue
+
+            val fallbackTamil = if (labeledTamil.isNullOrBlank()) {
+                bodyLines
+                    .map { it.trim().trimStart('•', '-', '*', ' ') }
+                    .firstOrNull { line ->
+                        TAMIL_CHAR_REGEX.containsMatchIn(line) &&
+                            !line.contains("http://", true) &&
+                            !line.contains("https://", true) &&
+                            !line.contains("Direct Single-Skill Link", true) &&
+                            !line.contains("Repo Root", true) &&
+                            line.length >= 12
+                    }
+                    ?.replace(Regex("""[*`]+"""), "")
+                    ?.trim()
+                    .orEmpty()
+            } else {
+                labeledTamil.replace(Regex("""[*`]+"""), "").trim()
+            }
+            if (fallbackTamil.isBlank() && activeFbUrl.isNullOrBlank()) continue
+
+            val slugKey = singleSkillUrl
+                ?.takeIf { it.contains("/tree/", ignoreCase = true) }
+                ?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::slugify)
+                ?.takeIf { it.isNotBlank() }
+                ?: slugify(heading)
+
+            if (slugKey.isNotBlank()) {
+                results.add(
+                    slugKey to SkillNote(
+                        tamilNote = fallbackTamil,
+                        referenceUrl = activeFbUrl.orEmpty(),
+                        sourceUrl = singleSkillUrl.orEmpty(),
+                        autoCaptured = true,
+                    ),
+                )
+            }
+        }
+        return results
     }
 }
 

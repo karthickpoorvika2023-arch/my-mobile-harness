@@ -733,6 +733,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 latestByChat.values.forEach { latest ->
                     if (!deletedChatKeys.contains(chatKey(latest.projectId, latest.chatId))) {
                         preferences.saveMessages(latest.projectId, latest.chatId, latest.messages)
+                        runCatching {
+                            SkillNotesStore.autoCaptureFromChatMessages(
+                                context = getApplication(),
+                                messages = latest.messages.map { it.fromUser to it.text },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val app = getApplication<Application>()
+                SkillNotesStore.ensureLoaded(app)
+                val projects = preferences.loadProjects()
+                for (project in projects) {
+                    val chats = preferences.loadProjectChats(project.id)
+                    for (chat in chats) {
+                        val msgs = preferences.loadMessages(project.id, chat.id)
+                        if (msgs.isNotEmpty()) {
+                            SkillNotesStore.autoCaptureFromChatMessages(
+                                context = app,
+                                messages = msgs.map { it.fromUser to it.text },
+                            )
+                        }
                     }
                 }
             }

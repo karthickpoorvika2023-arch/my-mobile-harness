@@ -883,6 +883,12 @@ private object StandaloneChatBgRunner {
         )
         store.saveChats((listOf(entry) + allChats.filterNot { it.id == chatId }).sortedByDescending { it.updatedAt })
         store.saveActiveChatId(chatId)
+        runCatching {
+            SkillNotesStore.autoCaptureFromChatMessages(
+                context = appContext,
+                messages = snapshotMessages.map { it.fromUser to it.text },
+            )
+        }
     }
 }
 
@@ -1170,6 +1176,21 @@ internal fun ChatGptScreen(
 
     BackHandler(enabled = showMenuDialog) { showMenuDialog = false }
 
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                SkillNotesStore.ensureLoaded(appContext)
+                store.loadChats().forEach { chat ->
+                    if (chat.messages.isNotEmpty()) {
+                        SkillNotesStore.autoCaptureFromChatMessages(
+                            context = appContext,
+                            messages = chat.messages.map { it.fromUser to it.text },
+                        )
+                    }
+                }
+            }
+        }
+    }
     val listState = rememberLazyListState()
     var userScrolledUp by remember(activeChatId) { mutableStateOf(false) }
     val chatDragged by listState.interactionSource.collectIsDraggedAsState()
