@@ -5017,10 +5017,11 @@ private fun WorkspaceScreen(
             selectedTab = WorkspaceTab.BROWSER
         }
     }
+    val openInBrowserContext = LocalContext.current
     val openInBrowser: (String) -> Unit = { url ->
         val safeUrl = sanitizeClickableUrl(url)
         if (safeUrl != null) {
-            if (isFacebookLink(safeUrl) && openUrlInFacebookApp(context, safeUrl)) {
+            if (isFacebookLink(safeUrl) && openUrlInFacebookApp(openInBrowserContext, safeUrl)) {
                 // Opened directly in the Facebook Android app!
             } else {
                 if (state.openedFile != null && !state.openedFile.dirty) {
