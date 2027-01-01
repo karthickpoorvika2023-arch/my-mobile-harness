@@ -1,9 +1,12 @@
 package com.jarves.mh.runtime
 
-import com.sun.net.httpserver.HttpServer
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.InetSocketAddress
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
@@ -108,17 +111,12 @@ class GeminiOpenAiCompatGatewayTest {
     @Test
     fun proxyForwardsChunkedRequestSanitizesPayloadAndUnwrapsErrors() {
         val seenBody = AtomicReference("")
-        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        upstream.createContext("/v1beta/openai/chat/completions") { exchange ->
-            seenBody.set(exchange.requestBody.readBytes().decodeToString())
-            val err = """[{"error":{"code":400,"message":"Bad field detected"}}]""".toByteArray()
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(400, err.size.toLong())
-            exchange.responseBody.use { it.write(err) }
-        }
-        upstream.start()
+        val upstream = FakeUpstream { reqBody ->
+            seenBody.set(reqBody)
+            Triple(400, "application/json", """[{"error":{"code":400,"message":"Bad field detected"}}]""")
+        }.start()
         val gateway = GeminiOpenAiCompatGateway(
-            "http://127.0.0.1:${upstream.address.port}/v1beta/openai/",
+            "http://127.0.0.1:${upstream.port}/v1beta/openai/",
             "test-key",
         ).start()
         try {
@@ -143,7 +141,7 @@ class GeminiOpenAiCompatGatewayTest {
             assertEquals("system", forwarded.getJSONArray("messages").getJSONObject(0).getString("role"))
         } finally {
             gateway.close()
-            upstream.stop(0)
+            upstream.close()
         }
     }
 
@@ -151,51 +149,47 @@ class GeminiOpenAiCompatGatewayTest {
     fun proxyCapturesAndReinjectsThoughtSignatureAcrossTurns() {
         val secondBody = AtomicReference("")
         var calls = 0
-        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        upstream.createContext("/v1beta/openai/chat/completions") { exchange ->
-            val req = exchange.requestBody.readBytes().decodeToString()
+        val upstream = FakeUpstream { reqBody ->
             calls++
             if (calls == 1) {
                 val sse = buildString {
-                    appendLine("data: " + JSONObject().put(
-                        "choices",
-                        JSONArray().put(
-                            JSONObject().put(
-                                "delta",
+                    appendLine(
+                        "data: " + JSONObject().put(
+                            "choices",
+                            JSONArray().put(
                                 JSONObject().put(
-                                    "tool_calls",
-                                    JSONArray().put(
-                                        JSONObject()
-                                            .put("index", 0)
-                                            .put("id", "call_1")
-                                            .put("extra_content", JSONObject().put("google", JSONObject().put("thought_signature", "sig_abc"))),
+                                    "delta",
+                                    JSONObject().put(
+                                        "tool_calls",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("index", 0)
+                                                .put("id", "call_1")
+                                                .put(
+                                                    "extra_content",
+                                                    JSONObject().put("google", JSONObject().put("thought_signature", "sig_abc")),
+                                                ),
+                                        ),
                                     ),
                                 ),
                             ),
                         ),
-                    ))
+                    )
                     appendLine()
                     appendLine("data: [DONE]")
                     appendLine()
-                }.toByteArray()
-                exchange.responseHeaders.add("Content-Type", "text/event-stream")
-                exchange.sendResponseHeaders(200, sse.size.toLong())
-                exchange.responseBody.use { it.write(sse) }
+                }
+                Triple(200, "text/event-stream", sse)
             } else {
-                secondBody.set(req)
-                val ok = """{"choices":[{"message":{"role":"assistant","content":"Done"}}]}""".toByteArray()
-                exchange.responseHeaders.add("Content-Type", "application/json")
-                exchange.sendResponseHeaders(200, ok.size.toLong())
-                exchange.responseBody.use { it.write(ok) }
+                secondBody.set(reqBody)
+                Triple(200, "application/json", """{"choices":[{"message":{"role":"assistant","content":"Done"}}]}""")
             }
-        }
-        upstream.start()
+        }.start()
         val gateway = GeminiOpenAiCompatGateway(
-            "http://127.0.0.1:${upstream.address.port}/v1beta/openai",
+            "http://127.0.0.1:${upstream.port}/v1beta/openai",
             "test-key",
         ).start()
         try {
-            // Turn 1 (SSE stream emitting thought_signature)
             val c1 = URL("${gateway.url}/chat/completions").openConnection() as HttpURLConnection
             c1.requestMethod = "POST"
             c1.doOutput = true
@@ -207,7 +201,6 @@ class GeminiOpenAiCompatGatewayTest {
             val streamText = c1.inputStream.readBytes().decodeToString()
             assertTrue(streamText.contains("sig_abc"))
 
-            // Turn 2 (assistant tool call missing extra_content -> gateway reinjects it)
             val c2 = URL("${gateway.url}/chat/completions").openConnection() as HttpURLConnection
             c2.requestMethod = "POST"
             c2.doOutput = true
@@ -236,7 +229,66 @@ class GeminiOpenAiCompatGatewayTest {
             assertEquals("sig_abc", sig)
         } finally {
             gateway.close()
-            upstream.stop(0)
+            upstream.close()
+        }
+    }
+
+    private class FakeUpstream(
+        private val handler: (String) -> Triple<Int, String, String>,
+    ) : AutoCloseable {
+        private val running = AtomicBoolean(true)
+        private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val port: Int = server.localPort
+
+        fun start(): FakeUpstream = apply {
+            Thread({
+                while (running.get()) {
+                    val socket = runCatching { server.accept() }.getOrNull() ?: continue
+                    socket.use { s ->
+                        val input = BufferedInputStream(s.getInputStream())
+                        readLine(input) ?: return@use
+                        var contentLength = 0
+                        while (true) {
+                            val line = readLine(input) ?: return@use
+                            if (line.isEmpty()) break
+                            if (line.startsWith("content-length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        val bodyBytes = ByteArray(contentLength)
+                        var offset = 0
+                        while (offset < contentLength) {
+                            val n = input.read(bodyBytes, offset, contentLength - offset)
+                            if (n < 0) break
+                            offset += n
+                        }
+                        val (code, contentType, resp) = handler(bodyBytes.decodeToString(0, offset))
+                        val respBytes = resp.toByteArray(Charsets.UTF_8)
+                        val reason = if (code in 200..299) "OK" else "Error"
+                        val out = s.getOutputStream()
+                        out.write(
+                            "HTTP/1.1 $code $reason\r\nContent-Type: $contentType\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n".toByteArray(),
+                        )
+                        out.write(respBytes)
+                        out.flush()
+                    }
+                }
+            }, "fake-upstream").apply { isDaemon = true; start() }
+        }
+
+        private fun readLine(input: BufferedInputStream): String? {
+            val out = ByteArrayOutputStream()
+            while (true) {
+                val b = input.read()
+                if (b < 0) return if (out.size() == 0) null else out.toByteArray().decodeToString()
+                if (b == '\n'.code) return out.toByteArray().decodeToString().trimEnd('\r')
+                out.write(b)
+            }
+        }
+
+        override fun close() {
+            running.set(false)
+            runCatching { server.close() }
         }
     }
 }
