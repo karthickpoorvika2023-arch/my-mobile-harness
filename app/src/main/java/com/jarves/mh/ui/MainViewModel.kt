@@ -7046,7 +7046,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isAntigravity = _state.value.agentKind == AgentKind.ANTIGRAVITY
         val isChatGpt = _state.value.agentKind == AgentKind.CHATGPT
         val isFreeLlm = _state.value.agentKind == AgentKind.FREE_LLM
-        val isFreeLlm = _state.value.agentKind == AgentKind.FREE_LLM
 
         // True per-project / per-chat concurrency for Antigravity, ChatGPT & FreeLLM:
         // Only queue if THIS exact chat is already busy or a build is running.
