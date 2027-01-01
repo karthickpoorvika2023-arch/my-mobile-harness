@@ -59,8 +59,19 @@ class DshRuntimeBridge(
     @Volatile private var foregroundResultPosted: Boolean = false
     @Volatile private var lastThinkingUpdateAt: Long = 0L
 
-    override suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile, selectedSkill: String?): String = withContext(Dispatchers.IO + NonCancellable) {
-        val sessionId = UUID.randomUUID().toString()
+    override suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile, selectedSkill: String?): String =
+        startSessionWithId(UUID.randomUUID().toString(), projectId, projectSlug, projectKind, prompt, conversationHistory, provider, selectedSkill)
+
+    override suspend fun startSessionWithId(
+        sessionId: String,
+        projectId: String,
+        projectSlug: String,
+        projectKind: ProjectKind,
+        prompt: String,
+        conversationHistory: List<ChatMessage>,
+        provider: ProviderProfile,
+        selectedSkill: String?,
+    ): String = withContext(Dispatchers.IO + NonCancellable) {
         finishedSessions.remove(sessionId)
         activeSessionId = sessionId
         userStopRequested = false

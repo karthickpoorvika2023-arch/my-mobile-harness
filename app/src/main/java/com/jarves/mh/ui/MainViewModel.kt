@@ -7381,7 +7381,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 viewModelScope.launch {
                     activeRuntimeRequest?.let { request ->
-                        val actualSessionId = request.runtime.startSession(
+                        val actualSessionId = request.runtime.startSessionWithId(
+                            sessionId,
                             request.project.id,
                             request.project.slug,
                             request.project.kind,
@@ -7488,7 +7489,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             viewModelScope.launch {
                 activeRuntimeRequest?.let { request ->
-                    val actualSessionId = request.runtime.startSession(
+                    val actualSessionId = request.runtime.startSessionWithId(
+                        sessionId,
                         request.project.id,
                         request.project.slug,
                         request.project.kind,
@@ -7810,7 +7812,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 else -> {
-                    val actualId = targetRuntime.startSession(
+                    val actualId = targetRuntime.startSessionWithId(
+                        sessionId,
                         projectId,
                         projectSlug,
                         ProjectKind.QUICK_PROJECT,

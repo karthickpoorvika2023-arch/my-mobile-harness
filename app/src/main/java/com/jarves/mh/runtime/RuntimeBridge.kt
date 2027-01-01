@@ -17,6 +17,16 @@ data class RuntimeLaunchConfig(
 interface RuntimeBridge {
     val events: Flow<RuntimeEvent>
     suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile, selectedSkill: String? = null): String
+    suspend fun startSessionWithId(
+        sessionId: String,
+        projectId: String,
+        projectSlug: String,
+        projectKind: ProjectKind,
+        prompt: String,
+        conversationHistory: List<ChatMessage>,
+        provider: ProviderProfile,
+        selectedSkill: String? = null,
+    ): String = startSession(projectId, projectSlug, projectKind, prompt, conversationHistory, provider, selectedSkill)
     suspend fun respondToApproval(request: ToolRequest, approved: Boolean)
     suspend fun stopSession(sessionId: String)
     suspend fun stopActiveSession()
