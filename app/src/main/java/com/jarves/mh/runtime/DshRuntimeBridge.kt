@@ -88,6 +88,7 @@ class DshRuntimeBridge(
 
         var skillSession: AgentSkillSession? = null
         var openRouterGateway: OpenRouterRoutingGateway? = null
+        var geminiGateway: GeminiOpenAiCompatGateway? = null
         runCatching {
             RuntimeTaskController.stopAction = {
                 userStopRequested = true
@@ -113,9 +114,15 @@ class DshRuntimeBridge(
             openRouterGateway = if (
                 provider.kind == ProviderKind.LLM_ROUTER && provider.openRouterProviders.isNotEmpty()
             ) OpenRouterRoutingGateway(provider, secret).start() else null
+            geminiGateway = if (
+                openRouterGateway == null &&
+                baseRoute.custom?.api == "openai-completions" &&
+                isGoogleAiStudioOpenAiEndpoint(baseRoute.custom.baseUrl)
+            ) GeminiOpenAiCompatGateway(baseRoute.custom.baseUrl, secret).start() else null
+            val proxyUrl = openRouterGateway?.url ?: geminiGateway?.url
             val route = withOpenCodeGoSession(
-                if (openRouterGateway != null && baseRoute.custom != null) {
-                    baseRoute.copy(custom = baseRoute.custom.copy(baseUrl = openRouterGateway!!.url))
+                if (proxyUrl != null && baseRoute.custom != null) {
+                    baseRoute.copy(custom = baseRoute.custom.copy(baseUrl = proxyUrl))
                 } else {
                     baseRoute
                 },
@@ -246,6 +253,7 @@ class DshRuntimeBridge(
         }
         skillSession?.close()
         openRouterGateway?.close()
+        geminiGateway?.close()
         activeProcess = null
         activeSessionId = null
         RuntimeTaskController.stopAction = null
