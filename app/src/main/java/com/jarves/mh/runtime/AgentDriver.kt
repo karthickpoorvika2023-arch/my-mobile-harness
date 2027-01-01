@@ -87,6 +87,7 @@ class AgentRegistry(drivers: List<AgentDriver>) {
                     setOf(
                         AgentCapability.API_KEY,
                         AgentCapability.MODEL_PICKER,
+                        AgentCapability.REASONING_EFFORT,
                     ),
                 ),
             ),

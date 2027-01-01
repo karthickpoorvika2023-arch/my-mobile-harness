@@ -444,6 +444,7 @@ data class AppUiState(
     val antigravityAccounts: List<com.jarves.mh.runtime.AntigravityAccount> = emptyList(),
     val antigravityModel: String = "",
     val antigravityEffort: String = "high",
+    val chatGptEffort: String = "medium",
     val antigravityModels: List<String> = emptyList(),
     val antigravityModelsLoading: Boolean = false,
     val androidBuildRunning: Boolean = false,
@@ -505,6 +506,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val chatGptRuntime = com.jarves.mh.runtime.ChatGptRuntimeBridge(
         application,
         apiKey = { vault.get(ProviderKind.OPENAI.name) },
+        reasoningEffort = { preferences.chatGptEffort },
     )
     private val agentRegistry = AgentRegistry.builtIns(claudeRuntime, dshRuntime, antigravityRuntime, chatGptRuntime)
     private fun activeRuntime(): com.jarves.mh.runtime.RuntimeBridge = agentRegistry.require(_state.value.agentKind).runtime
@@ -625,6 +627,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             antigravityModel = preferences.antigravityModel,
             antigravityModels = preferences.antigravityModels,
             antigravityEffort = preferences.antigravityEffort,
+            chatGptEffort = preferences.chatGptEffort,
             themeMode = runCatching { com.jarves.mh.ui.theme.AppThemeMode.valueOf(preferences.themeMode.uppercase()) }
                 .getOrDefault(com.jarves.mh.ui.theme.AppThemeMode.DARK),
             languageCode = preferences.languageCode,
@@ -3118,6 +3121,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 antigravityModel = matchingModel ?: it.antigravityModel,
             )
         }
+    }
+
+    fun setChatGptEffort(effort: String) {
+        if (effort !in setOf("low", "medium", "high", "xhigh")) return
+        preferences.chatGptEffort = effort
+        _state.update { it.copy(chatGptEffort = effort) }
     }
 
     fun refreshAntigravityModels(quiet: Boolean = false) {

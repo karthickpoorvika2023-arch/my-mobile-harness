@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -234,6 +235,7 @@ fun AgentScreen(
     onRefreshAntigravityModels: () -> Unit = {},
     onSetAntigravityModel: (String) -> Unit = {},
     onSetAntigravityEffort: (String) -> Unit = {},
+    onSetChatGptEffort: (String) -> Unit = {},
     onOpenMcpServers: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -908,7 +910,7 @@ fun AgentScreen(
                                         .weight(1f)
                                         .clickable(enabled = state.agentInstalling == null) {
                                             viewedAgent = agent
-                                            if (isInstalled && agent != AgentKind.CHATGPT) onSelectAgent(agent)
+                                            if (isInstalled) onSelectAgent(agent)
                                         },
                                 ) {
                                     Box(
@@ -1032,35 +1034,139 @@ fun AgentScreen(
                 }
             }
 
-            // ── 2. Primary Configuration Card (Antigravity OR Provider) ──
+            // ── 2. Primary Configuration Card (Antigravity OR ChatGPT OR Provider) ──
             item {
                 if (!viewedAgentInstalled || viewedAgent != state.agentKind) {
-                    if (viewedAgent == AgentKind.CHATGPT && viewedAgentInstalled) {
-                        Button(
-                            onClick = { onSelectAgent(AgentKind.CHATGPT) },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        ) {
-                            Text(stringResource(R.string.agent_title_chatgpt), fontWeight = FontWeight.Bold)
-                        }
-                    }
+                    // Switching happens directly from the top tab bar.
                 } else if (state.agentKind == AgentKind.CHATGPT) {
                     var chatGptKeyDraft by remember { mutableStateOf("") }
                     var chatGptAccountName by remember { mutableStateOf("") }
                     var showChatGptKey by remember { mutableStateOf(false) }
                     var showChatGptSwitcher by remember { mutableStateOf(false) }
                     var showChatGptAddDialog by remember { mutableStateOf(false) }
+                    var showChatGptModelSheet by remember { mutableStateOf(false) }
+                    var chatGptModelSearch by remember { mutableStateOf("") }
+                    var chatGptModelsLoading by remember { mutableStateOf(false) }
                     var chatGptKeys by remember(state.activeApiKeyName, state.provider.kind) {
                         mutableStateOf(getSavedApiKeys(ProviderKind.OPENAI))
                     }
                     val activeChatGptKey = chatGptKeys.firstOrNull { it.isActive }
                     val hasSavedKey = chatGptKeys.isNotEmpty() || (state.provider.kind == ProviderKind.OPENAI && state.provider.hasSecret)
-                    val chatGptModels = listOf("gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o4-mini", "o3-mini")
+                    val defaultChatGptModels = remember {
+                        listOf("gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o4-mini", "o3-mini", "gpt-5", "gpt-5-mini")
+                    }
+                    var chatGptModels by remember { mutableStateOf(defaultChatGptModels) }
                     var selectedChatGptModel by remember(state.provider.model) {
                         mutableStateOf(
                             state.provider.takeIf { it.kind == ProviderKind.OPENAI }?.model?.ifBlank { "gpt-4.1" } ?: "gpt-4.1",
                         )
                     }
                     val chatGptAccent = Color(0xFF10A37F)
+                    val chatGptSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    val syncChatGptModels: () -> Unit = {
+                        if (!chatGptModelsLoading) {
+                            chatGptModelsLoading = true
+                            scope.launch {
+                                val profile = ProviderProfile(
+                                    kind = ProviderKind.OPENAI,
+                                    baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+                                    model = selectedChatGptModel,
+                                    hasSecret = hasSavedKey,
+                                )
+                                val result = onDiscoverModels(profile, getSavedApiKey(ProviderKind.OPENAI))
+                                if (result is ModelDiscoveryResult.Success && result.models.isNotEmpty()) {
+                                    val fetched = result.models.map { it.id }.distinct()
+                                    chatGptModels = (fetched + defaultChatGptModels).distinct()
+                                }
+                                chatGptModelsLoading = false
+                            }
+                        }
+                    }
+                    if (showChatGptModelSheet) {
+                        ModalBottomSheet(
+                            onDismissRequest = { showChatGptModelSheet = false },
+                            sheetState = chatGptSheetState,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    stringResource(R.string.st_active_intelligence_model),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                )
+                                OutlinedTextField(
+                                    value = chatGptModelSearch,
+                                    onValueChange = { chatGptModelSearch = it },
+                                    placeholder = { Text(stringResource(R.string.agent_select_model)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                val filteredModels = chatGptModels.filter {
+                                    chatGptModelSearch.isBlank() || it.contains(chatGptModelSearch.trim(), ignoreCase = true)
+                                }
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(filteredModels, key = { it }) { m ->
+                                        val isSelected = selectedChatGptModel == m
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isSelected) PocketOrange.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) PocketOrange.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    selectedChatGptModel = m
+                                                    if (hasSavedKey) {
+                                                        val profile = ProviderProfile(
+                                                            kind = ProviderKind.OPENAI,
+                                                            baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+                                                            model = m,
+                                                            hasSecret = true,
+                                                        )
+                                                        onSaveProvider(profile, "")
+                                                    }
+                                                    chatGptModelSearch = ""
+                                                    showChatGptModelSheet = false
+                                                },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        formatAntigravityModelName(m),
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 14.sp,
+                                                        color = if (isSelected) PocketOrange else MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                    Text(
+                                                        m,
+                                                        fontSize = 11.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                AgentSelectionDot(selected = isSelected)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (showChatGptSwitcher) {
                         AccountSwitcherSheet(
                             title = stringResource(R.string.account_switch_provider_title, "ChatGPT"),
@@ -1131,7 +1237,7 @@ fun AgentScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Text(stringResource(R.string.agent_title_chatgpt), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                            Text("OpenAI accounts", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1162,9 +1268,9 @@ fun AgentScreen(
                                     Text(
                                         if (hasSavedKey) {
                                             if (chatGptKeys.size > 1) {
-                                                "${stringResource(R.string.st_active)} · ${stringResource(R.string.account_saved_count, chatGptKeys.size)}"
+                                                "Connected with OpenAI · ${chatGptKeys.size} saved"
                                             } else {
-                                                stringResource(R.string.agent_status_verified)
+                                                "Connected with OpenAI"
                                             }
                                         } else {
                                             stringResource(R.string.chatgpt_api_key_hint)
@@ -1231,59 +1337,221 @@ fun AgentScreen(
                                 }
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                chatGptModels.forEach { m ->
-                                    val active = selectedChatGptModel == m
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (active) chatGptAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        border = if (active) BorderStroke(1.dp, chatGptAccent) else null,
-                                        modifier = Modifier.clickable {
-                                            selectedChatGptModel = m
-                                            if (hasSavedKey) {
-                                                val profile = ProviderProfile(
-                                                    kind = ProviderKind.OPENAI,
-                                                    baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
-                                                    model = m,
-                                                    hasSecret = true,
-                                                )
-                                                onSaveProvider(profile, "")
-                                            }
-                                        },
+                            // Active Intelligence Model Tile (matches Antigravity)
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        stringResource(R.string.st_active_intelligence_model),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clickable(enabled = hasSavedKey && !chatGptModelsLoading) { syncChatGptModels() }
+                                            .padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
                                     ) {
+                                        if (chatGptModelsLoading) {
+                                            CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.4.dp)
+                                            Spacer(Modifier.width(4.dp))
+                                        }
                                         Text(
-                                            text = m,
+                                            stringResource(R.string.st_sync),
                                             fontSize = 11.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) chatGptAccent else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            color = PocketOrange,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showChatGptModelSheet = true },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .background(PocketOrange.copy(alpha = 0.12f), RoundedCornerShape(9.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = PocketOrange,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                formatAntigravityModelName(selectedChatGptModel),
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                selectedChatGptModel,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            contentDescription = stringResource(R.string.st_choose_model),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            // Reasoning Depth (matches Antigravity)
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                val effortCaption = when (state.chatGptEffort) {
+                                    "low" -> stringResource(R.string.st_effort_low_caption)
+                                    "medium" -> stringResource(R.string.st_effort_medium_caption)
+                                    "high" -> stringResource(R.string.st_effort_high_caption)
+                                    "xhigh" -> stringResource(R.string.st_effort_extra_high)
+                                    else -> stringResource(R.string.st_effort_medium_caption)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        stringResource(R.string.st_reasoning_depth),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        effortCaption,
+                                        fontSize = 11.sp,
+                                        color = PocketOrange,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        listOf("low", "medium", "high", "xhigh").forEach { effort ->
+                                            val isSelected = state.chatGptEffort == effort
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = if (isSelected) PocketOrange else Color.Transparent,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable { onSetChatGptEffort(effort) },
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(vertical = 7.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        when (effort) {
+                                                            "low" -> stringResource(R.string.st_effort_low)
+                                                            "medium" -> stringResource(R.string.st_effort_medium)
+                                                            "high" -> stringResource(R.string.st_effort_high)
+                                                            "xhigh" -> stringResource(R.string.st_effort_extra_high)
+                                                            else -> effort
+                                                        },
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (isSelected) Color(0xFF241107) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (hasSavedKey) {
+                                OutlinedButton(
+                                    onClick = onPing,
+                                    enabled = state.apiPingStatus != ApiPingStatus.PINGING,
+                                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                                    shape = RoundedCornerShape(13.dp),
+                                    border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.7f)),
+                                ) {
+                                    if (state.apiPingStatus == ApiPingStatus.PINGING) {
+                                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = PocketOrange)
+                                        Spacer(Modifier.width(8.dp))
+                                    } else {
+                                        Icon(Icons.Default.Refresh, null, Modifier.size(16.dp), tint = PocketOrange)
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Text(
+                                        if (state.apiPingStatus == ApiPingStatus.PINGING) stringResource(R.string.st_testing_connection) else stringResource(R.string.agent_test_connection),
+                                        color = PocketOrange,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                state.apiPingMessage?.takeIf { state.apiPingStatus != ApiPingStatus.IDLE }?.let { message ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            if (state.apiPingStatus == ApiPingStatus.FAILED) Icons.Default.Warning else Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = if (state.apiPingStatus == ApiPingStatus.FAILED) MaterialTheme.colorScheme.error else Color(0xFF2E9D72),
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            message,
+                                            fontSize = 10.sp,
+                                            lineHeight = 14.sp,
+                                            color = if (state.apiPingStatus == ApiPingStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
                             }
                             val chatGptUriHandler = androidx.compose.ui.platform.LocalUriHandler.current
                             val browserOpener = LocalInAppBrowserOpener.current
-                            OutlinedButton(
+                            TextButton(
                                 onClick = {
                                     val url = "https://chatgpt.com"
                                     if (browserOpener != null) browserOpener(url)
                                     else chatGptUriHandler.openUri(url)
                                 },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.align(Alignment.CenterHorizontally),
                             ) {
-                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.chatgpt_sign_in_web))
+                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(stringResource(R.string.chatgpt_sign_in_web), fontSize = 12.sp)
                             }
                             Text(
-                                text = stringResource(R.string.chatgpt_sign_in_web_note),
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 15.sp,
+                                stringResource(R.string.agent_approval_footer),
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }

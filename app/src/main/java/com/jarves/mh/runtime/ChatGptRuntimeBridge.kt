@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
 class ChatGptRuntimeBridge(
     private val context: Context,
     private val apiKey: () -> String?,
+    private val reasoningEffort: () -> String = { "medium" },
 ) : RuntimeBridge {
     private val eventBus = MutableSharedFlow<RuntimeEvent>(extraBufferCapacity = 128)
     override val events: Flow<RuntimeEvent> = eventBus
@@ -121,11 +122,20 @@ class ChatGptRuntimeBridge(
                     }
                 }
 
-                val payload = JSONObject()
+                val payloadObj = JSONObject()
                     .put("model", model)
                     .put("stream", true)
                     .put("messages", messagesArray)
-                    .toString()
+                if (supportsOpenAiReasoningEffort(model)) {
+                    val mappedEffort = when (reasoningEffort().trim().lowercase()) {
+                        "low" -> "low"
+                        "medium" -> "medium"
+                        "high", "xhigh" -> "high"
+                        else -> "medium"
+                    }
+                    payloadObj.put("reasoning_effort", mappedEffort)
+                }
+                val payload = payloadObj.toString()
 
                 connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
                     writer.write(payload)
@@ -199,6 +209,11 @@ class ChatGptRuntimeBridge(
     override suspend fun undoFileChange(projectId: String, path: String): Boolean = false
 
     override suspend fun acceptFileChange(projectId: String, path: String): Boolean = false
+
+    private fun supportsOpenAiReasoningEffort(modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        return m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("gpt-5")
+    }
 
     private fun parseOpenAiError(raw: String, statusCode: Int): String {
         val parsed = runCatching {

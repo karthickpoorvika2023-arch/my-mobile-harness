@@ -2891,6 +2891,7 @@ private fun RootScreenHost(
                     onRefreshAntigravityModels = viewModel::refreshAntigravityModels,
                     onSetAntigravityModel = viewModel::setAntigravityModel,
                     onSetAntigravityEffort = viewModel::setAntigravityEffort,
+                    onSetChatGptEffort = viewModel::setChatGptEffort,
                     onOpenMcpServers = onOpenMcpServers,
                 )
                 RootScreen.SETTINGS -> SettingsScreen(
