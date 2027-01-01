@@ -76,6 +76,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -888,7 +889,10 @@ fun AgentScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             orderedAgents.forEach { agent ->
@@ -901,20 +905,20 @@ fun AgentScreen(
                                     AgentKind.DEEPSEEK_HARNESS -> "DeepSeek"
                                     AgentKind.CLAUDE_CODE -> "Claude Code"
                                     AgentKind.CHATGPT -> "ChatGPT"
+                                    AgentKind.FREE_LLM -> "FreeLLM"
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
                                     border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
                                     modifier = Modifier
-                                        .weight(1f)
                                         .clickable(enabled = state.agentInstalling == null) {
                                             viewedAgent = agent
                                             if (isInstalled) onSelectAgent(agent)
                                         },
                                 ) {
                                     Box(
-                                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 12.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -997,6 +1001,7 @@ fun AgentScreen(
                                 AgentKind.DEEPSEEK_HARNESS -> R.string.agent_title_deepseek
                                 AgentKind.ANTIGRAVITY -> R.string.agent_title_antigravity
                                 AgentKind.CHATGPT -> R.string.agent_title_chatgpt
+                                AgentKind.FREE_LLM -> R.string.agent_title_freellm
                             },
                         )
                         Spacer(Modifier.height(8.dp))
@@ -1551,6 +1556,552 @@ fun AgentScreen(
                                 lineHeight = 14.sp,
                                 textAlign = TextAlign.Center,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                } else if (state.agentKind == AgentKind.FREE_LLM) {
+                    val freeAccent = Color(0xFF8B5CF6)
+                    var freeBaseUrl by rememberSaveable(state.provider.baseUrl) {
+                        mutableStateOf(
+                            state.provider.takeIf { it.kind == ProviderKind.FREE_LLM }?.baseUrl
+                                ?.ifBlank { com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_API_BASE }
+                                ?: com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_API_BASE,
+                        )
+                    }
+                    var freeModel by rememberSaveable(state.provider.model) {
+                        mutableStateOf(
+                            state.provider.takeIf { it.kind == ProviderKind.FREE_LLM }?.model
+                                ?.ifBlank { com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_MODEL }
+                                ?: com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_MODEL,
+                        )
+                    }
+                    var freeKeyDraft by remember { mutableStateOf("") }
+                    var freeKeyName by remember { mutableStateOf("") }
+                    var showFreeKey by remember { mutableStateOf(false) }
+                    var showFreeSwitcher by remember { mutableStateOf(false) }
+                    var showFreeAddDialog by remember { mutableStateOf(false) }
+                    var showFreeModelSheet by remember { mutableStateOf(false) }
+                    var freeModelSearch by remember { mutableStateOf("") }
+                    var freeModelsLoading by remember { mutableStateOf(false) }
+                    var freeModels by remember {
+                        mutableStateOf(com.jarves.mh.runtime.FreeLlmSetupGuide.BUILT_IN_MODELS)
+                    }
+                    var freeHealth by remember {
+                        mutableStateOf<com.jarves.mh.runtime.FreeLlmHealth?>(null)
+                    }
+                    var freeHealthChecking by remember { mutableStateOf(false) }
+                    var freeKeys by remember(state.activeApiKeyName, state.provider.kind) {
+                        mutableStateOf(getSavedApiKeys(ProviderKind.FREE_LLM))
+                    }
+                    val activeFreeKey = freeKeys.firstOrNull { it.isActive }
+                    val hasFreeKey = freeKeys.isNotEmpty() || (state.provider.kind == ProviderKind.FREE_LLM && state.provider.hasSecret)
+                    val freeSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    val checkFreeHealth: () -> Unit = {
+                        if (!freeHealthChecking) {
+                            freeHealthChecking = true
+                            scope.launch {
+                                freeHealth = com.jarves.mh.runtime.FreeLlmSetupGuide.checkHealth(
+                                    freeBaseUrl,
+                                    getSavedApiKey(ProviderKind.FREE_LLM),
+                                )
+                                freeHealthChecking = false
+                            }
+                        }
+                    }
+                    val saveFreeProfile: (String, String) -> Unit = { nextUrl, nextModel ->
+                        val profile = ProviderProfile(
+                            kind = ProviderKind.FREE_LLM,
+                            baseUrl = com.jarves.mh.runtime.FreeLlmSetupGuide.normalizeBaseUrl(nextUrl),
+                            model = nextModel.ifBlank { com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_MODEL },
+                            hasSecret = hasFreeKey,
+                        )
+                        onSaveProvider(profile, "")
+                    }
+                    val syncFreeModels: () -> Unit = {
+                        if (!freeModelsLoading) {
+                            freeModelsLoading = true
+                            scope.launch {
+                                val normalized = com.jarves.mh.runtime.FreeLlmSetupGuide.normalizeBaseUrl(freeBaseUrl)
+                                val profile = ProviderProfile(
+                                    kind = ProviderKind.FREE_LLM,
+                                    baseUrl = normalized,
+                                    model = freeModel,
+                                    hasSecret = hasFreeKey,
+                                )
+                                val result = onDiscoverModels(profile, getSavedApiKey(ProviderKind.FREE_LLM))
+                                if (result is ModelDiscoveryResult.Success && result.models.isNotEmpty()) {
+                                    val fetched = result.models.map { it.id }.distinct()
+                                    freeModels = (com.jarves.mh.runtime.FreeLlmSetupGuide.BUILT_IN_MODELS + fetched).distinct()
+                                }
+                                freeHealth = com.jarves.mh.runtime.FreeLlmSetupGuide.checkHealth(
+                                    normalized,
+                                    getSavedApiKey(ProviderKind.FREE_LLM),
+                                )
+                                freeModelsLoading = false
+                            }
+                        }
+                    }
+                    LaunchedEffect(freeBaseUrl) {
+                        freeHealth = com.jarves.mh.runtime.FreeLlmSetupGuide.checkHealth(
+                            freeBaseUrl,
+                            getSavedApiKey(ProviderKind.FREE_LLM),
+                        )
+                    }
+                    if (showFreeModelSheet) {
+                        ModalBottomSheet(
+                            onDismissRequest = { showFreeModelSheet = false },
+                            sheetState = freeSheetState,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    stringResource(R.string.st_active_intelligence_model),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                )
+                                OutlinedTextField(
+                                    value = freeModelSearch,
+                                    onValueChange = { freeModelSearch = it },
+                                    placeholder = { Text("auto, fusion, or model ID") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                val filtered = freeModels.filter {
+                                    freeModelSearch.isBlank() || it.contains(freeModelSearch.trim(), ignoreCase = true)
+                                }
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(filtered, key = { it }) { m ->
+                                        val isSelected = freeModel == m
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isSelected) freeAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) freeAccent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    freeModel = m
+                                                    saveFreeProfile(freeBaseUrl, m)
+                                                    freeModelSearch = ""
+                                                    showFreeModelSheet = false
+                                                },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        when (m) {
+                                                            "auto" -> "Auto (Smart Failover)"
+                                                            "fusion" -> "Fusion (Multi-Model)"
+                                                            else -> m
+                                                        },
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 14.sp,
+                                                        color = if (isSelected) freeAccent else MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                    Text(
+                                                        m,
+                                                        fontSize = 11.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                AgentSelectionDot(selected = isSelected)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (showFreeSwitcher) {
+                        AccountSwitcherSheet(
+                            title = stringResource(R.string.account_switch_provider_title, "FreeLLMAPI"),
+                            subtitle = stringResource(R.string.account_saved_count, freeKeys.size),
+                            accounts = freeKeys.map { info ->
+                                SwitchableAccountItem(
+                                    id = info.id,
+                                    title = info.name,
+                                    subtitle = if (info.isActive) stringResource(R.string.st_active) else stringResource(R.string.account_tap_to_switch),
+                                    isActive = info.isActive,
+                                    badgeLetter = "F",
+                                    badgeColor = freeAccent,
+                                )
+                            },
+                            onSelect = { keyId ->
+                                freeKeys = onActivateApiKey(ProviderKind.FREE_LLM, keyId)
+                                saveFreeProfile(freeBaseUrl, freeModel)
+                                showFreeSwitcher = false
+                            },
+                            onRemove = { keyId ->
+                                freeKeys = onRemoveApiKey(ProviderKind.FREE_LLM, keyId)
+                                if (freeKeys.isEmpty()) showFreeSwitcher = false
+                            },
+                            onAddAccount = {
+                                showFreeSwitcher = false
+                                showFreeAddDialog = true
+                            },
+                            onDismiss = { showFreeSwitcher = false },
+                        )
+                    }
+                    if (showFreeAddDialog) {
+                        AddKeyAccountDialog(
+                            title = stringResource(R.string.account_add_provider_title, "FreeLLMAPI"),
+                            nameLabel = stringResource(R.string.account_name_label),
+                            namePlaceholder = "Local Router",
+                            secretLabel = "Unified API Key (freellmapi-…)",
+                            onDismiss = { showFreeAddDialog = false },
+                            onSave = { name, secret ->
+                                val resolvedName = name.trim().ifBlank { "FreeLLM ${freeKeys.size + 1}" }
+                                freeKeys = onAddApiKey(ProviderKind.FREE_LLM, resolvedName, secret)
+                                freeKeys.lastOrNull()?.id?.let { addedId ->
+                                    freeKeys = onActivateApiKey(ProviderKind.FREE_LLM, addedId)
+                                }
+                                saveFreeProfile(freeBaseUrl, freeModel)
+                                showFreeAddDialog = false
+                            },
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("FreeLLMAPI Bridge", fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (freeHealth?.online == true) Color(0xFF2E9D72).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                ) {
+                                    Text(
+                                        text = when {
+                                            freeHealthChecking -> "Checking…"
+                                            freeHealth?.online == true -> "Online"
+                                            else -> "Offline"
+                                        },
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (freeHealth?.online == true) Color(0xFF2E9D72) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            freeHealth?.message ?: "Local router pools free Google AI Studio, Groq, Mistral & NVIDIA keys.",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            lineHeight = 16.sp,
+                                        )
+                                        Text(
+                                            "ChatGPT & Antigravity stay untouched.",
+                                            fontSize = 10.sp,
+                                            color = freeAccent,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    OutlinedButton(
+                                        onClick = checkFreeHealth,
+                                        enabled = !freeHealthChecking,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(if (freeHealthChecking) "…" else "Check", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = freeBaseUrl,
+                                onValueChange = { freeBaseUrl = it },
+                                label = { Text("Router Base URL") },
+                                placeholder = { Text(com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_API_BASE) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            if (hasFreeKey) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(freeAccent.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                                            .border(1.dp, freeAccent.copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("F", color = freeAccent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(activeFreeKey?.name ?: "Unified key saved", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Text("Unified key active · ${freeKeys.size} saved", fontSize = 11.sp, color = freeAccent)
+                                    }
+                                }
+                                AccountActionButtons(
+                                    savedCount = freeKeys.size,
+                                    onAddAccount = { showFreeAddDialog = true },
+                                    onSwitchAccount = { showFreeSwitcher = true },
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = freeKeyName,
+                                    onValueChange = { freeKeyName = it },
+                                    label = { Text(stringResource(R.string.account_name_label)) },
+                                    placeholder = { Text("Local Router") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                OutlinedTextField(
+                                    value = freeKeyDraft,
+                                    onValueChange = { freeKeyDraft = it.trim() },
+                                    label = { Text("Unified API Key (freellmapi-…)") },
+                                    placeholder = { Text("freellmapi-...") },
+                                    singleLine = true,
+                                    visualTransformation = if (showFreeKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showFreeKey = !showFreeKey }) {
+                                            Icon(
+                                                if (showFreeKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                Button(
+                                    onClick = {
+                                        val label = freeKeyName.trim().ifBlank { "Local Router" }
+                                        freeKeys = onAddApiKey(ProviderKind.FREE_LLM, label, freeKeyDraft)
+                                        saveFreeProfile(freeBaseUrl, freeModel)
+                                        freeKeyName = ""
+                                        freeKeyDraft = ""
+                                    },
+                                    enabled = freeKeyDraft.isNotBlank(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text("Save Unified Key & URL", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        stringResource(R.string.st_active_intelligence_model),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clickable(enabled = !freeModelsLoading) { syncFreeModels() }
+                                            .padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                                    ) {
+                                        if (freeModelsLoading) {
+                                            CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.4.dp)
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        Text(
+                                            stringResource(R.string.st_sync),
+                                            fontSize = 11.sp,
+                                            color = PocketOrange,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showFreeModelSheet = true },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .background(freeAccent.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = freeAccent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                when (freeModel) {
+                                                    "auto" -> "Auto (Smart Failover)"
+                                                    "fusion" -> "Fusion (Multi-Model)"
+                                                    else -> freeModel
+                                                },
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                freeModel,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    saveFreeProfile(freeBaseUrl, freeModel)
+                                    onPing()
+                                },
+                                enabled = state.apiPingStatus != ApiPingStatus.PINGING,
+                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                                shape = RoundedCornerShape(13.dp),
+                                border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.7f)),
+                            ) {
+                                if (state.apiPingStatus == ApiPingStatus.PINGING) {
+                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = PocketOrange)
+                                    Spacer(Modifier.width(8.dp))
+                                } else {
+                                    Icon(Icons.Default.Refresh, null, Modifier.size(16.dp), tint = PocketOrange)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(
+                                    if (state.apiPingStatus == ApiPingStatus.PINGING) stringResource(R.string.st_testing_connection) else stringResource(R.string.agent_test_connection),
+                                    color = PocketOrange,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            state.apiPingMessage?.takeIf { state.apiPingStatus != ApiPingStatus.IDLE }?.let { message ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        if (state.apiPingStatus == ApiPingStatus.FAILED) Icons.Default.Warning else Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = if (state.apiPingStatus == ApiPingStatus.FAILED) MaterialTheme.colorScheme.error else Color(0xFF2E9D72),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        message,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp,
+                                        color = if (state.apiPingStatus == ApiPingStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            val freeUriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                            val freeBrowserOpener = LocalInAppBrowserOpener.current
+                            Text("Start FreeLLMAPI in Terminal / Termux:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    com.jarves.mh.runtime.FreeLlmSetupGuide.SETUP_COMMAND,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 14.sp,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val cb = context.getSystemService(android.content.ClipboardManager::class.java)
+                                        cb?.setPrimaryClip(
+                                            android.content.ClipData.newPlainText(
+                                                "FreeLLMAPI Setup",
+                                                com.jarves.mh.runtime.FreeLlmSetupGuide.SETUP_COMMAND,
+                                            ),
+                                        )
+                                        android.widget.Toast.makeText(context, "Setup command copied", android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(11.dp),
+                                ) {
+                                    Text("Copy Command", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val url = com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_DASHBOARD_URL
+                                        if (freeBrowserOpener != null) freeBrowserOpener(url)
+                                        else freeUriHandler.openUri(url)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(11.dp),
+                                ) {
+                                    Text("Open Dashboard", fontSize = 11.sp)
+                                }
+                            }
+                            Text(
+                                "Paste your Google AI Studio API key (+ Groq / Mistral / NVIDIA free keys) in the FreeLLMAPI dashboard, then copy the Unified key above.",
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }

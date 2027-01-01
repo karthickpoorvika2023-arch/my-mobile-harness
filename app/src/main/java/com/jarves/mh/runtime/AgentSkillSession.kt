@@ -70,15 +70,16 @@ internal class AgentSkillSession private constructor(
                     AgentKind.DEEPSEEK_HARNESS -> "/root/.agents/skills"
                     AgentKind.ANTIGRAVITY -> "/root/.gemini/config/skills"
                     AgentKind.CHATGPT -> "/root/.openai/skills"
+                    AgentKind.FREE_LLM -> "/root/.freellmapi/skills"
                 }
                 val competing = when (kind) {
                     AgentKind.CLAUDE_CODE -> listOf(".claude/skills")
                     AgentKind.DEEPSEEK_HARNESS -> listOf(".agents/skills", ".dsh/skills")
                     AgentKind.ANTIGRAVITY -> listOf(".agents/skills", ".agent/skills")
-                    AgentKind.CHATGPT -> emptyList()
+                    AgentKind.CHATGPT, AgentKind.FREE_LLM -> emptyList()
                 }
                 val legacyPersonal = when (kind) {
-                    AgentKind.CLAUDE_CODE, AgentKind.CHATGPT -> emptyList()
+                    AgentKind.CLAUDE_CODE, AgentKind.CHATGPT, AgentKind.FREE_LLM -> emptyList()
                     AgentKind.DEEPSEEK_HARNESS -> listOf("root/.dsh/skills")
                     AgentKind.ANTIGRAVITY -> listOf("root/.gemini/antigravity-cli/skills", "root/.gemini/skills")
                 }
@@ -144,7 +145,7 @@ internal class AgentSkillSession private constructor(
                         File(staging, "dsh-mcp.yaml").writeText(deepSeekMcpOverlay(servers))
                         listOf("--patch", "$sessionPath/dsh-mcp.yaml")
                     }
-                    AgentKind.CHATGPT -> emptyList()
+                    AgentKind.CHATGPT, AgentKind.FREE_LLM -> emptyList()
                 }
                 val status = if (reaEnabled) statusFile(context, kind) else null
                 return AgentSkillSession(staging, status, paths, binds, arguments)

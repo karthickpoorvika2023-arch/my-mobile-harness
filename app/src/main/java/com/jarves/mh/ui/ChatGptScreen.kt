@@ -232,6 +232,7 @@ private val STANDALONE_MODELS = listOf(
 private val STANDALONE_AGENT_OPTIONS = listOf(
     AgentKind.ANTIGRAVITY to "Antigravity",
     AgentKind.CHATGPT to "ChatGPT",
+    AgentKind.FREE_LLM to "FreeLLM",
     AgentKind.CLAUDE_CODE to "Claude",
     AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
 )
@@ -1361,6 +1362,7 @@ internal fun ChatGptScreen(
     val isInTemporaryFolder = activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
     val activeModelLabel = when (standaloneAgent) {
         AgentKind.CHATGPT -> selectedModel
+        AgentKind.FREE_LLM -> "FreeLLM (auto)"
         AgentKind.ANTIGRAVITY -> antigravityModel.substringAfterLast('/').ifBlank { "Select model" }
         AgentKind.CLAUDE_CODE -> "Claude"
         AgentKind.DEEPSEEK_HARNESS -> "DeepSeek"
@@ -3141,7 +3143,7 @@ internal fun ChatGptScreen(
                     shape = RoundedCornerShape(18.dp),
                 ) {
                     STANDALONE_AGENT_OPTIONS.forEach { (kind, label) ->
-                        val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
+                        val available = kind == AgentKind.CHATGPT || kind == AgentKind.FREE_LLM || installedAgents.isEmpty() || kind in installedAgents
                         DropdownMenuItem(
                             enabled = available,
                             text = {

@@ -893,6 +893,15 @@ internal object DshRouteMapper {
                 defaultModel = model,
                 custom = DshCustomRoute("openai-completions", profile.resolvedBaseUrl),
             )
+            ProviderKind.FREE_LLM -> DshRoute(
+                name = "mh-freellm",
+                keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
+                defaultModel = model,
+                custom = DshCustomRoute(
+                    "openai-completions",
+                    FreeLlmSetupGuide.normalizeBaseUrl(profile.resolvedBaseUrl),
+                ),
+            )
             ProviderKind.ANTHROPIC -> DshRoute(
                 name = "mh-anthropic",
                 keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,

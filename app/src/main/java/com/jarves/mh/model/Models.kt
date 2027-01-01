@@ -59,6 +59,15 @@ enum class ProviderKind(
         fixedBaseUrl = true,
         fixedProtocol = true,
     ),
+    FREE_LLM(
+        "FreeLLMAPI",
+        "Local router · pooled free LLM keys",
+        ProviderProtocol.OPENAI_CHAT,
+        "http://127.0.0.1:3001/v1",
+        "auto",
+        fixedBaseUrl = false,
+        fixedProtocol = true,
+    ),
     CUSTOM("Custom API", "Anthropic-compatible endpoint", ProviderProtocol.ANTHROPIC_GATEWAY, "", "", true),
 }
 
@@ -96,6 +105,12 @@ enum class AgentKind(
         "OpenAI API key · instant connect",
         "0 MB",
     ),
+    FREE_LLM(
+        "freellm",
+        "FreeLLM",
+        "FreeLLMAPI local router · pooled free keys",
+        "0 MB",
+    ),
     ;
 
     companion object {
@@ -113,6 +128,7 @@ val DEEPSEEK_HARNESS_PROVIDERS: Set<ProviderKind> = setOf(
     ProviderKind.KIMI,
     ProviderKind.NVIDIA_NIM,
     ProviderKind.OPENCODE_GO,
+    ProviderKind.FREE_LLM,
     ProviderKind.CUSTOM,
 )
 
@@ -167,6 +183,7 @@ fun providersForAgent(agent: AgentKind): List<ProviderKind> = when (agent) {
     AgentKind.CLAUDE_CODE -> ProviderKind.entries.filterNot { it == ProviderKind.OPENCODE_ZEN }
     AgentKind.ANTIGRAVITY -> emptyList()
     AgentKind.CHATGPT -> listOf(ProviderKind.OPENAI)
+    AgentKind.FREE_LLM -> listOf(ProviderKind.FREE_LLM)
 }
 
 data class ProviderProfile(

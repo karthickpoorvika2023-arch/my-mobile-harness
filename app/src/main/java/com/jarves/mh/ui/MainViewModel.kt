@@ -508,7 +508,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         apiKey = { vault.get(ProviderKind.OPENAI.name) },
         reasoningEffort = { preferences.chatGptEffort },
     )
-    private val agentRegistry = AgentRegistry.builtIns(claudeRuntime, dshRuntime, antigravityRuntime, chatGptRuntime)
+    private val freeLlmRuntime = com.jarves.mh.runtime.FreeLlmRuntimeBridge(
+        application,
+        apiKey = { vault.get(ProviderKind.FREE_LLM.name) },
+    )
+    private val agentRegistry = AgentRegistry.builtIns(claudeRuntime, dshRuntime, antigravityRuntime, chatGptRuntime, freeLlmRuntime)
     private fun activeRuntime(): com.jarves.mh.runtime.RuntimeBridge = agentRegistry.require(_state.value.agentKind).runtime
     private val providerApi = ProviderApiClient(application)
     private fun appUpdater(): AppUpdater = AppUpdater(
@@ -7041,12 +7045,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val otherChatRunning = keyToSession.keys.any { it != activeKey }
         val isAntigravity = _state.value.agentKind == AgentKind.ANTIGRAVITY
         val isChatGpt = _state.value.agentKind == AgentKind.CHATGPT
+        val isFreeLlm = _state.value.agentKind == AgentKind.FREE_LLM
+        val isFreeLlm = _state.value.agentKind == AgentKind.FREE_LLM
 
-        // True per-project / per-chat concurrency for Antigravity & ChatGPT:
+        // True per-project / per-chat concurrency for Antigravity, ChatGPT & FreeLLM:
         // Only queue if THIS exact chat is already busy or a build is running.
         // Never block, queue behind, or stop another running project!
-        if (state.value.androidBuildRunning || thisChatRunning || (!(isAntigravity || isChatGpt) && otherChatRunning)) {
-            if (!(isAntigravity || isChatGpt) && otherChatRunning && !thisChatRunning) {
+        if (state.value.androidBuildRunning || thisChatRunning || (!(isAntigravity || isChatGpt || isFreeLlm) && otherChatRunning)) {
+            if (!(isAntigravity || isChatGpt || isFreeLlm) && otherChatRunning && !thisChatRunning) {
                 val userMsg = ChatMessage(fromUser = true, text = prompt.trim(), attachments = attachments)
                 val updatedMessages = state.value.messages + userMsg
                 _state.update { it.copy(messages = updatedMessages) }
@@ -7294,6 +7300,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sessionId = UUID.randomUUID().toString()
         val isAntigravity = _state.value.agentKind == AgentKind.ANTIGRAVITY
         val isChatGpt = _state.value.agentKind == AgentKind.CHATGPT
+        val isFreeLlm = _state.value.agentKind == AgentKind.FREE_LLM
         val isTargetDifferent = (project.id != _state.value.activeProject?.id) ||
             (_state.value.activeChatId != effectiveChatId)
         val requestText = prompt.trim().ifBlank { "Please review the attached files." }
@@ -7373,6 +7380,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         sessionId = sessionId,
                         projectId = project.id,
                         projectSlug = project.slug,
+                        prompt = runtimePrompt,
+                        conversationHistory = messagesForRun,
+                        provider = providerSnapshot,
+                    )
+                }
+            } else if (isFreeLlm) {
+                viewModelScope.launch {
+                    freeLlmRuntime.startSessionWithId(
+                        sessionId = sessionId,
+                        projectId = project.id,
+                        projectSlug = project.slug,
+                        projectKind = project.kind,
                         prompt = runtimePrompt,
                         conversationHistory = messagesForRun,
                         provider = providerSnapshot,
@@ -7481,6 +7500,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sessionId = sessionId,
                     projectId = project.id,
                     projectSlug = project.slug,
+                    prompt = runtimePrompt,
+                    conversationHistory = history,
+                    provider = providerSnapshot,
+                )
+            }
+        } else if (isFreeLlm) {
+            viewModelScope.launch {
+                freeLlmRuntime.startSessionWithId(
+                    sessionId = sessionId,
+                    projectId = project.id,
+                    projectSlug = project.slug,
+                    projectKind = project.kind,
                     prompt = runtimePrompt,
                     conversationHistory = history,
                     provider = providerSnapshot,
@@ -7815,6 +7846,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         sessionId = sessionId,
                         projectId = projectId,
                         projectSlug = projectSlug,
+                        prompt = prompt,
+                        conversationHistory = history,
+                        provider = providerForRun,
+                    )
+                }
+                AgentKind.FREE_LLM -> {
+                    freeLlmRuntime.startSessionWithId(
+                        sessionId = sessionId,
+                        projectId = projectId,
+                        projectSlug = projectSlug,
+                        projectKind = ProjectKind.QUICK_PROJECT,
                         prompt = prompt,
                         conversationHistory = history,
                         provider = providerForRun,

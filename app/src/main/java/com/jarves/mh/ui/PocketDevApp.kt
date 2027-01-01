@@ -428,6 +428,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                         listOf(
                             AgentKind.ANTIGRAVITY to "Antigravity",
                             AgentKind.CHATGPT to "ChatGPT",
+                            AgentKind.FREE_LLM to "FreeLLM",
                             AgentKind.CLAUDE_CODE to "Claude",
                             AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
                         ).forEach { (kind, label) ->
@@ -1863,7 +1864,7 @@ private fun toolchainDownloadSummary(selected: Set<DevStack>, agent: AgentKind):
             AgentKind.CLAUDE_CODE -> CLAUDE_RUNTIME_DOWNLOAD_MB
             AgentKind.DEEPSEEK_HARNESS -> DSH_RUNTIME_DOWNLOAD_MB
             AgentKind.ANTIGRAVITY -> AGY_RUNTIME_DOWNLOAD_MB
-            AgentKind.CHATGPT -> 0
+            AgentKind.CHATGPT, AgentKind.FREE_LLM -> 0
         } +
         (if (DevStack.PYTHON in selected) PYTHON_RUNTIME_DOWNLOAD_MB else 0) +
         (if (DevStack.ANDROID in selected) ANDROID_RUNTIME_DOWNLOAD_MB else 0)
@@ -1954,12 +1955,14 @@ private fun AgentChoiceRow(
         AgentKind.DEEPSEEK_HARNESS -> Color(0xFF4D6BFE)
         AgentKind.ANTIGRAVITY -> Color(0xFF4285F4)
         AgentKind.CHATGPT -> Color(0xFF10A37F)
+        AgentKind.FREE_LLM -> Color(0xFF8B5CF6)
     }
     val mark = when (agent) {
         AgentKind.CLAUDE_CODE -> "CC"
         AgentKind.DEEPSEEK_HARNESS -> "DS"
         AgentKind.ANTIGRAVITY -> "AG"
         AgentKind.CHATGPT -> "GP"
+        AgentKind.FREE_LLM -> "FL"
     }
     Row(
         modifier = Modifier
@@ -3491,6 +3494,7 @@ private fun providerTitleResource(provider: ProviderKind): Int = when (provider)
     ProviderKind.OPENCODE_GO -> R.string.provider_title_opencode_go
     ProviderKind.NVIDIA_NIM -> R.string.provider_title_nvidia
     ProviderKind.OPENAI -> R.string.agent_title_chatgpt
+    ProviderKind.FREE_LLM -> R.string.agent_title_freellm
     ProviderKind.CUSTOM -> R.string.provider_title_custom
 }
 
@@ -3505,6 +3509,7 @@ private fun providerSubtitleResource(provider: ProviderKind): Int = when (provid
     ProviderKind.OPENCODE_GO -> R.string.provider_subtitle_opencode_go
     ProviderKind.NVIDIA_NIM -> R.string.provider_subtitle_nvidia
     ProviderKind.OPENAI -> R.string.agent_subtitle_chatgpt
+    ProviderKind.FREE_LLM -> R.string.agent_subtitle_freellm
 }
 
 @Composable
@@ -3523,6 +3528,7 @@ private fun ProviderChoiceRow(
         ProviderKind.OPENCODE_GO -> Color(0xFF0EA5E9)
         ProviderKind.NVIDIA_NIM -> Color(0xFF76B900)
         ProviderKind.OPENAI -> Color(0xFF10A37F)
+        ProviderKind.FREE_LLM -> Color(0xFF8B5CF6)
         ProviderKind.CUSTOM -> PocketOrange
     }
     val mark = when (provider) {
@@ -3535,6 +3541,7 @@ private fun ProviderChoiceRow(
         ProviderKind.OPENCODE_GO -> "GO"
         ProviderKind.NVIDIA_NIM -> "NV"
         ProviderKind.OPENAI -> "GP"
+        ProviderKind.FREE_LLM -> "FL"
         ProviderKind.CUSTOM -> "<>"
     }
 
@@ -5359,7 +5366,7 @@ private fun WorkspaceScreen(
                         )
                         // Agent first so it always stays visible; a long chat title is cut with "…".
                         Text(
-                            "${if (state.agentKind == AgentKind.ANTIGRAVITY || state.agentKind == AgentKind.CHATGPT) state.agentKind.localizedTitle() else state.provider.kind.localizedTitle()} · ${activeChat?.localizedTitle() ?: stringResource(R.string.tab_chat)}",
+                            "${if (state.agentKind == AgentKind.ANTIGRAVITY || state.agentKind == AgentKind.CHATGPT || state.agentKind == AgentKind.FREE_LLM) state.agentKind.localizedTitle() else state.provider.kind.localizedTitle()} · ${activeChat?.localizedTitle() ?: stringResource(R.string.tab_chat)}",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -9144,6 +9151,7 @@ private fun ChatTab(
                         listOf(
                             AgentKind.ANTIGRAVITY to "Antigravity",
                             AgentKind.CHATGPT to "ChatGPT",
+                            AgentKind.FREE_LLM to "FreeLLM",
                             AgentKind.CLAUDE_CODE to "Claude",
                             AgentKind.DEEPSEEK_HARNESS to "DeepSeek",
                         )
@@ -9155,6 +9163,7 @@ private fun ChatTab(
                         when (kind) {
                             AgentKind.ANTIGRAVITY -> Color(0xFF4285F4)
                             AgentKind.CHATGPT -> Color(0xFF10B981)
+                            AgentKind.FREE_LLM -> Color(0xFF8B5CF6)
                             AgentKind.CLAUDE_CODE -> PocketOrange
                             AgentKind.DEEPSEEK_HARNESS -> Color(0xFF6366F1)
                             else -> fallbackAgentColor
@@ -9219,7 +9228,7 @@ private fun ChatTab(
                             ) {
                                 agentOptions.forEach { (kind, label) ->
                                     val selected = agentKind == kind
-                                    val available = kind == AgentKind.CHATGPT || installedAgents.isEmpty() || kind in installedAgents
+                                    val available = kind == AgentKind.CHATGPT || kind == AgentKind.FREE_LLM || installedAgents.isEmpty() || kind in installedAgents
                                     val dot = agentDotColor(kind)
                                     DropdownMenuItem(
                                         enabled = available,

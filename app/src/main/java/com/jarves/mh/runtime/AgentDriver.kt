@@ -46,6 +46,7 @@ class AgentRegistry(drivers: List<AgentDriver>) {
             deepSeek: RuntimeBridge,
             antigravity: RuntimeBridge,
             chatGpt: RuntimeBridge,
+            freeLlm: RuntimeBridge,
         ) = AgentRegistry(
             listOf(
                 BuiltInAgentDriver(
@@ -88,6 +89,14 @@ class AgentRegistry(drivers: List<AgentDriver>) {
                         AgentCapability.API_KEY,
                         AgentCapability.MODEL_PICKER,
                         AgentCapability.REASONING_EFFORT,
+                    ),
+                ),
+                BuiltInAgentDriver(
+                    AgentKind.FREE_LLM,
+                    freeLlm,
+                    setOf(
+                        AgentCapability.API_KEY,
+                        AgentCapability.MODEL_PICKER,
                     ),
                 ),
             ),

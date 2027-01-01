@@ -371,6 +371,7 @@ class AppPreferences(private val context: Context) {
             agent == null -> storedKind ?: ProviderKind.ANTHROPIC
             agent == AgentKind.DEEPSEEK_HARNESS && (!hasAgentProfile || legacyClaudeDefaultInDeepSeek) -> ProviderKind.DEEPSEEK
             agent == AgentKind.CHATGPT -> ProviderKind.OPENAI
+            agent == AgentKind.FREE_LLM -> ProviderKind.FREE_LLM
             storedKind != null && storedKind in providersForAgent(agent) -> storedKind
             agent == AgentKind.DEEPSEEK_HARNESS -> ProviderKind.DEEPSEEK
             else -> ProviderKind.ANTHROPIC
