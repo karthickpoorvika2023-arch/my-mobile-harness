@@ -437,9 +437,17 @@ class FreeLlmRuntimeBridge(
                     return@launch
                 }
 
-                val resolvedKey = apiKey()?.trim().orEmpty()
-                    .ifBlank { FreeLlmServerManager.readLocalUnifiedKey(context.filesDir).orEmpty() }
-                    .ifBlank { "no-key-required" }
+                // For localhost FreeLLMAPI, prefer the live unified_api_key from freeapi.db
+                // so a stale vault entry can never cause "Invalid bearer token".
+                val localDbKey = if (FreeLlmSetupGuide.isLocalhostUrl(baseUrl)) {
+                    FreeLlmServerManager.readLocalUnifiedKey(context.filesDir)
+                } else {
+                    null
+                }
+                val resolvedKey = localDbKey?.takeIf(String::isNotBlank)
+                    ?: apiKey()?.trim().orEmpty()
+                        .ifBlank { FreeLlmServerManager.readLocalUnifiedKey(context.filesDir).orEmpty() }
+                        .ifBlank { "no-key-required" }
 
                 val cleanPrompt = stripWrapperTags(prompt)
 
@@ -458,14 +466,26 @@ class FreeLlmRuntimeBridge(
                     } else if (imgResult.cancelled) {
                         eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
                     } else {
-                        eventBus.emit(
-                            RuntimeEvent.AssistantDelta(
-                                sessionId,
-                                "⚠️ Image generation failed: ${imgResult.errorMessage}\n\n" +
-                                    "Free image models come from Pollinations, AI Horde, or Cloudflare Workers AI (add a free Cloudflare key in FreeLLMAPI Dashboard → Keys for fast FLUX images).",
-                            ),
+                        // Automatic free keyless fallback via Pollinations so users always get a real image
+                        val fallbackImg = executePollinationsImage(
+                            sessionId = sessionId,
+                            projectId = projectId,
+                            prompt = cleanPrompt,
                         )
-                        eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                        if (fallbackImg.succeeded) {
+                            eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                        } else if (fallbackImg.cancelled) {
+                            eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
+                        } else {
+                            eventBus.emit(
+                                RuntimeEvent.AssistantDelta(
+                                    sessionId,
+                                    "⚠️ Image generation failed: ${imgResult.errorMessage}\n" +
+                                        "(Fallback: ${fallbackImg.errorMessage})",
+                                ),
+                            )
+                            eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                        }
                     }
                     return@launch
                 }
@@ -801,6 +821,69 @@ class FreeLlmRuntimeBridge(
             return CompletionOutcome(
                 succeeded = false,
                 errorMessage = error.message?.takeIf(String::isNotBlank) ?: "Image generation request failed.",
+            )
+        } finally {
+            activeConnections.remove(sessionId)
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    private suspend fun executePollinationsImage(
+        sessionId: String,
+        projectId: String,
+        prompt: String,
+    ): CompletionOutcome {
+        val cleanImagePrompt = prompt
+            .replace("[FAST_IMAGE_GEN]", "", ignoreCase = true)
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(500)
+            .ifBlank { "modern creative graphic design poster" }
+
+        val encoded = java.net.URLEncoder.encode(cleanImagePrompt, "UTF-8")
+            .replace("+", "%20")
+        val seed = (System.currentTimeMillis() % 1_000_000L).toInt()
+        val imgUrl = "https://image.pollinations.ai/prompt/$encoded?width=1024&height=1024&nologo=true&seed=$seed"
+
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(imgUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android) MHCustom/1.0")
+            }
+            activeConnections[sessionId] = connection
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                return CompletionOutcome(succeeded = false, errorMessage = "Pollinations returned HTTP $code")
+            }
+            val contentType = connection.contentType.orEmpty().lowercase()
+            if (!contentType.startsWith("image/")) {
+                return CompletionOutcome(succeeded = false, errorMessage = "Unexpected response type: $contentType")
+            }
+            val bytes = connection.inputStream.use { it.readBytes() }
+            if (bytes.size < 1024) {
+                return CompletionOutcome(succeeded = false, errorMessage = "Returned image was empty or invalid.")
+            }
+            val ext = if (contentType.contains("png")) "png" else "jpg"
+            val outDir = File(context.filesDir, "workspaces/${projectId.ifBlank { "standalone-chat" }}/generated_images")
+            outDir.mkdirs()
+            val outFile = File(outDir, "freellm_${System.currentTimeMillis()}.$ext")
+            outFile.writeBytes(bytes)
+
+            val markdownReply = "![Generated Image](file://${outFile.absolutePath})\n\n" +
+                "_Generated via Pollinations (Free · 1024×1024)_"
+            eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, markdownReply))
+            return CompletionOutcome(succeeded = true, streamedAny = true)
+        } catch (_: CancellationException) {
+            return CompletionOutcome(succeeded = false, cancelled = true)
+        } catch (error: Throwable) {
+            return CompletionOutcome(
+                succeeded = false,
+                errorMessage = error.message?.takeIf(String::isNotBlank) ?: "Pollinations image request failed.",
             )
         } finally {
             activeConnections.remove(sessionId)
