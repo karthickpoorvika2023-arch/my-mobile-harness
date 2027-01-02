@@ -473,12 +473,32 @@ class FreeLlmRuntimeBridge(
                         projectId = projectId,
                         prompt = enhancedPrompt,
                         refDataUrl = refDataUrl,
+                        size = "1024x1024",
                     )
                     if (imgResult.succeeded) {
                         eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
                         return@launch
                     }
                     if (imgResult.cancelled) {
+                        eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
+                        return@launch
+                    }
+                    // Tier 1b: Retry FreeLLMAPI /v1/images/generations with 512x512 and NO ref image
+                    // (required by AI Horde routes inside FreeLLMAPI — fixes all 5 "requires one 512x512 image" errors!)
+                    val imgResult512 = executeImageGeneration(
+                        sessionId = sessionId,
+                        baseUrl = baseUrl,
+                        resolvedKey = resolvedKey,
+                        projectId = projectId,
+                        prompt = enhancedPrompt,
+                        refDataUrl = null,
+                        size = "512x512",
+                    )
+                    if (imgResult512.succeeded) {
+                        eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                        return@launch
+                    }
+                    if (imgResult512.cancelled) {
                         eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
                         return@launch
                     }
@@ -496,7 +516,7 @@ class FreeLlmRuntimeBridge(
                         eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
                         return@launch
                     }
-                    // Tier 3: Free anonymous AI Horde (never fails with 402 or bearer token error)
+                    // Tier 3: Free anonymous AI Horde (longer 150s queue poll)
                     val hordeResult = executeAiHordeImage(
                         sessionId = sessionId,
                         projectId = projectId,
@@ -510,10 +530,11 @@ class FreeLlmRuntimeBridge(
                         eventBus.emit(
                             RuntimeEvent.AssistantDelta(
                                 sessionId,
-                                "⚠️ Could not generate image right now.\n" +
+                                "⚠️ All free image queues are busy right now.\n" +
+                                    "• FreeLLMAPI (512): ${imgResult512.errorMessage}\n" +
                                     "• Pollinations: ${pollinationsResult.errorMessage}\n" +
-                                    "• AI Horde: ${hordeResult.errorMessage}\n" +
-                                    "Please wait a few seconds and try again.",
+                                    "• AI Horde: ${hordeResult.errorMessage}\n\n" +
+                                    "💡 Tip: Switch agent to **Antigravity** for instant HD posters, or add a free **Cloudflare Workers AI** key in FreeLLMAPI Dashboard → Keys.",
                             ),
                         )
                         eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
@@ -752,6 +773,7 @@ class FreeLlmRuntimeBridge(
         projectId: String,
         prompt: String,
         refDataUrl: String? = null,
+        size: String = "1024x1024",
     ): CompletionOutcome {
         val cleanImagePrompt = prompt
             .replace("[FAST_IMAGE_GEN]", "", ignoreCase = true)
@@ -769,7 +791,7 @@ class FreeLlmRuntimeBridge(
             connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
-                readTimeout = 90_000
+                readTimeout = 120_000
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer $resolvedKey")
                 setRequestProperty("Content-Type", "application/json")
@@ -779,7 +801,7 @@ class FreeLlmRuntimeBridge(
             val payloadObj = JSONObject()
                 .put("prompt", cleanImagePrompt)
                 .put("n", 1)
-                .put("size", "1024x1024")
+                .put("size", size)
                 .put("response_format", "b64_json")
             if (!refDataUrl.isNullOrBlank()) {
                 payloadObj.put("image", refDataUrl)
@@ -878,7 +900,7 @@ class FreeLlmRuntimeBridge(
         val encoded = java.net.URLEncoder.encode(cleanImagePrompt, "UTF-8")
             .replace("+", "%20")
         val seed = (System.currentTimeMillis() % 1_000_000L).toInt()
-        val imgUrl = "https://image.pollinations.ai/prompt/$encoded?width=1024&height=1024&nologo=true&seed=$seed"
+        val imgUrl = "https://image.pollinations.ai/prompt/$encoded?width=768&height=768&nologo=true&seed=$seed"
 
         var connection: HttpURLConnection? = null
         try {
@@ -981,10 +1003,10 @@ class FreeLlmRuntimeBridge(
             runCatching { connection.disconnect() }
             connection = null
 
-            // Poll status until finished (max ~60s)
+            // Poll status until finished (max ~150s for community GPU queue)
             var done = false
-            for (attempt in 0 until 24) {
-                delay(2_500L)
+            for (attempt in 0 until 50) {
+                delay(3_000L)
                 val checkConn = (URL("https://stablehorde.net/api/v2/generate/check/$jobId").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 10_000
