@@ -903,6 +903,12 @@ internal fun ChatGptScreen(
     antigravitySignedIn: Boolean = false,
     onSelectAntigravityModel: (String) -> Unit = {},
     onRefreshAntigravityModels: () -> Unit = {},
+    freeLlmModel: String = "auto",
+    freeLlmModels: List<String> = listOf("auto", "fusion"),
+    freeLlmOtherModels: List<String> = emptyList(),
+    freeLlmModelsLoading: Boolean = false,
+    onSelectFreeLlmModel: (String) -> Unit = {},
+    onRefreshFreeLlmModels: () -> Unit = {},
     installedAgents: Set<AgentKind> = emptySet(),
     onSelectAgent: (AgentKind) -> Unit = {},
     themeMode: AppThemeMode,
@@ -1362,7 +1368,7 @@ internal fun ChatGptScreen(
     val isInTemporaryFolder = activeChatFolder.equals(TEMPORARY_FOLDER, ignoreCase = true)
     val activeModelLabel = when (standaloneAgent) {
         AgentKind.CHATGPT -> selectedModel
-        AgentKind.FREE_LLM -> "FreeLLM (auto)"
+        AgentKind.FREE_LLM -> "FreeLLM (${freeLlmModel.ifBlank { "auto" }})"
         AgentKind.ANTIGRAVITY -> antigravityModel.substringAfterLast('/').ifBlank { "Select model" }
         AgentKind.CLAUDE_CODE -> "Claude"
         AgentKind.DEEPSEEK_HARNESS -> "DeepSeek"
@@ -3434,6 +3440,94 @@ internal fun ChatGptScreen(
                             modifier = Modifier.size(14.dp),
                             tint = chatGptBlue,
                         )
+                    }
+                }
+                if (standaloneAgent == AgentKind.FREE_LLM) {
+                    LaunchedEffect(showModelPickerPopup) {
+                        if (showModelPickerPopup && freeLlmModels.size <= 2 && !freeLlmModelsLoading) {
+                            onRefreshFreeLlmModels()
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showModelPickerPopup,
+                        onDismissRequest = { showModelPickerPopup = false },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.heightIn(max = 420.dp),
+                    ) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)) },
+                            text = {
+                                Text(
+                                    if (freeLlmModelsLoading) "Loading FreeLLM models…" else "Refresh FreeLLM models",
+                                    fontSize = 12.sp,
+                                )
+                            },
+                            onClick = { onRefreshFreeLlmModels() },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Text(
+                            text = "FREE MODELS (Ready Now · ${freeLlmModels.size})",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF2E9D72),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                        freeLlmModels.forEach { m ->
+                            val isSelected = m == freeLlmModel
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = when (m) {
+                                            "auto" -> "auto (Smart Failover)"
+                                            "fusion" -> "fusion (Multi-Model)"
+                                            else -> m
+                                        },
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) Color(0xFF2E9D72) else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (isSelected) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = Color(0xFF2E9D72))
+                                },
+                                onClick = {
+                                    onSelectFreeLlmModel(m)
+                                    showModelPickerPopup = false
+                                    Toast.makeText(context, "Switched to $m", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        }
+                        if (freeLlmOtherModels.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Text(
+                                text = "OTHER / NEEDS API KEY (${freeLlmOtherModels.size})",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                            freeLlmOtherModels.forEach { m ->
+                                val isSelected = m == freeLlmModel
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = m,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSelected) chatGptBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (isSelected) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = chatGptBlue)
+                                    },
+                                    onClick = {
+                                        onSelectFreeLlmModel(m)
+                                        showModelPickerPopup = false
+                                        Toast.makeText(context, "Switched to $m", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
                 if (standaloneAgent == AgentKind.CHATGPT) {

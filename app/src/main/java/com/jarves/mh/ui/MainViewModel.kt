@@ -447,6 +447,7 @@ data class AppUiState(
     val chatGptEffort: String = "medium",
     val antigravityModels: List<String> = emptyList(),
     val antigravityModelsLoading: Boolean = false,
+    val freeLlmModel: String = com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_MODEL,
     val freeLlmModels: List<String> = com.jarves.mh.runtime.FreeLlmSetupGuide.BUILT_IN_MODELS,
     val freeLlmOtherModels: List<String> = emptyList(),
     val freeLlmModelsLoading: Boolean = false,
@@ -648,6 +649,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             antigravityModels = preferences.antigravityModels,
             antigravityEffort = preferences.antigravityEffort,
             chatGptEffort = preferences.chatGptEffort,
+            freeLlmModel = preferences.loadProvider(vault, AgentKind.FREE_LLM).model.ifBlank { com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_MODEL },
             themeMode = runCatching { com.jarves.mh.ui.theme.AppThemeMode.valueOf(preferences.themeMode.uppercase()) }
                 .getOrDefault(com.jarves.mh.ui.theme.AppThemeMode.DARK),
             languageCode = preferences.languageCode,
@@ -3181,8 +3183,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hasSecret = hasSecret,
         )
         preferences.saveProvider(profile, AgentKind.FREE_LLM)
-        if (_state.value.agentKind == AgentKind.FREE_LLM) {
-            _state.update { it.copy(provider = profile) }
+        _state.update {
+            if (it.agentKind == AgentKind.FREE_LLM) {
+                it.copy(provider = profile, freeLlmModel = trimmed)
+            } else {
+                it.copy(freeLlmModel = trimmed)
+            }
         }
     }
 
@@ -7901,10 +7907,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val projectId = "standalone-chat"
         val projectSlug = "standalone-chat"
         runCatching { java.io.File(getApplication<Application>().filesDir, "workspaces/$projectId").mkdirs() }
-        val providerForRun = if (agent == AgentKind.CHATGPT) {
-            currentState.provider.copy(model = chatGptModel.ifBlank { "gpt-4o-mini" })
-        } else {
-            currentState.provider
+        val providerForRun = when (agent) {
+            AgentKind.CHATGPT -> currentState.provider.copy(model = chatGptModel.ifBlank { "gpt-4o-mini" })
+            AgentKind.FREE_LLM -> preferences.loadProvider(vault, AgentKind.FREE_LLM)
+            else -> currentState.provider
         }
         val isFastImageGen = prompt.contains("[FAST_IMAGE_GEN]")
         val cleanedPrompt = prompt.replace("[FAST_IMAGE_GEN]", "").trim()
