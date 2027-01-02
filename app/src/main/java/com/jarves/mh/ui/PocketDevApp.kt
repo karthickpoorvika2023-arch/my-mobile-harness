@@ -682,6 +682,9 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onSelectPermissionMode = viewModel::selectPermissionMode,
                 onSelectAntigravityModel = viewModel::setAntigravityModel,
                 onRefreshAntigravityModels = { viewModel.refreshAntigravityModels(quiet = false) },
+                onSelectFreeLlmModel = viewModel::setFreeLlmModel,
+                onRefreshFreeLlmModels = { viewModel.refreshFreeLlmModels(autoStart = true) },
+                onSelectChatGptModel = viewModel::setChatGptModel,
                 onTerminalRun = viewModel::requestProjectTerminalCommand,
                 onTerminalInput = viewModel::sendProjectTerminalInput,
                 onTerminalInterrupt = viewModel::interruptProjectTerminalCommand,
@@ -4921,6 +4924,9 @@ private fun WorkspaceScreen(
     onSelectPermissionMode: (AgentPermissionMode) -> Unit = {},
     onSelectAntigravityModel: (String) -> Unit = {},
     onRefreshAntigravityModels: () -> Unit = {},
+    onSelectFreeLlmModel: (String) -> Unit = {},
+    onRefreshFreeLlmModels: () -> Unit = {},
+    onSelectChatGptModel: (String) -> Unit = {},
     onTerminalRun: (String) -> Unit,
     onTerminalInput: (String) -> Unit,
     onTerminalInterrupt: () -> Unit,
@@ -5500,6 +5506,11 @@ private fun WorkspaceScreen(
                         antigravitySignedIn = state.antigravityAuth.status == AntigravityAuthStatus.SIGNED_IN,
                         onSelectAntigravityModel = onSelectAntigravityModel,
                         onRefreshAntigravityModels = onRefreshAntigravityModels,
+                        freeLlmModels = state.freeLlmModels,
+                        freeLlmModelsLoading = state.freeLlmModelsLoading,
+                        onSelectFreeLlmModel = onSelectFreeLlmModel,
+                        onRefreshFreeLlmModels = onRefreshFreeLlmModels,
+                        onSelectChatGptModel = onSelectChatGptModel,
                         permissionMode = state.permissionMode,
                         onSelectPermissionMode = onSelectPermissionMode,
                         pendingAttachments = state.pendingAttachments,
@@ -7497,6 +7508,11 @@ private fun ChatTab(
     antigravitySignedIn: Boolean = false,
     onSelectAntigravityModel: (String) -> Unit = {},
     onRefreshAntigravityModels: () -> Unit = {},
+    freeLlmModels: List<String> = listOf("auto", "fusion"),
+    freeLlmModelsLoading: Boolean = false,
+    onSelectFreeLlmModel: (String) -> Unit = {},
+    onRefreshFreeLlmModels: () -> Unit = {},
+    onSelectChatGptModel: (String) -> Unit = {},
     permissionMode: AgentPermissionMode = AgentPermissionMode.AUTO,
     onSelectPermissionMode: (AgentPermissionMode) -> Unit = {},
     readOnly: Boolean = false,
@@ -9271,12 +9287,24 @@ private fun ChatTab(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .clickable {
-                                        if (agentKind == AgentKind.ANTIGRAVITY) {
-                                            if (antigravityModels.isNotEmpty()) {
-                                                modelDropdownExpanded = true
-                                            } else {
-                                                showModelPickerFromFooter = !showModelPickerFromFooter
+                                        when (agentKind) {
+                                            AgentKind.ANTIGRAVITY -> {
+                                                if (antigravityModels.isNotEmpty()) {
+                                                    modelDropdownExpanded = true
+                                                } else {
+                                                    showModelPickerFromFooter = !showModelPickerFromFooter
+                                                }
                                             }
+                                            AgentKind.FREE_LLM -> {
+                                                if (freeLlmModels.size <= 2 && !freeLlmModelsLoading) {
+                                                    onRefreshFreeLlmModels()
+                                                }
+                                                modelDropdownExpanded = true
+                                            }
+                                            AgentKind.CHATGPT -> {
+                                                modelDropdownExpanded = true
+                                            }
+                                            else -> Unit
                                         }
                                     },
                             ) {
@@ -9305,35 +9333,100 @@ private fun ChatTab(
                                 expanded = modelDropdownExpanded,
                                 onDismissRequest = { modelDropdownExpanded = false },
                             ) {
-                                antigravityModels.forEach { m ->
-                                    val isSelected = m == modelLabel
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = m,
-                                                fontSize = 13.sp,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                when (agentKind) {
+                                    AgentKind.FREE_LLM -> {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)) },
+                                            text = {
+                                                Text(
+                                                    if (freeLlmModelsLoading) "Loading FreeLLM models…" else "Refresh FreeLLM models",
+                                                    fontSize = 12.sp,
+                                                )
+                                            },
+                                            onClick = {
+                                                onRefreshFreeLlmModels()
+                                            },
+                                        )
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                        freeLlmModels.forEach { m ->
+                                            val isSelected = m == modelLabel
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = when (m) {
+                                                            "auto" -> "auto (Smart Failover)"
+                                                            "fusion" -> "fusion (Multi-Model)"
+                                                            else -> m
+                                                        },
+                                                        fontSize = 13.sp,
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                },
+                                                trailingIcon = if (isSelected) {
+                                                    { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                                } else null,
+                                                onClick = {
+                                                    modelDropdownExpanded = false
+                                                    onSelectFreeLlmModel(m)
+                                                },
                                             )
-                                        },
-                                        trailingIcon = if (isSelected) {
-                                            { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                        } else null,
-                                        onClick = {
-                                            modelDropdownExpanded = false
-                                            onSelectAntigravityModel(m)
-                                        },
-                                    )
+                                        }
+                                    }
+                                    AgentKind.CHATGPT -> {
+                                        listOf("gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o4-mini", "o3-mini", "gpt-5", "gpt-5-mini").forEach { m ->
+                                            val isSelected = m == modelLabel
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = m,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                },
+                                                trailingIcon = if (isSelected) {
+                                                    { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                                } else null,
+                                                onClick = {
+                                                    modelDropdownExpanded = false
+                                                    onSelectChatGptModel(m)
+                                                },
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        antigravityModels.forEach { m ->
+                                            val isSelected = m == modelLabel
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = m,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                },
+                                                trailingIcon = if (isSelected) {
+                                                    { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                                } else null,
+                                                onClick = {
+                                                    modelDropdownExpanded = false
+                                                    onSelectAntigravityModel(m)
+                                                },
+                                            )
+                                        }
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)) },
+                                            text = { Text("Refresh models", fontSize = 12.sp) },
+                                            onClick = {
+                                                modelDropdownExpanded = false
+                                                onRefreshAntigravityModels()
+                                            },
+                                        )
+                                    }
                                 }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)) },
-                                    text = { Text("Refresh models", fontSize = 12.sp) },
-                                    onClick = {
-                                        modelDropdownExpanded = false
-                                        onRefreshAntigravityModels()
-                                    },
-                                )
                             }
                         }
 

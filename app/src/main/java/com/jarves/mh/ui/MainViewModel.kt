@@ -447,6 +447,8 @@ data class AppUiState(
     val chatGptEffort: String = "medium",
     val antigravityModels: List<String> = emptyList(),
     val antigravityModelsLoading: Boolean = false,
+    val freeLlmModels: List<String> = com.jarves.mh.runtime.FreeLlmSetupGuide.BUILT_IN_MODELS,
+    val freeLlmModelsLoading: Boolean = false,
     val androidBuildRunning: Boolean = false,
     val androidBuildMessage: String? = null,
     val androidBuildPhase: AndroidBuildPhase = AndroidBuildPhase.IDLE,
@@ -510,7 +512,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val freeLlmRuntime = com.jarves.mh.runtime.FreeLlmRuntimeBridge(
         application,
-        apiKey = { vault.get(ProviderKind.FREE_LLM.name) },
+        apiKey = {
+            vault.get(ProviderKind.FREE_LLM.name)?.takeIf(String::isNotBlank)
+                ?: com.jarves.mh.runtime.FreeLlmServerManager.readLocalUnifiedKey(application.filesDir)
+        },
+        ensureServerRunning = { baseUrl ->
+            val key = vault.get(ProviderKind.FREE_LLM.name)?.takeIf(String::isNotBlank)
+                ?: com.jarves.mh.runtime.FreeLlmServerManager.readLocalUnifiedKey(application.filesDir).orEmpty()
+            com.jarves.mh.runtime.FreeLlmServerManager.ensureRunning(
+                baseUrl = baseUrl,
+                apiKey = key,
+                installer = installer,
+                filesDir = application.filesDir,
+            )
+        },
     )
     private val agentRegistry = AgentRegistry.builtIns(claudeRuntime, dshRuntime, antigravityRuntime, chatGptRuntime, freeLlmRuntime)
     private fun activeRuntime(): com.jarves.mh.runtime.RuntimeBridge = agentRegistry.require(_state.value.agentKind).runtime
@@ -2812,6 +2827,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 apiPingMessage = null,
             )
         }
+        if (kind == AgentKind.FREE_LLM) {
+            refreshFreeLlmModels(autoStart = true)
+        }
     }
 
     /** Installs the other agent on demand (Settings) with live progress, then switches to it. */
@@ -3133,6 +3151,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(chatGptEffort = effort) }
     }
 
+    fun setChatGptModel(model: String) {
+        val trimmed = model.trim().ifBlank { return }
+        val profile = ProviderProfile(
+            kind = ProviderKind.OPENAI,
+            baseUrl = ProviderKind.OPENAI.defaultBaseUrl,
+            model = trimmed,
+            hasSecret = vault.get(ProviderKind.OPENAI.name)?.isNotBlank() == true,
+        )
+        preferences.saveProvider(profile, AgentKind.CHATGPT)
+        if (_state.value.agentKind == AgentKind.CHATGPT) {
+            _state.update { it.copy(provider = profile) }
+        }
+    }
+
+    fun setFreeLlmModel(model: String) {
+        val trimmed = model.trim().ifBlank { com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_MODEL }
+        val currentUrl = _state.value.provider.takeIf { it.kind == ProviderKind.FREE_LLM }?.baseUrl
+            ?.ifBlank { com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_API_BASE }
+            ?: com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_API_BASE
+        val hasSecret = vault.get(ProviderKind.FREE_LLM.name)?.isNotBlank() == true ||
+            com.jarves.mh.runtime.FreeLlmServerManager.readLocalUnifiedKey(getApplication<Application>().filesDir) != null
+        val profile = ProviderProfile(
+            kind = ProviderKind.FREE_LLM,
+            baseUrl = com.jarves.mh.runtime.FreeLlmSetupGuide.normalizeBaseUrl(currentUrl),
+            model = trimmed,
+            hasSecret = hasSecret,
+        )
+        preferences.saveProvider(profile, AgentKind.FREE_LLM)
+        if (_state.value.agentKind == AgentKind.FREE_LLM) {
+            _state.update { it.copy(provider = profile) }
+        }
+    }
+
+    fun refreshFreeLlmModels(autoStart: Boolean = true) {
+        if (_state.value.freeLlmModelsLoading) return
+        _state.update { it.copy(freeLlmModelsLoading = true) }
+        viewModelScope.launch {
+            val baseUrl = _state.value.provider.takeIf { it.kind == ProviderKind.FREE_LLM }?.baseUrl
+                ?.ifBlank { com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_API_BASE }
+                ?: com.jarves.mh.runtime.FreeLlmSetupGuide.DEFAULT_API_BASE
+            val filesDir = getApplication<Application>().filesDir
+            val key = vault.get(ProviderKind.FREE_LLM.name)?.takeIf(String::isNotBlank)
+                ?: com.jarves.mh.runtime.FreeLlmServerManager.readLocalUnifiedKey(filesDir).orEmpty()
+            if (autoStart) {
+                com.jarves.mh.runtime.FreeLlmServerManager.ensureRunning(baseUrl, key, installer, filesDir)
+            }
+            val refreshedKey = vault.get(ProviderKind.FREE_LLM.name)?.takeIf(String::isNotBlank)
+                ?: com.jarves.mh.runtime.FreeLlmServerManager.readLocalUnifiedKey(filesDir).orEmpty()
+            val models = com.jarves.mh.runtime.FreeLlmSetupGuide.fetchModelIds(baseUrl, refreshedKey)
+            _state.update { it.copy(freeLlmModels = models, freeLlmModelsLoading = false) }
+        }
+    }
+
     fun refreshAntigravityModels(quiet: Boolean = false) {
         val auth = _state.value.antigravityAuth
         if (auth.status != AntigravityAuthStatus.SIGNED_IN || _state.value.antigravityModelsLoading ||
@@ -3414,7 +3485,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.apiPingStatus == ApiPingStatus.PINGING) return
         _state.update { it.copy(apiPingStatus = ApiPingStatus.PINGING, apiPingMessage = str(R.string.vm_ping_sending)) }
         viewModelScope.launch {
-            val key = vault.get(profile.kind.name).orEmpty()
+            val filesDir = getApplication<Application>().filesDir
+            val key = vault.get(profile.kind.name)?.takeIf(String::isNotBlank)
+                ?: if (profile.kind == ProviderKind.FREE_LLM) {
+                    com.jarves.mh.runtime.FreeLlmServerManager.readLocalUnifiedKey(filesDir).orEmpty()
+                } else {
+                    ""
+                }
+            if (profile.kind == ProviderKind.FREE_LLM) {
+                val health = com.jarves.mh.runtime.FreeLlmServerManager.ensureRunning(
+                    baseUrl = profile.resolvedBaseUrl,
+                    apiKey = key,
+                    installer = installer,
+                    filesDir = filesDir,
+                )
+                if (!health.online) {
+                    _state.update {
+                        it.copy(apiPingStatus = ApiPingStatus.FAILED, apiPingMessage = health.message)
+                    }
+                    return@launch
+                }
+            }
             val result = providerApi.validate(
                 profile.resolvedBaseUrl,
                 profile.model,
@@ -6470,7 +6561,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(toastMessage = str(R.string.chat_reload_wait_running)) }
             return
         }
-        if (current.projectTerminalRunning) {
+        val isReloadHttpAgent = current.agentKind == AgentKind.FREE_LLM || current.agentKind == AgentKind.CHATGPT
+        if (current.projectTerminalRunning && !isReloadHttpAgent) {
             _state.update { it.copy(toastMessage = str(R.string.an_wait_terminal_then_send)) }
             return
         }
@@ -7078,7 +7170,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clearSentNotebookEntries(getApplication(), prompt, attachments)
             return
         }
-        if (state.value.projectTerminalRunning) {
+        val isSendHttpAgent = state.value.agentKind == AgentKind.FREE_LLM || state.value.agentKind == AgentKind.CHATGPT
+        if (state.value.projectTerminalRunning && !isSendHttpAgent) {
             _state.update { it.copy(toastMessage = str(R.string.an_wait_terminal_then_send)) }
             return
         }

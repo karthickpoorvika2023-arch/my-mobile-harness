@@ -1,6 +1,7 @@
 package com.jarves.mh.runtime
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import com.jarves.mh.model.ChangeItem
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.ProjectKind
@@ -12,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -19,6 +21,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -51,6 +54,12 @@ object FreeLlmSetupGuide {
         }
     }
 
+    fun isLocalhostUrl(raw: String): Boolean {
+        val normalized = normalizeBaseUrl(raw).lowercase()
+        return normalized.startsWith("http://127.0.0.1") ||
+            normalized.startsWith("http://localhost")
+    }
+
     suspend fun checkHealth(baseUrl: String, apiKey: String): FreeLlmHealth = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         val endpoint = "$normalized/models"
@@ -58,8 +67,8 @@ object FreeLlmSetupGuide {
         try {
             connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 3_500
-                readTimeout = 4_500
+                connectTimeout = 3_000
+                readTimeout = 4_000
                 val key = apiKey.trim()
                 if (key.isNotEmpty()) {
                     setRequestProperty("Authorization", "Bearer $key")
@@ -80,7 +89,7 @@ object FreeLlmSetupGuide {
                     message = if (count > 0) {
                         "Router online · $count models ready"
                     } else {
-                        "Router online · add free provider keys in dashboard"
+                        "Router online · ready"
                     },
                 )
             } else if (code == 401 || code == 403) {
@@ -112,18 +121,179 @@ object FreeLlmSetupGuide {
             runCatching { connection?.disconnect() }
         }
     }
+
+    suspend fun fetchModelIds(baseUrl: String, apiKey: String): List<String> = withContext(Dispatchers.IO) {
+        val normalized = normalizeBaseUrl(baseUrl)
+        val endpoint = "$normalized/models"
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3_500
+                readTimeout = 6_000
+                val key = apiKey.trim()
+                if (key.isNotEmpty()) {
+                    setRequestProperty("Authorization", "Bearer $key")
+                }
+            }
+            if (connection.responseCode !in 200..299) return@withContext BUILT_IN_MODELS
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONObject(body).optJSONArray("data") ?: return@withContext BUILT_IN_MODELS
+            val fetched = buildList {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optJSONObject(i)?.optString("id").orEmpty().trim()
+                    if (id.isNotEmpty()) add(id)
+                }
+            }
+            (BUILT_IN_MODELS + fetched).distinct()
+        } catch (_: Throwable) {
+            BUILT_IN_MODELS
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
+}
+
+/**
+ * Silently manages a background FreeLLMAPI router process inside PRoot so users
+ * never need to open Terminal or Browser just to chat with FreeLLM.
+ * Does NOT set projectTerminalRunning — chatting stays completely unblocked.
+ */
+object FreeLlmServerManager {
+    @Volatile
+    private var serverProcess: Process? = null
+    private val lock = Any()
+
+    private fun findWorkspaceAndServerDir(filesDir: File): Pair<File, File>? {
+        val workspacesRoot = File(filesDir, "workspaces")
+        val children = workspacesRoot.listFiles() ?: return null
+        for (workspace in children) {
+            if (!workspace.isDirectory) continue
+            val serverDir = File(workspace, "freellmapi/server")
+            if (File(serverDir, "src/index.ts").isFile) {
+                return workspace to serverDir
+            }
+        }
+        return null
+    }
+
+    /** Reads unified_api_key directly from the user's local FreeLLMAPI SQLite DB if present. */
+    fun readLocalUnifiedKey(filesDir: File): String? {
+        val (_, serverDir) = findWorkspaceAndServerDir(filesDir) ?: return null
+        val dbFile = File(serverDir, "data/freeapi.db")
+        if (!dbFile.isFile) return null
+        return runCatching {
+            SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY,
+            ).use { db ->
+                db.rawQuery(
+                    "SELECT value FROM settings WHERE key = ? LIMIT 1",
+                    arrayOf("unified_api_key"),
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)?.trim()?.takeIf(String::isNotBlank)
+                    } else {
+                        null
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Ensures the local FreeLLMAPI API router is reachable.
+     * Reuses an already-running instance (e.g. from Terminal) or silently launches
+     * `freellmapi/server` in PRoot without touching projectTerminalRunning.
+     */
+    suspend fun ensureRunning(
+        baseUrl: String,
+        apiKey: String,
+        installer: RuntimeInstaller,
+        filesDir: File,
+    ): FreeLlmHealth = withContext(Dispatchers.IO) {
+        val effectiveKey = apiKey.trim().ifBlank { readLocalUnifiedKey(filesDir).orEmpty() }
+        val initial = FreeLlmSetupGuide.checkHealth(baseUrl, effectiveKey)
+        if (initial.online) return@withContext initial
+
+        if (!FreeLlmSetupGuide.isLocalhostUrl(baseUrl)) {
+            return@withContext initial
+        }
+        if (!installer.isInstalled()) {
+            return@withContext FreeLlmHealth(
+                online = false,
+                message = "Linux runtime not installed yet.",
+            )
+        }
+        val (workspace, serverDir) = findWorkspaceAndServerDir(filesDir)
+            ?: return@withContext FreeLlmHealth(
+                online = false,
+                message = "FreeLLMAPI folder not found in any workspace. Run setup command once in Terminal.",
+            )
+        val tsxCli = File(serverDir.parentFile, "node_modules/tsx/dist/cli.mjs")
+        val launchCmd = if (tsxCli.isFile) {
+            "cd /workspace/freellmapi/server && exec node ../node_modules/tsx/dist/cli.mjs src/index.ts"
+        } else {
+            "cd /workspace/freellmapi/server && exec npx tsx src/index.ts"
+        }
+        synchronized(lock) {
+            val alive = runCatching { serverProcess?.isAlive == true }.getOrDefault(false)
+            if (!alive) {
+                runCatching {
+                    val installed = installer.installedRuntime()
+                    serverProcess = installer.process(
+                        proot = installed.proot,
+                        rootfs = installed.rootfs,
+                        workspace = workspace,
+                        environment = mapOf(
+                            "PORT" to "3001",
+                            "HOST" to "127.0.0.1",
+                        ),
+                        guestCommand = listOf("/usr/bin/bash", "-lc", launchCmd),
+                        guestWorkspacePath = "/workspace",
+                        emulateHardLinks = true,
+                    )
+                }.onFailure { err ->
+                    return@withContext FreeLlmHealth(
+                        online = false,
+                        message = "Failed to auto-start FreeLLMAPI: ${err.message ?: err::class.java.simpleName}",
+                    )
+                }
+            }
+        }
+        // Poll until ready (up to 35 seconds)
+        repeat(35) {
+            delay(1_000L)
+            val health = FreeLlmSetupGuide.checkHealth(baseUrl, effectiveKey)
+            if (health.online) return@withContext health
+        }
+        FreeLlmHealth(
+            online = false,
+            message = "FreeLLMAPI router is still starting. Please try again in a few seconds.",
+        )
+    }
+
+    fun stop() {
+        synchronized(lock) {
+            runCatching { serverProcess?.destroy() }
+            serverProcess = null
+        }
+    }
 }
 
 /**
  * Built-in bridge for FreeLLMAPI (https://github.com/tashfeenahmed/freellmapi).
- * Connects directly to a local or LAN OpenAI-compatible FreeLLMAPI router
- * (default http://127.0.0.1:3001/v1) that pools free tiers from Google AI Studio,
- * Groq, Mistral, Cerebras, NVIDIA NIM, OpenRouter, Cloudflare, and more.
- * Zero binary downloads required inside the APK and keeps ChatGPT / Antigravity untouched.
+ * Auto-starts the local FreeLLMAPI router silently when offline, auto-reads the local
+ * Unified API key if none was pasted, and streams OpenAI-compatible SSE replies directly
+ * in Chat — keeping ChatGPT and Antigravity 100% untouched.
  */
 class FreeLlmRuntimeBridge(
     private val context: Context,
     private val apiKey: () -> String?,
+    private val ensureServerRunning: suspend (String) -> FreeLlmHealth = { base ->
+        FreeLlmSetupGuide.checkHealth(base, apiKey().orEmpty())
+    },
 ) : RuntimeBridge {
     private val eventBus = MutableSharedFlow<RuntimeEvent>(extraBufferCapacity = 128)
     override val events: Flow<RuntimeEvent> = eventBus
@@ -155,7 +325,6 @@ class FreeLlmRuntimeBridge(
         selectedSkill: String?,
     ): String = withContext(Dispatchers.IO) {
         eventBus.emit(RuntimeEvent.SessionStarted(sessionId))
-        val key = apiKey()?.trim().orEmpty().ifBlank { "no-key-required" }
         val model = provider.model.trim().ifBlank { FreeLlmSetupGuide.DEFAULT_MODEL }
         val baseUrl = FreeLlmSetupGuide.normalizeBaseUrl(provider.resolvedBaseUrl)
         val endpoint = "$baseUrl/chat/completions"
@@ -163,13 +332,24 @@ class FreeLlmRuntimeBridge(
         val job = scope.launch {
             var connection: HttpURLConnection? = null
             try {
+                // Auto-start local FreeLLMAPI router silently if offline
+                val health = ensureServerRunning(baseUrl)
+                if (!health.online) {
+                    eventBus.emit(RuntimeEvent.SessionFailed(sessionId, health.message))
+                    return@launch
+                }
+
+                val resolvedKey = apiKey()?.trim().orEmpty()
+                    .ifBlank { FreeLlmServerManager.readLocalUnifiedKey(context.filesDir).orEmpty() }
+                    .ifBlank { "no-key-required" }
+
                 val url = URL(endpoint)
                 connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 15_000
                     readTimeout = 120_000
                     doOutput = true
-                    setRequestProperty("Authorization", "Bearer $key")
+                    setRequestProperty("Authorization", "Bearer $resolvedKey")
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "text/event-stream")
                 }
@@ -245,7 +425,7 @@ class FreeLlmRuntimeBridge(
                 eventBus.emit(
                     RuntimeEvent.SessionFailed(
                         sessionId,
-                        "FreeLLMAPI router is not running at $baseUrl. Start it in Terminal or Termux first.",
+                        "FreeLLMAPI router could not be reached at $baseUrl.",
                     ),
                 )
             } catch (error: Throwable) {
@@ -293,9 +473,9 @@ class FreeLlmRuntimeBridge(
         }.getOrDefault("").trim()
         return when {
             parsed.isNotBlank() -> parsed
-            statusCode == 401 -> "Invalid FreeLLMAPI Unified API key. Copy it from the dashboard Keys page."
+            statusCode == 401 -> "Invalid FreeLLMAPI Unified API key. Check Agent → FreeLLM."
             statusCode == 404 -> "Endpoint not found ($endpoint). Make sure Base URL ends with /v1."
-            statusCode == 429 -> "All pooled free providers hit rate limits. Add more free keys in FreeLLMAPI."
+            statusCode == 429 -> "All pooled free providers hit rate limits. Try another model from the picker."
             else -> "FreeLLMAPI error (HTTP $statusCode)"
         }
     }
