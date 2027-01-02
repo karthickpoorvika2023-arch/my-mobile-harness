@@ -227,8 +227,31 @@ object FreeLlmServerManager {
                         cursor.getString(0)?.trim()?.lowercase()?.takeIf(String::isNotBlank)?.let(activePlatforms::add)
                     }
                 }
-                val free = LinkedHashSet<String>()
-                free.addAll(FreeLlmSetupGuide.BUILT_IN_MODELS)
+                // Learn which models recently succeeded vs repeatedly errored from FreeLLMAPI's own request log
+                val recentlyWorking = LinkedHashSet<String>()
+                val recentlyFailed = mutableSetOf<String>()
+                runCatching {
+                    db.rawQuery(
+                        "SELECT requested_model, model_id, status FROM requests ORDER BY id DESC LIMIT 60",
+                        emptyArray(),
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val req = cursor.getString(0)?.trim().orEmpty()
+                            val mid = cursor.getString(1)?.trim().orEmpty()
+                            val status = cursor.getString(2)?.trim()?.lowercase().orEmpty()
+                            val key = req.ifEmpty { mid }
+                            if (key.isEmpty()) continue
+                            if (status == "success") {
+                                recentlyWorking.add(key)
+                            } else if (status == "error" && key !in recentlyWorking) {
+                                recentlyFailed.add(key)
+                            }
+                        }
+                    }
+                }
+                val fastVerifiedFree = LinkedHashSet<String>()
+                fastVerifiedFree.addAll(FreeLlmSetupGuide.BUILT_IN_MODELS)
+                val otherFree = LinkedHashSet<String>()
                 val other = LinkedHashSet<String>()
                 db.rawQuery(
                     "SELECT model_id, platform, paid_input_per_m, paid_output_per_m FROM models WHERE enabled = 1",
@@ -241,13 +264,19 @@ object FreeLlmServerManager {
                         val paidIn = if (cursor.isNull(2)) 0.0 else cursor.getDouble(2)
                         val paidOut = if (cursor.isNull(3)) 0.0 else cursor.getDouble(3)
                         val isPaid = paidIn > 0.0 || paidOut > 0.0
-                        if (!isPaid && platform in activePlatforms) {
-                            free.add(modelId)
-                        } else if (modelId !in free) {
+                        val isReadyFree = !isPaid && platform in activePlatforms && modelId !in recentlyFailed
+                        if (isReadyFree && (modelId in recentlyWorking || platform == "kilo")) {
+                            fastVerifiedFree.add(modelId)
+                        } else if (isReadyFree && platform != "aihorde") {
+                            otherFree.add(modelId)
+                        } else {
                             other.add(modelId)
                         }
                     }
                 }
+                val free = LinkedHashSet<String>()
+                free.addAll(fastVerifiedFree)
+                free.addAll(otherFree.sorted())
                 // Never list a model in both sections
                 other.removeAll(free)
                 FreeLlmModelGroups(
@@ -399,7 +428,6 @@ class FreeLlmRuntimeBridge(
         val endpoint = "$baseUrl/chat/completions"
 
         val job = scope.launch {
-            var connection: HttpURLConnection? = null
             try {
                 // Auto-start local FreeLLMAPI router silently if offline
                 val health = ensureServerRunning(baseUrl)
@@ -412,114 +440,59 @@ class FreeLlmRuntimeBridge(
                     .ifBlank { FreeLlmServerManager.readLocalUnifiedKey(context.filesDir).orEmpty() }
                     .ifBlank { "no-key-required" }
 
-                val url = URL(endpoint)
-                connection = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 10_000
-                    readTimeout = 45_000
-                    doOutput = true
-                    setRequestProperty("Authorization", "Bearer $resolvedKey")
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "text/event-stream, application/json")
-                }
-                activeConnections[sessionId] = connection
+                val cleanPrompt = stripWrapperTags(prompt)
+                val messagesArray = buildCompactMessages(conversationHistory, cleanPrompt)
 
-                val messagesArray = JSONArray().apply {
-                    put(
-                        JSONObject()
-                            .put("role", "system")
-                            .put(
-                                "content",
-                                "You are a helpful coding assistant routed via FreeLLMAPI inside MH Custom workspace for project '$projectSlug'. Answer clearly and concisely.",
-                            ),
-                    )
-                    conversationHistory.takeLast(24).forEach { msg ->
-                        if (msg.text.isNotBlank()) {
-                            put(
-                                JSONObject()
-                                    .put("role", if (msg.fromUser) "user" else "assistant")
-                                    .put("content", msg.text),
-                            )
-                        }
-                    }
-                    val lastUserText = conversationHistory.lastOrNull { it.fromUser }?.text.orEmpty()
-                    if (prompt.isNotBlank() && prompt.trim() != lastUserText.trim()) {
-                        put(JSONObject().put("role", "user").put("content", prompt))
-                    }
-                }
-
-                val payload = JSONObject()
-                    .put("model", model)
-                    .put("stream", true)
-                    .put("messages", messagesArray)
-                    .toString()
-
-                connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    writer.write(payload)
-                    writer.flush()
-                }
-
-                val statusCode = connection.responseCode
-                if (statusCode !in 200..299) {
-                    val errorBody = runCatching {
-                        connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                    }.getOrDefault("")
-                    val message = parseFreeLlmError(errorBody, statusCode, endpoint)
-                    eventBus.emit(RuntimeEvent.SessionFailed(sessionId, message))
+                // Try the user's requested model first; if a specific model fails (400/404/429/503 or empty),
+                // automatically fall back once to "auto" (smart router) so the user always gets a reply.
+                val primaryResult = executeCompletion(
+                    sessionId = sessionId,
+                    endpoint = endpoint,
+                    resolvedKey = resolvedKey,
+                    model = model,
+                    messagesArray = messagesArray,
+                    notePrefix = null,
+                )
+                if (primaryResult.succeeded) {
+                    eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
                     return@launch
                 }
-
-                var streamedAny = false
-                val rawFallback = StringBuilder()
-                val contentType = connection.contentType.orEmpty().lowercase()
-                if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
-                    val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    val reply = extractNonStreamingReply(body)
-                    if (reply.isNotEmpty()) {
-                        streamedAny = true
-                        eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, reply))
+                val canAutoFallback = !primaryResult.streamedAny &&
+                    !primaryResult.cancelled &&
+                    !model.equals("auto", ignoreCase = true) &&
+                    primaryResult.retryableWithAuto
+                if (canAutoFallback) {
+                    val fallbackResult = executeCompletion(
+                        sessionId = sessionId,
+                        endpoint = endpoint,
+                        resolvedKey = resolvedKey,
+                        model = "auto",
+                        messagesArray = messagesArray,
+                        notePrefix = "_($model unavailable — switched to auto)_\n\n",
+                    )
+                    if (fallbackResult.succeeded) {
+                        eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                        return@launch
                     }
-                } else {
-                    BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { reader ->
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (!line.startsWith("data:")) {
-                                if (rawFallback.length < 16_384) rawFallback.append(line)
-                                continue
-                            }
-                            val data = line.removePrefix("data:").trim()
-                            if (data == "[DONE]") break
-                            if (data.isBlank()) continue
-                            val delta = runCatching {
-                                val obj = JSONObject(data)
-                                val choices = obj.optJSONArray("choices") ?: return@runCatching ""
-                                val first = choices.optJSONObject(0) ?: return@runCatching ""
-                                first.optJSONObject("delta")?.optString("content").orEmpty()
-                                    .ifEmpty { first.optJSONObject("message")?.optString("content").orEmpty() }
-                            }.getOrDefault("")
-                            if (delta.isNotEmpty()) {
-                                streamedAny = true
-                                eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, delta))
-                            }
-                        }
-                    }
-                    if (!streamedAny && rawFallback.isNotBlank()) {
-                        val reply = extractNonStreamingReply(rawFallback.toString())
-                        if (reply.isNotEmpty()) {
-                            streamedAny = true
-                            eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, reply))
-                        }
-                    }
-                }
-                if (streamedAny) {
-                    eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
-                } else {
                     eventBus.emit(
-                        RuntimeEvent.SessionFailed(
+                        RuntimeEvent.AssistantDelta(
                             sessionId,
-                            "Model returned an empty response. Try 'auto' or another Free model.",
+                            "⚠️ ${fallbackResult.errorMessage}",
                         ),
                     )
+                    eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                    return@launch
+                }
+                if (primaryResult.cancelled) {
+                    eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
+                } else {
+                    eventBus.emit(
+                        RuntimeEvent.AssistantDelta(
+                            sessionId,
+                            "⚠️ ${primaryResult.errorMessage}",
+                        ),
+                    )
+                    eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
                 }
             } catch (_: CancellationException) {
                 eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
@@ -536,12 +509,180 @@ class FreeLlmRuntimeBridge(
             } finally {
                 activeConnections.remove(sessionId)
                 activeJobs.remove(sessionId)
-                runCatching { connection?.disconnect() }
             }
         }
         activeJobs[sessionId] = job
         sessionId
     }
+
+    private data class CompletionOutcome(
+        val succeeded: Boolean,
+        val streamedAny: Boolean = false,
+        val cancelled: Boolean = false,
+        val retryableWithAuto: Boolean = false,
+        val errorMessage: String = "",
+    )
+
+    private suspend fun executeCompletion(
+        sessionId: String,
+        endpoint: String,
+        resolvedKey: String,
+        model: String,
+        messagesArray: JSONArray,
+        notePrefix: String?,
+    ): CompletionOutcome {
+        var connection: HttpURLConnection? = null
+        var streamedAny = false
+        try {
+            val url = URL(endpoint)
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 45_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $resolvedKey")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "text/event-stream, application/json")
+            }
+            activeConnections[sessionId] = connection
+
+            val payload = JSONObject()
+                .put("model", model)
+                .put("stream", true)
+                .put("messages", messagesArray)
+                .toString()
+
+            connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
+
+            val statusCode = connection.responseCode
+            if (statusCode !in 200..299) {
+                val errorBody = runCatching {
+                    connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                }.getOrDefault("")
+                val message = parseFreeLlmError(errorBody, statusCode, endpoint)
+                val retryable = statusCode in setOf(400, 404, 408, 429, 500, 502, 503, 504)
+                return CompletionOutcome(
+                    succeeded = false,
+                    streamedAny = false,
+                    retryableWithAuto = retryable,
+                    errorMessage = message,
+                )
+            }
+
+            val rawFallback = StringBuilder()
+            val contentType = connection.contentType.orEmpty().lowercase()
+            if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val reply = extractNonStreamingReply(body)
+                if (reply.isNotEmpty()) {
+                    streamedAny = true
+                    if (!notePrefix.isNullOrEmpty()) {
+                        eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, notePrefix))
+                    }
+                    eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, reply))
+                }
+            } else {
+                BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (!line.startsWith("data:")) {
+                            if (rawFallback.length < 16_384) rawFallback.append(line)
+                            continue
+                        }
+                        val data = line.removePrefix("data:").trim()
+                        if (data == "[DONE]") break
+                        if (data.isBlank()) continue
+                        val delta = runCatching {
+                            val obj = JSONObject(data)
+                            val choices = obj.optJSONArray("choices") ?: return@runCatching ""
+                            val first = choices.optJSONObject(0) ?: return@runCatching ""
+                            first.optJSONObject("delta")?.optString("content").orEmpty()
+                                .ifEmpty { first.optJSONObject("message")?.optString("content").orEmpty() }
+                        }.getOrDefault("")
+                        if (delta.isNotEmpty()) {
+                            if (!streamedAny && !notePrefix.isNullOrEmpty()) {
+                                eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, notePrefix))
+                            }
+                            streamedAny = true
+                            eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, delta))
+                        }
+                    }
+                }
+                if (!streamedAny && rawFallback.isNotBlank()) {
+                    val reply = extractNonStreamingReply(rawFallback.toString())
+                    if (reply.isNotEmpty()) {
+                        streamedAny = true
+                        if (!notePrefix.isNullOrEmpty()) {
+                            eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, notePrefix))
+                        }
+                        eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, reply))
+                    }
+                }
+            }
+            return if (streamedAny) {
+                CompletionOutcome(succeeded = true, streamedAny = true)
+            } else {
+                CompletionOutcome(
+                    succeeded = false,
+                    streamedAny = false,
+                    retryableWithAuto = true,
+                    errorMessage = "Model '$model' returned an empty response. Try 'auto' or a Kilo free model.",
+                )
+            }
+        } catch (_: CancellationException) {
+            return CompletionOutcome(succeeded = false, streamedAny = streamedAny, cancelled = true)
+        } catch (error: Throwable) {
+            val msg = error.message?.takeIf(String::isNotBlank) ?: "FreeLLMAPI request failed."
+            return CompletionOutcome(
+                succeeded = false,
+                streamedAny = streamedAny,
+                retryableWithAuto = true,
+                errorMessage = msg,
+            )
+        } finally {
+            activeConnections.remove(sessionId)
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    private fun stripWrapperTags(raw: String): String =
+        raw.replace(Regex("<permission_mode>[\\s\\S]*?</permission_mode>", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { raw.trim() }
+
+    /** Keep prompt concise so unauthenticated free providers (e.g. OVH 1,000-char limit) succeed too. */
+    private fun buildCompactMessages(conversationHistory: List<ChatMessage>, prompt: String): JSONArray =
+        JSONArray().apply {
+            put(
+                JSONObject()
+                    .put("role", "system")
+                    .put("content", "You are a helpful coding assistant. Reply clearly and concisely."),
+            )
+            var usedChars = 0
+            val maxHistoryChars = 600
+            val recent = ArrayDeque<ChatMessage>()
+            for (msg in conversationHistory.takeLast(8).asReversed()) {
+                val text = stripWrapperTags(msg.text)
+                if (text.isBlank()) continue
+                if (usedChars + text.length > maxHistoryChars) break
+                recent.addFirst(msg.copy(text = text))
+                usedChars += text.length
+            }
+            recent.forEach { msg ->
+                put(
+                    JSONObject()
+                        .put("role", if (msg.fromUser) "user" else "assistant")
+                        .put("content", msg.text),
+                )
+            }
+            val lastUserText = recent.lastOrNull { it.fromUser }?.text.orEmpty()
+            if (prompt.isNotBlank() && prompt.trim() != lastUserText.trim()) {
+                put(JSONObject().put("role", "user").put("content", prompt))
+            }
+        }
 
     override suspend fun respondToApproval(request: ToolRequest, approved: Boolean) = Unit
 
