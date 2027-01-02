@@ -2,6 +2,7 @@ package com.jarves.mh.runtime
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.util.Base64
 import com.jarves.mh.model.ChangeItem
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.ProjectKind
@@ -441,6 +442,34 @@ class FreeLlmRuntimeBridge(
                     .ifBlank { "no-key-required" }
 
                 val cleanPrompt = stripWrapperTags(prompt)
+
+                // Route poster / image-generation prompts to FreeLLMAPI's /v1/images/generations
+                // instead of text /v1/chat/completions (which can only return HTML/CSS code).
+                if (shouldGenerateImage(prompt, cleanPrompt)) {
+                    val imgResult = executeImageGeneration(
+                        sessionId = sessionId,
+                        baseUrl = baseUrl,
+                        resolvedKey = resolvedKey,
+                        projectId = projectId,
+                        prompt = cleanPrompt,
+                    )
+                    if (imgResult.succeeded) {
+                        eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                    } else if (imgResult.cancelled) {
+                        eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
+                    } else {
+                        eventBus.emit(
+                            RuntimeEvent.AssistantDelta(
+                                sessionId,
+                                "⚠️ Image generation failed: ${imgResult.errorMessage}\n\n" +
+                                    "Free image models come from Pollinations, AI Horde, or Cloudflare Workers AI (add a free Cloudflare key in FreeLLMAPI Dashboard → Keys for fast FLUX images).",
+                            ),
+                        )
+                        eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                    }
+                    return@launch
+                }
+
                 val messagesArray = buildCompactMessages(conversationHistory, cleanPrompt)
 
                 // Try the user's requested model first; if a specific model fails (400/404/429/503 or empty),
@@ -641,6 +670,137 @@ class FreeLlmRuntimeBridge(
                 streamedAny = streamedAny,
                 retryableWithAuto = true,
                 errorMessage = msg,
+            )
+        } finally {
+            activeConnections.remove(sessionId)
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    private fun shouldGenerateImage(rawPrompt: String, cleanPrompt: String): Boolean {
+        if (rawPrompt.contains("[FAST_IMAGE_GEN]", ignoreCase = true)) return true
+        val lower = cleanPrompt.lowercase()
+        // If user explicitly asked for code / HTML / CSS, keep normal text chat.
+        val wantsCode = listOf("html", "css", "code", "script", "react", "kotlin", "python", "javascript", "svg code")
+            .any { it in lower }
+        if (wantsCode) return false
+        val imageKeywords = listOf(
+            "poster", "generate image", "generate an image", "create image", "create an image",
+            "re-create image", "recreate image", "make image", "make an image", "design a poster",
+            "poster design", "banner design", "logo design", "flyer", "thumbnail",
+            "draw ", "illustration", "wallpaper", "artwork", "photo of ", "picture of ",
+            "போஸ்டர்", "படம்", "இமேஜ்",
+        )
+        return imageKeywords.any { it in lower }
+    }
+
+    private suspend fun executeImageGeneration(
+        sessionId: String,
+        baseUrl: String,
+        resolvedKey: String,
+        projectId: String,
+        prompt: String,
+    ): CompletionOutcome {
+        val cleanImagePrompt = prompt
+            .replace("[FAST_IMAGE_GEN]", "", ignoreCase = true)
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(900)
+            .ifBlank { "modern creative graphic design poster" }
+
+        val endpoint = "$baseUrl/images/generations"
+        eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, "_Generating image via FreeLLMAPI…_\n\n"))
+
+        var connection: HttpURLConnection? = null
+        try {
+            val url = URL(endpoint)
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 90_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $resolvedKey")
+                setRequestProperty("Content-Type", "application/json")
+            }
+            activeConnections[sessionId] = connection
+
+            val payload = JSONObject()
+                .put("prompt", cleanImagePrompt)
+                .put("n", 1)
+                .put("size", "1024x1024")
+                .put("response_format", "b64_json")
+                .toString()
+
+            connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
+
+            val statusCode = connection.responseCode
+            if (statusCode !in 200..299) {
+                val errorBody = runCatching {
+                    connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                }.getOrDefault("")
+                return CompletionOutcome(
+                    succeeded = false,
+                    errorMessage = parseFreeLlmError(errorBody, statusCode, endpoint),
+                )
+            }
+
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val root = JSONObject(body)
+            val dataArr = root.optJSONArray("data")
+            val first = dataArr?.optJSONObject(0)
+                ?: return CompletionOutcome(succeeded = false, errorMessage = "No image returned by provider.")
+
+            val modelUsed = root.optString("model").ifBlank { "auto" }
+            val providerUsed = root.optString("provider").ifBlank { "freellmapi" }
+            val imageBytes: ByteArray? = when {
+                first.optString("b64_json").isNotBlank() -> {
+                    val rawB64 = first.optString("b64_json").substringAfter("base64,").trim()
+                    runCatching { Base64.decode(rawB64, Base64.DEFAULT) }.getOrNull()
+                }
+                first.optString("url").startsWith("data:", ignoreCase = true) -> {
+                    val rawB64 = first.optString("url").substringAfter("base64,").trim()
+                    runCatching { Base64.decode(rawB64, Base64.DEFAULT) }.getOrNull()
+                }
+                first.optString("url").startsWith("http", ignoreCase = true) -> {
+                    val dlUrl = first.optString("url")
+                    runCatching {
+                        val dlConn = (URL(dlUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 45_000
+                        }
+                        try {
+                            dlConn.inputStream.use { it.readBytes() }
+                        } finally {
+                            dlConn.disconnect()
+                        }
+                    }.getOrNull()
+                }
+                else -> null
+            }
+
+            if (imageBytes == null || imageBytes.isEmpty()) {
+                return CompletionOutcome(succeeded = false, errorMessage = "Failed to decode generated image data.")
+            }
+
+            val outDir = File(context.filesDir, "workspaces/${projectId.ifBlank { "standalone-chat" }}/generated_images")
+            outDir.mkdirs()
+            val outFile = File(outDir, "freellm_${System.currentTimeMillis()}.png")
+            outFile.writeBytes(imageBytes)
+
+            val markdownReply = "![Generated Image](file://${outFile.absolutePath})\n\n" +
+                "_Generated via FreeLLMAPI · $modelUsed ($providerUsed)_"
+            eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, markdownReply))
+            return CompletionOutcome(succeeded = true, streamedAny = true)
+        } catch (_: CancellationException) {
+            return CompletionOutcome(succeeded = false, cancelled = true)
+        } catch (error: Throwable) {
+            return CompletionOutcome(
+                succeeded = false,
+                errorMessage = error.message?.takeIf(String::isNotBlank) ?: "Image generation request failed.",
             )
         } finally {
             activeConnections.remove(sessionId)
