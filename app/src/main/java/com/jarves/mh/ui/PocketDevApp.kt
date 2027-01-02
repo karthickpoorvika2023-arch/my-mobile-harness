@@ -5507,6 +5507,7 @@ private fun WorkspaceScreen(
                         onSelectAntigravityModel = onSelectAntigravityModel,
                         onRefreshAntigravityModels = onRefreshAntigravityModels,
                         freeLlmModels = state.freeLlmModels,
+                        freeLlmOtherModels = state.freeLlmOtherModels,
                         freeLlmModelsLoading = state.freeLlmModelsLoading,
                         onSelectFreeLlmModel = onSelectFreeLlmModel,
                         onRefreshFreeLlmModels = onRefreshFreeLlmModels,
@@ -7509,6 +7510,7 @@ private fun ChatTab(
     onSelectAntigravityModel: (String) -> Unit = {},
     onRefreshAntigravityModels: () -> Unit = {},
     freeLlmModels: List<String> = listOf("auto", "fusion"),
+    freeLlmOtherModels: List<String> = emptyList(),
     freeLlmModelsLoading: Boolean = false,
     onSelectFreeLlmModel: (String) -> Unit = {},
     onRefreshFreeLlmModels: () -> Unit = {},
@@ -9348,6 +9350,13 @@ private fun ChatTab(
                                             },
                                         )
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                        Text(
+                                            text = "FREE MODELS (Ready Now · ${freeLlmModels.size})",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF2E9D72),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
                                         freeLlmModels.forEach { m ->
                                             val isSelected = m == modelLabel
                                             DropdownMenuItem(
@@ -9360,11 +9369,11 @@ private fun ChatTab(
                                                         },
                                                         fontSize = 13.sp,
                                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                        color = if (isSelected) Color(0xFF2E9D72) else MaterialTheme.colorScheme.onSurface,
                                                     )
                                                 },
                                                 trailingIcon = if (isSelected) {
-                                                    { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                                    { Icon(Icons.Default.Check, null, tint = Color(0xFF2E9D72), modifier = Modifier.size(16.dp)) }
                                                 } else null,
                                                 onClick = {
                                                     modelDropdownExpanded = false
@@ -9372,8 +9381,45 @@ private fun ChatTab(
                                                 },
                                             )
                                         }
+                                        if (freeLlmOtherModels.isNotEmpty()) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                            Text(
+                                                text = "OTHER / NEEDS API KEY (${freeLlmOtherModels.size})",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            )
+                                            freeLlmOtherModels.forEach { m ->
+                                                val isSelected = m == modelLabel
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = m,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    },
+                                                    trailingIcon = if (isSelected) {
+                                                        { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                                    } else null,
+                                                    onClick = {
+                                                        modelDropdownExpanded = false
+                                                        onSelectFreeLlmModel(m)
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
                                     AgentKind.CHATGPT -> {
+                                        Text(
+                                            text = "CHATGPT / OPENAI MODELS",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF10A37F),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
                                         listOf("gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o4-mini", "o3-mini", "gpt-5", "gpt-5-mini").forEach { m ->
                                             val isSelected = m == modelLabel
                                             DropdownMenuItem(
@@ -9382,11 +9428,11 @@ private fun ChatTab(
                                                         text = m,
                                                         fontSize = 13.sp,
                                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                        color = if (isSelected) Color(0xFF10A37F) else MaterialTheme.colorScheme.onSurface,
                                                     )
                                                 },
                                                 trailingIcon = if (isSelected) {
-                                                    { Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                                    { Icon(Icons.Default.Check, null, tint = Color(0xFF10A37F), modifier = Modifier.size(16.dp)) }
                                                 } else null,
                                                 onClick = {
                                                     modelDropdownExpanded = false
@@ -9396,6 +9442,13 @@ private fun ChatTab(
                                         }
                                     }
                                     else -> {
+                                        Text(
+                                            text = "ANTIGRAVITY MODELS",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
                                         antigravityModels.forEach { m ->
                                             val isSelected = m == modelLabel
                                             DropdownMenuItem(

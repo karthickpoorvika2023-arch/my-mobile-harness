@@ -35,6 +35,11 @@ data class FreeLlmHealth(
     val message: String,
 )
 
+data class FreeLlmModelGroups(
+    val freeModels: List<String>,
+    val otherModels: List<String>,
+)
+
 object FreeLlmSetupGuide {
     const val REPO_URL = "https://github.com/tashfeenahmed/freellmapi.git"
     const val DEFAULT_API_BASE = "http://127.0.0.1:3001/v1"
@@ -202,6 +207,70 @@ object FreeLlmServerManager {
         }.getOrNull()
     }
 
+    /** Reads active free/ready vs other/key-required model IDs from local FreeLLMAPI DB. */
+    fun readGroupedModelsFromDb(filesDir: File): FreeLlmModelGroups? {
+        val (_, serverDir) = findWorkspaceAndServerDir(filesDir) ?: return null
+        val dbFile = File(serverDir, "data/freeapi.db")
+        if (!dbFile.isFile) return null
+        return runCatching {
+            SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY,
+            ).use { db ->
+                val activePlatforms = mutableSetOf<String>()
+                db.rawQuery(
+                    "SELECT DISTINCT platform FROM api_keys WHERE enabled = 1",
+                    emptyArray(),
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        cursor.getString(0)?.trim()?.lowercase()?.takeIf(String::isNotBlank)?.let(activePlatforms::add)
+                    }
+                }
+                val free = LinkedHashSet<String>()
+                free.addAll(FreeLlmSetupGuide.BUILT_IN_MODELS)
+                val other = LinkedHashSet<String>()
+                db.rawQuery(
+                    "SELECT model_id, platform, paid_input_per_m, paid_output_per_m FROM models WHERE enabled = 1",
+                    emptyArray(),
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val modelId = cursor.getString(0)?.trim().orEmpty()
+                        if (modelId.isEmpty()) continue
+                        val platform = cursor.getString(1)?.trim()?.lowercase().orEmpty()
+                        val paidIn = if (cursor.isNull(2)) 0.0 else cursor.getDouble(2)
+                        val paidOut = if (cursor.isNull(3)) 0.0 else cursor.getDouble(3)
+                        val isPaid = paidIn > 0.0 || paidOut > 0.0
+                        if (!isPaid && platform in activePlatforms) {
+                            free.add(modelId)
+                        } else if (modelId !in free) {
+                            other.add(modelId)
+                        }
+                    }
+                }
+                // Never list a model in both sections
+                other.removeAll(free)
+                FreeLlmModelGroups(
+                    freeModels = free.toList(),
+                    otherModels = other.toList().sorted(),
+                )
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchGroupedModels(
+        baseUrl: String,
+        apiKey: String,
+        filesDir: File,
+    ): FreeLlmModelGroups = withContext(Dispatchers.IO) {
+        val dbGroups = readGroupedModelsFromDb(filesDir)
+        if (dbGroups != null && (dbGroups.freeModels.size > 2 || dbGroups.otherModels.isNotEmpty())) {
+            return@withContext dbGroups
+        }
+        val fetched = FreeLlmSetupGuide.fetchModelIds(baseUrl, apiKey)
+        FreeLlmModelGroups(freeModels = fetched, otherModels = emptyList())
+    }
+
     /**
      * Ensures the local FreeLLMAPI API router is reachable.
      * Reuses an already-running instance (e.g. from Terminal) or silently launches
@@ -346,12 +415,12 @@ class FreeLlmRuntimeBridge(
                 val url = URL(endpoint)
                 connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 15_000
-                    readTimeout = 120_000
+                    connectTimeout = 10_000
+                    readTimeout = 45_000
                     doOutput = true
                     setRequestProperty("Authorization", "Bearer $resolvedKey")
                     setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "text/event-stream")
+                    setRequestProperty("Accept", "text/event-stream, application/json")
                 }
                 activeConnections[sessionId] = connection
 
@@ -400,25 +469,58 @@ class FreeLlmRuntimeBridge(
                     return@launch
                 }
 
-                BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        if (data == "[DONE]") break
-                        if (data.isBlank()) continue
-                        val delta = runCatching {
-                            val obj = JSONObject(data)
-                            val choices = obj.optJSONArray("choices") ?: return@runCatching ""
-                            val first = choices.optJSONObject(0) ?: return@runCatching ""
-                            first.optJSONObject("delta")?.optString("content").orEmpty()
-                        }.getOrDefault("")
-                        if (delta.isNotEmpty()) {
-                            eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, delta))
+                var streamedAny = false
+                val rawFallback = StringBuilder()
+                val contentType = connection.contentType.orEmpty().lowercase()
+                if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
+                    val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val reply = extractNonStreamingReply(body)
+                    if (reply.isNotEmpty()) {
+                        streamedAny = true
+                        eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, reply))
+                    }
+                } else {
+                    BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (!line.startsWith("data:")) {
+                                if (rawFallback.length < 16_384) rawFallback.append(line)
+                                continue
+                            }
+                            val data = line.removePrefix("data:").trim()
+                            if (data == "[DONE]") break
+                            if (data.isBlank()) continue
+                            val delta = runCatching {
+                                val obj = JSONObject(data)
+                                val choices = obj.optJSONArray("choices") ?: return@runCatching ""
+                                val first = choices.optJSONObject(0) ?: return@runCatching ""
+                                first.optJSONObject("delta")?.optString("content").orEmpty()
+                                    .ifEmpty { first.optJSONObject("message")?.optString("content").orEmpty() }
+                            }.getOrDefault("")
+                            if (delta.isNotEmpty()) {
+                                streamedAny = true
+                                eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, delta))
+                            }
+                        }
+                    }
+                    if (!streamedAny && rawFallback.isNotBlank()) {
+                        val reply = extractNonStreamingReply(rawFallback.toString())
+                        if (reply.isNotEmpty()) {
+                            streamedAny = true
+                            eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, reply))
                         }
                     }
                 }
-                eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                if (streamedAny) {
+                    eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                } else {
+                    eventBus.emit(
+                        RuntimeEvent.SessionFailed(
+                            sessionId,
+                            "Model returned an empty response. Try 'auto' or another Free model.",
+                        ),
+                    )
+                }
             } catch (_: CancellationException) {
                 eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
             } catch (_: ConnectException) {
@@ -444,10 +546,12 @@ class FreeLlmRuntimeBridge(
     override suspend fun respondToApproval(request: ToolRequest, approved: Boolean) = Unit
 
     override suspend fun stopSession(sessionId: String) {
-        activeConnections.remove(sessionId)?.let { conn ->
-            runCatching { conn.disconnect() }
+        val conn = activeConnections.remove(sessionId)
+        val job = activeJobs.remove(sessionId)
+        job?.cancel()
+        withContext(Dispatchers.IO) {
+            runCatching { conn?.disconnect() }
         }
-        activeJobs.remove(sessionId)?.cancel()
         eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
     }
 
@@ -464,6 +568,14 @@ class FreeLlmRuntimeBridge(
     override suspend fun undoFileChange(projectId: String, path: String): Boolean = false
 
     override suspend fun acceptFileChange(projectId: String, path: String): Boolean = false
+
+    private fun extractNonStreamingReply(body: String): String = runCatching {
+        val obj = JSONObject(body)
+        val choices = obj.optJSONArray("choices") ?: return@runCatching ""
+        val first = choices.optJSONObject(0) ?: return@runCatching ""
+        first.optJSONObject("message")?.optString("content").orEmpty()
+            .ifEmpty { first.optString("text") }
+    }.getOrDefault("")
 
     private fun parseFreeLlmError(body: String, statusCode: Int, endpoint: String): String {
         val parsed = runCatching {

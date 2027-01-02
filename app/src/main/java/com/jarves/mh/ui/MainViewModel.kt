@@ -448,6 +448,7 @@ data class AppUiState(
     val antigravityModels: List<String> = emptyList(),
     val antigravityModelsLoading: Boolean = false,
     val freeLlmModels: List<String> = com.jarves.mh.runtime.FreeLlmSetupGuide.BUILT_IN_MODELS,
+    val freeLlmOtherModels: List<String> = emptyList(),
     val freeLlmModelsLoading: Boolean = false,
     val androidBuildRunning: Boolean = false,
     val androidBuildMessage: String? = null,
@@ -787,6 +788,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { dshRuntime.events.collect(::onRuntimeEvent) }
         viewModelScope.launch { antigravityRuntime.events.collect(::onRuntimeEvent) }
         viewModelScope.launch { chatGptRuntime.events.collect(::onRuntimeEvent) }
+        viewModelScope.launch { freeLlmRuntime.events.collect(::onRuntimeEvent) }
         viewModelScope.launch {
             antigravityAuthController.state.collect { auth ->
                 val previous = _state.value.antigravityAuth
@@ -3199,8 +3201,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val refreshedKey = vault.get(ProviderKind.FREE_LLM.name)?.takeIf(String::isNotBlank)
                 ?: com.jarves.mh.runtime.FreeLlmServerManager.readLocalUnifiedKey(filesDir).orEmpty()
-            val models = com.jarves.mh.runtime.FreeLlmSetupGuide.fetchModelIds(baseUrl, refreshedKey)
-            _state.update { it.copy(freeLlmModels = models, freeLlmModelsLoading = false) }
+            val groups = com.jarves.mh.runtime.FreeLlmServerManager.fetchGroupedModels(baseUrl, refreshedKey, filesDir)
+            _state.update {
+                it.copy(
+                    freeLlmModels = groups.freeModels,
+                    freeLlmOtherModels = groups.otherModels,
+                    freeLlmModelsLoading = false,
+                )
+            }
         }
     }
 
