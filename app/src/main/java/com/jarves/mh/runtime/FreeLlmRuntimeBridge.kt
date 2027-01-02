@@ -2,7 +2,10 @@ package com.jarves.mh.runtime
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
+import java.io.ByteArrayOutputStream
 import com.jarves.mh.model.ChangeItem
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.ProjectKind
@@ -454,13 +457,22 @@ class FreeLlmRuntimeBridge(
                 // Route poster / image-generation prompts to FreeLLMAPI's /v1/images/generations
                 // instead of text /v1/chat/completions (which can only return HTML/CSS code).
                 if (shouldGenerateImage(prompt, cleanPrompt)) {
-                    eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, "_Generating image…_\n\n"))
+                    eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, "_Analyzing reference & generating image…_\n\n"))
+                    val refImageFile = extractReferenceImageFile(prompt, projectId)
+                    val refDataUrl = refImageFile?.let { encodeReferenceImageDataUrl(it) }
+                    val enhancedPrompt = enhanceImagePromptWithVision(
+                        baseUrl = baseUrl,
+                        resolvedKey = resolvedKey,
+                        userRequest = cleanPrompt,
+                        refDataUrl = refDataUrl,
+                    )
                     val imgResult = executeImageGeneration(
                         sessionId = sessionId,
                         baseUrl = baseUrl,
                         resolvedKey = resolvedKey,
                         projectId = projectId,
-                        prompt = cleanPrompt,
+                        prompt = enhancedPrompt,
+                        refDataUrl = refDataUrl,
                     )
                     if (imgResult.succeeded) {
                         eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
@@ -470,11 +482,11 @@ class FreeLlmRuntimeBridge(
                         eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
                         return@launch
                     }
-                    // Tier 2: Fast free keyless Pollinations
+                    // Tier 2: Fast free keyless Pollinations with vision-enhanced prompt
                     val pollinationsResult = executePollinationsImage(
                         sessionId = sessionId,
                         projectId = projectId,
-                        prompt = cleanPrompt,
+                        prompt = enhancedPrompt,
                     )
                     if (pollinationsResult.succeeded) {
                         eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
@@ -488,7 +500,7 @@ class FreeLlmRuntimeBridge(
                     val hordeResult = executeAiHordeImage(
                         sessionId = sessionId,
                         projectId = projectId,
-                        prompt = cleanPrompt,
+                        prompt = enhancedPrompt,
                     )
                     if (hordeResult.succeeded) {
                         eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
@@ -739,6 +751,7 @@ class FreeLlmRuntimeBridge(
         resolvedKey: String,
         projectId: String,
         prompt: String,
+        refDataUrl: String? = null,
     ): CompletionOutcome {
         val cleanImagePrompt = prompt
             .replace("[FAST_IMAGE_GEN]", "", ignoreCase = true)
@@ -763,12 +776,15 @@ class FreeLlmRuntimeBridge(
             }
             activeConnections[sessionId] = connection
 
-            val payload = JSONObject()
+            val payloadObj = JSONObject()
                 .put("prompt", cleanImagePrompt)
                 .put("n", 1)
                 .put("size", "1024x1024")
                 .put("response_format", "b64_json")
-                .toString()
+            if (!refDataUrl.isNullOrBlank()) {
+                payloadObj.put("image", refDataUrl)
+            }
+            val payload = payloadObj.toString()
 
             connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
                 writer.write(payload)
@@ -1059,8 +1075,125 @@ class FreeLlmRuntimeBridge(
         }
     }
 
+    /** Extracts the attached reference image file from <attached_files> block (or latest attachment). */
+    private fun extractReferenceImageFile(rawPrompt: String, projectId: String): File? {
+        val imgExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
+        val pathRegex = Regex("""(/workspace/[^\s()]+?\.(?:jpg|jpeg|png|webp|bmp))""", RegexOption.IGNORE_CASE)
+        val matchedGuest = pathRegex.find(rawPrompt)?.groupValues?.get(1)
+        if (matchedGuest != null) {
+            val rel = matchedGuest.removePrefix("/workspace/").trimStart('/')
+            val candidate = File(context.filesDir, "workspaces/$rel")
+            if (candidate.isFile) return candidate
+        }
+        val absRegex = Regex("""(/data/[^\s()]+?\.(?:jpg|jpeg|png|webp|bmp))""", RegexOption.IGNORE_CASE)
+        val matchedAbs = absRegex.find(rawPrompt)?.groupValues?.get(1)
+        if (matchedAbs != null) {
+            val candidate = File(matchedAbs)
+            if (candidate.isFile) return candidate
+        }
+        val attachDir = File(context.filesDir, "workspaces/${projectId.ifBlank { "standalone-chat" }}/attachments")
+        if (attachDir.isDirectory) {
+            return attachDir.listFiles()
+                ?.filter { it.isFile && it.extension.lowercase() in imgExts }
+                ?.maxByOrNull { it.lastModified() }
+        }
+        return null
+    }
+
+    /** Resizes reference photo to max 512px JPEG and encodes as a compact data URL. */
+    private fun encodeReferenceImageDataUrl(file: File): String? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        val maxOrig = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxOrig / sample > 512) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+        val scale = (512f / maxOf(bmp.width, bmp.height).coerceAtLeast(1)).coerceAtMost(1f)
+        val finalBmp = if (scale < 1f) {
+            Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+        } else {
+            bmp
+        }
+        val out = ByteArrayOutputStream()
+        finalBmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        if (finalBmp !== bmp) finalBmp.recycle()
+        bmp.recycle()
+        "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+
+    /**
+     * Uses FreeLLMAPI's vision/chat model to inspect the attached reference image and turn
+     * the user's rough request into a rich, accurate, original image-generation prompt.
+     */
+    private suspend fun enhanceImagePromptWithVision(
+        baseUrl: String,
+        resolvedKey: String,
+        userRequest: String,
+        refDataUrl: String?,
+    ): String = withContext(Dispatchers.IO) {
+        val cleanedUser = userRequest
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val endpoint = "$baseUrl/chat/completions"
+        val instruction = if (!refDataUrl.isNullOrBlank()) {
+            "Look closely at the attached reference image. Describe the exact main subject (food/dish/product/person/object), colors, textures, mood, and lighting, then write ONE vivid commercial poster/image generation prompt inspired by it with a fresh original layout (do not copy the exact same design) fulfilling the user's request: \"$cleanedUser\". Output ONLY the final image generation prompt (max 65 words). No quotes, no intro, no HTML."
+        } else {
+            "Rewrite this rough image request into ONE vivid, detailed commercial image-generation prompt (max 65 words) describing the subject, lighting, colors, typography mood, and composition. Request: \"$cleanedUser\". Output ONLY the prompt text. No quotes, no intro, no HTML."
+        }
+        val userContent: Any = if (!refDataUrl.isNullOrBlank()) {
+            JSONArray()
+                .put(JSONObject().put("type", "text").put("text", instruction))
+                .put(
+                    JSONObject()
+                        .put("type", "image_url")
+                        .put("image_url", JSONObject().put("url", refDataUrl)),
+                )
+        } else {
+            instruction
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 20_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $resolvedKey")
+                setRequestProperty("Content-Type", "application/json")
+            }
+            val payload = JSONObject()
+                .put("model", "auto")
+                .put("stream", false)
+                .put(
+                    "messages",
+                    JSONArray().put(JSONObject().put("role", "user").put("content", userContent)),
+                )
+                .toString()
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(payload); it.flush() }
+            if (conn.responseCode in 200..299) {
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val enhanced = extractNonStreamingReply(body)
+                    .replace(Regex("```[\\s\\S]*?```"), "")
+                    .replace("\"", "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (enhanced.length in 20..550) return@withContext enhanced
+            }
+        } catch (_: Throwable) {
+            // Silently fall back to cleaned user request
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+        cleanedUser.ifBlank { "modern creative commercial poster design, dramatic studio lighting, high detail" }
+    }
+
     private fun stripWrapperTags(raw: String): String =
         raw.replace(Regex("<permission_mode>[\\s\\S]*?</permission_mode>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<attached_files>[\\s\\S]*?</attached_files>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^Respond conversationally[^\\n]*\\n*", RegexOption.IGNORE_CASE), "")
+            .replace("[FAST_IMAGE_GEN]", "", ignoreCase = true)
             .trim()
             .ifBlank { raw.trim() }
 
