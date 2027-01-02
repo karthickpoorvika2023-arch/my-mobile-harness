@@ -454,6 +454,7 @@ class FreeLlmRuntimeBridge(
                 // Route poster / image-generation prompts to FreeLLMAPI's /v1/images/generations
                 // instead of text /v1/chat/completions (which can only return HTML/CSS code).
                 if (shouldGenerateImage(prompt, cleanPrompt)) {
+                    eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, "_Generating image…_\n\n"))
                     val imgResult = executeImageGeneration(
                         sessionId = sessionId,
                         baseUrl = baseUrl,
@@ -463,29 +464,47 @@ class FreeLlmRuntimeBridge(
                     )
                     if (imgResult.succeeded) {
                         eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
-                    } else if (imgResult.cancelled) {
+                        return@launch
+                    }
+                    if (imgResult.cancelled) {
+                        eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
+                        return@launch
+                    }
+                    // Tier 2: Fast free keyless Pollinations
+                    val pollinationsResult = executePollinationsImage(
+                        sessionId = sessionId,
+                        projectId = projectId,
+                        prompt = cleanPrompt,
+                    )
+                    if (pollinationsResult.succeeded) {
+                        eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                        return@launch
+                    }
+                    if (pollinationsResult.cancelled) {
+                        eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
+                        return@launch
+                    }
+                    // Tier 3: Free anonymous AI Horde (never fails with 402 or bearer token error)
+                    val hordeResult = executeAiHordeImage(
+                        sessionId = sessionId,
+                        projectId = projectId,
+                        prompt = cleanPrompt,
+                    )
+                    if (hordeResult.succeeded) {
+                        eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
+                    } else if (hordeResult.cancelled) {
                         eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
                     } else {
-                        // Automatic free keyless fallback via Pollinations so users always get a real image
-                        val fallbackImg = executePollinationsImage(
-                            sessionId = sessionId,
-                            projectId = projectId,
-                            prompt = cleanPrompt,
+                        eventBus.emit(
+                            RuntimeEvent.AssistantDelta(
+                                sessionId,
+                                "⚠️ Could not generate image right now.\n" +
+                                    "• Pollinations: ${pollinationsResult.errorMessage}\n" +
+                                    "• AI Horde: ${hordeResult.errorMessage}\n" +
+                                    "Please wait a few seconds and try again.",
+                            ),
                         )
-                        if (fallbackImg.succeeded) {
-                            eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
-                        } else if (fallbackImg.cancelled) {
-                            eventBus.emit(RuntimeEvent.SessionFailed(sessionId, "Stopped by user"))
-                        } else {
-                            eventBus.emit(
-                                RuntimeEvent.AssistantDelta(
-                                    sessionId,
-                                    "⚠️ Image generation failed: ${imgResult.errorMessage}\n" +
-                                        "(Fallback: ${fallbackImg.errorMessage})",
-                                ),
-                            )
-                            eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
-                        }
+                        eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
                     }
                     return@launch
                 }
@@ -730,7 +749,6 @@ class FreeLlmRuntimeBridge(
             .ifBlank { "modern creative graphic design poster" }
 
         val endpoint = "$baseUrl/images/generations"
-        eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, "_Generating image via FreeLLMAPI…_\n\n"))
 
         var connection: HttpURLConnection? = null
         try {
@@ -884,6 +902,156 @@ class FreeLlmRuntimeBridge(
             return CompletionOutcome(
                 succeeded = false,
                 errorMessage = error.message?.takeIf(String::isNotBlank) ?: "Pollinations image request failed.",
+            )
+        } finally {
+            activeConnections.remove(sessionId)
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    private suspend fun executeAiHordeImage(
+        sessionId: String,
+        projectId: String,
+        prompt: String,
+    ): CompletionOutcome {
+        val cleanImagePrompt = prompt
+            .replace("[FAST_IMAGE_GEN]", "", ignoreCase = true)
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(500)
+            .ifBlank { "modern creative graphic design poster" }
+
+        var connection: HttpURLConnection? = null
+        try {
+            val submitUrl = URL("https://stablehorde.net/api/v2/generate/async")
+            connection = (submitUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("apikey", "0000000000")
+                setRequestProperty("Client-Agent", "MHCustom:1.0:android")
+            }
+            activeConnections[sessionId] = connection
+            val payload = JSONObject()
+                .put("prompt", cleanImagePrompt)
+                .put("nsfw", false)
+                .put(
+                    "params",
+                    JSONObject()
+                        .put("width", 512)
+                        .put("height", 512)
+                        .put("steps", 20)
+                        .put("n", 1),
+                )
+                .put("models", JSONArray().put("Dreamshaper").put("Deliberate").put("stable_diffusion"))
+                .toString()
+            connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                return CompletionOutcome(succeeded = false, errorMessage = "AI Horde submit HTTP $code")
+            }
+            val submitBody = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val jobId = JSONObject(submitBody).optString("id").trim()
+            if (jobId.isEmpty()) {
+                return CompletionOutcome(succeeded = false, errorMessage = "AI Horde returned no job ID")
+            }
+            activeConnections.remove(sessionId)
+            runCatching { connection.disconnect() }
+            connection = null
+
+            // Poll status until finished (max ~60s)
+            var done = false
+            for (attempt in 0 until 24) {
+                delay(2_500L)
+                val checkConn = (URL("https://stablehorde.net/api/v2/generate/check/$jobId").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                }
+                activeConnections[sessionId] = checkConn
+                val checkBody = try {
+                    if (checkConn.responseCode in 200..299) {
+                        checkConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    } else {
+                        ""
+                    }
+                } finally {
+                    activeConnections.remove(sessionId)
+                    runCatching { checkConn.disconnect() }
+                }
+                if (checkBody.isNotBlank()) {
+                    val obj = JSONObject(checkBody)
+                    if (obj.optBoolean("done", false)) {
+                        done = true
+                        break
+                    }
+                    if (obj.optBoolean("faulted", false)) {
+                        return CompletionOutcome(succeeded = false, errorMessage = "AI Horde job faulted")
+                    }
+                }
+            }
+            if (!done) {
+                return CompletionOutcome(succeeded = false, errorMessage = "AI Horde queue timed out (try again)")
+            }
+
+            val statusConn = (URL("https://stablehorde.net/api/v2/generate/status/$jobId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 20_000
+            }
+            activeConnections[sessionId] = statusConn
+            val statusBody = try {
+                statusConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                activeConnections.remove(sessionId)
+                runCatching { statusConn.disconnect() }
+            }
+            val gen = JSONObject(statusBody).optJSONArray("generations")?.optJSONObject(0)
+                ?: return CompletionOutcome(succeeded = false, errorMessage = "AI Horde returned no image")
+            val imgField = gen.optString("img").trim()
+            val modelName = gen.optString("model").ifBlank { "AI Horde" }
+            val bytes: ByteArray? = if (imgField.startsWith("http", ignoreCase = true)) {
+                val dlConn = (URL(imgField).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                }
+                activeConnections[sessionId] = dlConn
+                try {
+                    dlConn.inputStream.use { it.readBytes() }
+                } finally {
+                    activeConnections.remove(sessionId)
+                    runCatching { dlConn.disconnect() }
+                }
+            } else if (imgField.isNotBlank()) {
+                runCatching { Base64.decode(imgField, Base64.DEFAULT) }.getOrNull()
+            } else {
+                null
+            }
+            if (bytes == null || bytes.size < 1024) {
+                return CompletionOutcome(succeeded = false, errorMessage = "AI Horde image download failed")
+            }
+            val outDir = File(context.filesDir, "workspaces/${projectId.ifBlank { "standalone-chat" }}/generated_images")
+            outDir.mkdirs()
+            val ext = if (imgField.contains(".png", ignoreCase = true)) "png" else "webp"
+            val outFile = File(outDir, "freellm_${System.currentTimeMillis()}.$ext")
+            outFile.writeBytes(bytes)
+
+            val markdownReply = "![Generated Image](file://${outFile.absolutePath})\n\n" +
+                "_Generated via AI Horde (Free · $modelName)_"
+            eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, markdownReply))
+            return CompletionOutcome(succeeded = true, streamedAny = true)
+        } catch (_: CancellationException) {
+            return CompletionOutcome(succeeded = false, cancelled = true)
+        } catch (error: Throwable) {
+            return CompletionOutcome(
+                succeeded = false,
+                errorMessage = error.message?.takeIf(String::isNotBlank) ?: "AI Horde request failed.",
             )
         } finally {
             activeConnections.remove(sessionId)

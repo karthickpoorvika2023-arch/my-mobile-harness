@@ -1199,8 +1199,7 @@ internal fun ChatGptScreen(
     LaunchedEffect(activeChatId) {
         userScrolledUp = false
         if (messages.isNotEmpty()) {
-            listState.scrollToItem(messages.size - 1)
-            listState.scrollBy(100_000f)
+            listState.scrollToItem(index = messages.size - 1, scrollOffset = Int.MAX_VALUE / 4)
         }
     }
     LaunchedEffect(chatDragged) {
@@ -1216,9 +1215,10 @@ internal fun ChatGptScreen(
     }
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length, isSending) {
         if (messages.isEmpty() || userScrolledUp || chatDragged) return@LaunchedEffect
+        // Smooth single scroll without double-jumping (eliminates reload jerk/blink)
+        if (!listState.canScrollForward) return@LaunchedEffect
         val targetLast = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(messages.size - 1)
-        listState.scrollToItem(targetLast)
-        listState.scrollBy(100_000f)
+        listState.scrollToItem(index = targetLast, scrollOffset = Int.MAX_VALUE / 4)
     }
 
     // Open specific chat when launched from a pinned Android Home Screen shortcut
@@ -1676,6 +1676,7 @@ internal fun ChatGptScreen(
         val idx = messages.indexOfFirst { it.id == msg.id }
         if (idx < 0) return
         if (msg.fromUser) {
+            userScrolledUp = false
             while (messages.size > idx + 1) messages.removeAt(messages.lastIndex)
             val attach = msg.audioPath?.let { File(it) }?.takeIf { it.isFile }
             val fallbackPreset = if (msg.hiddenPrompt.isNullOrBlank() && msg.audioPath?.contains("/style_") == true) {
